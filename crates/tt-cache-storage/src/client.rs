@@ -1,4 +1,14 @@
-use std::{collections::HashMap, io, path::Path, pin::Pin, sync::Mutex, time::Duration};
+use std::{
+    collections::HashMap,
+    io,
+    path::Path,
+    pin::Pin,
+    sync::{
+        Arc, Mutex,
+        atomic::{AtomicU64, Ordering::Relaxed},
+    },
+    time::Duration,
+};
 
 use bytes::Bytes;
 use futures_util::{Stream, StreamExt, TryStreamExt, stream};
@@ -7,6 +17,7 @@ use reqwest::{
     header::{CONTENT_LENGTH, HeaderMap},
 };
 use time::OffsetDateTime;
+use tokio::time::timeout;
 use tokio_util::io::ReaderStream;
 use tt_cache_model::{Digest, ObjectName};
 
@@ -15,11 +26,14 @@ use crate::{
     sigv4::{self, Request},
 };
 
+/// After its last byte, the storage may need a while to put a large object away.
+const ANSWER: Duration = Duration::from_secs(30);
+
 /// How long the storage may take before it counts as down.
 #[derive(Clone, Copy, Debug)]
 pub struct Limits {
     pub connect: Duration,
-    /// Without a single byte, during any transfer.
+    /// Without a single byte, during any transfer, and for an answer that has no body yet.
     pub idle: Duration,
     /// For the whole answer to a probe.
     pub probe: Duration,
@@ -78,6 +92,8 @@ impl StorageError {
         }
     }
 
+    const TIMEOUT: Self = Self::Unreachable("timeout");
+
     fn transport(error: &reqwest::Error) -> Self {
         Self::Unreachable(if error.is_timeout() {
             "timeout"
@@ -98,7 +114,7 @@ impl Storage {
         let http = reqwest::Client::builder()
             .redirect(reqwest::redirect::Policy::none()) // a credential must not follow a redirect to another host
             .connect_timeout(limits.connect)
-            .read_timeout(limits.idle)
+            // no `read_timeout`: during an upload it counts from the first byte sent, so it would cut off every long one
             .build()
             .map_err(|_| StorageError::Setup("TLS"))?;
         Ok(Self(Backend::Remote { http, target, credential, limits }))
@@ -132,8 +148,8 @@ impl Storage {
     /// `None` when there is no such object. The caller checks the bytes against [`Stored::digest`].
     pub async fn get(&self, name: &ObjectName) -> Result<Option<Found>, StorageError> {
         match &self.0 {
-            Backend::Remote { .. } => Ok(self.lookup(Method::GET, name).await?.map(|(stored, answer)| {
-                let body = answer.bytes_stream().map_err(|e| StorageError::transport(&e)).boxed();
+            Backend::Remote { limits, .. } => Ok(self.lookup(Method::GET, name).await?.map(|(stored, answer)| {
+                let body = unless_idle(answer.bytes_stream().map_err(|e| StorageError::transport(&e)).boxed(), limits.idle).boxed();
                 Found { stored, body }
             })),
             Backend::Memory(objects) => Ok(lock(objects).get(name.as_str()).cloned().map(|(bytes, stored)| {
@@ -145,7 +161,7 @@ impl Storage {
 
     /// Uploads a file and replaces what was there: an object that failed its check is repaired by the next writer.
     pub async fn put(&self, _: &Writer, name: &ObjectName, file: &Path, stored: &Stored) -> Result<(), StorageError> {
-        let Backend::Remote { http, target, .. } = &self.0 else {
+        let Backend::Remote { http, target, limits, .. } = &self.0 else {
             let bytes = tokio::fs::read(file).await.map_err(|e| StorageError::File(e.kind()))?;
             if let Backend::Memory(objects) = &self.0 {
                 lock(objects).insert(name.as_str().to_owned(), (bytes.into(), stored.clone()));
@@ -167,15 +183,19 @@ impl Storage {
             request = request.header(*name, *value);
         }
         let file = tokio::fs::File::open(file).await.map_err(|e| StorageError::File(e.kind()))?;
-        let body = reqwest::Body::wrap_stream(ReaderStream::with_capacity(file, 256 << 10));
-        let answer = request.header(CONTENT_LENGTH, &size).body(body).send().await.map_err(|e| StorageError::transport(&e))?;
+        let moved = Arc::new(AtomicU64::new(0));
+        let count = moved.clone();
+        let body = ReaderStream::with_capacity(file, 256 << 10).inspect_ok(move |part| _ = count.fetch_add(part.len() as u64, Relaxed));
+        let request = request.header(CONTENT_LENGTH, &size).body(reqwest::Body::wrap_stream(body));
+        let answer = unless_stalled(request.send(), &moved, stored.size, limits.idle).await?;
         if answer.status().is_success() { Ok(()) } else { Err(StorageError::Status(answer.status().as_u16())) }
     }
 
     async fn lookup(&self, method: Method, name: &ObjectName) -> Result<Option<(Stored, Response)>, StorageError> {
-        let Backend::Remote { http, target, .. } = &self.0 else { return Ok(None) };
+        let Backend::Remote { http, target, limits, .. } = &self.0 else { return Ok(None) };
         let url = self.url(&method, Some(name), &[], &[]);
-        let answer = http.request(method, url).send().await.map_err(|e| StorageError::transport(&e))?;
+        let answer = timeout(limits.idle, http.request(method, url).send()).await.map_err(|_| StorageError::TIMEOUT)?;
+        let answer = answer.map_err(|e| StorageError::transport(&e))?;
         if answer.status() == StatusCode::NOT_FOUND {
             return Ok(None);
         }
@@ -204,6 +224,38 @@ impl Storage {
             }
             _ => unreachable!("Storage::remote pairs the credential with its target"),
         }
+    }
+}
+
+/// Ends with an error when the next part takes longer than `limit`. The time that the reader takes between two parts does not count.
+fn unless_idle<S>(body: S, limit: Duration) -> impl Stream<Item = Result<Bytes, StorageError>>
+where
+    S: Stream<Item = Result<Bytes, StorageError>> + Unpin,
+{
+    stream::try_unfold(body, move |mut body| async move {
+        let part = timeout(limit, body.try_next()).await.map_err(|_| StorageError::TIMEOUT)??;
+        Ok(part.map(|part| (part, body)))
+    })
+}
+
+/// Waits for an upload for as long as `moved` keeps growing. Once it has reached `total`, only the answer is missing.
+async fn unless_stalled(
+    upload: impl Future<Output = reqwest::Result<Response>>,
+    moved: &AtomicU64,
+    total: u64,
+    idle: Duration,
+) -> Result<Response, StorageError> {
+    let mut upload = std::pin::pin!(upload);
+    let mut before = 0;
+    loop {
+        if let Ok(answer) = timeout(if before == total { ANSWER.max(idle) } else { idle }, &mut upload).await {
+            return answer.map_err(|e| StorageError::transport(&e));
+        }
+        let now = moved.load(Relaxed);
+        if now == before {
+            return Err(StorageError::TIMEOUT);
+        }
+        before = now;
     }
 }
 
