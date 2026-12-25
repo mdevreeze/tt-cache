@@ -1149,7 +1149,7 @@ def dev_tracked(fx: Fx, part: int):
         for name, ci in [("CI=true", {"CI": "true"}), ("a fork pull request", {"TF_BUILD": "True", "SYSTEM_PULLREQUEST_ISFORK": "True"})]:
             d.git("checkout", "-q", "--", ".")
             d.wipe()
-            shutil.rmtree(fx.gen / ".turbo", ignore_errors=True)
+            shutil.rmtree(fx.gen / "local/node_modules/turbo-cache", ignore_errors=True)
             rc, csc, st, dev, out = d.tt(**ci)
             check(f"{name}: builds as before", rc == 0 and not dev and "TT1001" not in out and b"three" in doc.read_bytes(), out[-1500:])
 
@@ -1203,7 +1203,7 @@ def nested_links(fx: Fx, d: Dev, proj: str, refused, how: str, env: dict):
 
     def clean():
         d.wipe()
-        for p in (fx.co / "Mid/Fresh", fx.gen / ".turbo", fx.gen / ".dncache"):
+        for p in (fx.co / "Mid/Fresh", fx.gen / "local/node_modules/turbo-cache", fx.gen / ".dncache"):
             shutil.rmtree(p, ignore_errors=True)
     for name, link, to in [("<assembly> is a link", "Gen", fx.co / "Committed"),
                            ("<assembly>/<generator> is a link to a link", "Gen/Gen.NamesGenerator", fx.co / "Mid/obj/hop"),
@@ -1279,7 +1279,7 @@ def response_files(fx: Fx, d: Dev, proj: str, refused, how: str, env: dict):
     for name, ci in [("CI=true", {"CI": "true"}), ("a fork pull request", {"TF_BUILD": "True", "SYSTEM_PULLREQUEST_ISFORK": "True"})]:
         d.wipe()
         api.write_text("<committed/>\n")
-        shutil.rmtree(fx.gen / ".turbo", ignore_errors=True)
+        shutil.rmtree(fx.gen / "local/node_modules/turbo-cache", ignore_errors=True)
         rc, csc, st, dev, out = d.tt(**ci, **env)
         check(f"{name}{how}: the response file works as before", rc == 0 and not dev and "TT1001" not in out and b"<member" in api.read_bytes(), out[-1500:])
 
@@ -1325,7 +1325,7 @@ def without_the_task_other_paths(fx: Fx, d: Dev, proj: str, doc: Path, refused):
     for name, ci in [("CI=true", {"CI": "true"}), ("a fork pull request", {"TF_BUILD": "True", "SYSTEM_PULLREQUEST_ISFORK": "True"})]:
         d.git("checkout", "-q", "--", ".")
         d.wipe()
-        shutil.rmtree(fx.gen / ".turbo", ignore_errors=True)
+        shutil.rmtree(fx.gen / "local/node_modules/turbo-cache", ignore_errors=True)
         rc, csc, st, dev, out = d.tt(**ci, **NO_TASK)
         check(f"{name} without tt-cache's task: builds as before", rc == 0 and not dev and csc == 5 and "TT1001" not in out and b"three" in doc.read_bytes(),
               out[-1500:])
@@ -2379,7 +2379,7 @@ def roots_dev(fx: Fx):
         def agent():
             """a fresh CI job: nothing left of earlier ones"""
             ci.wipe()
-            for d in (fx.gen / ".turbo", fx.gen / ".dncache"):
+            for d in (fx.gen / "local/node_modules/turbo-cache", fx.gen / ".dncache"):
                 shutil.rmtree(d, ignore_errors=True)
             for f in (work / "agent-job").iterdir():
                 f.unlink() if f.is_file() else shutil.rmtree(f)

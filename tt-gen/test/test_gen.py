@@ -3725,7 +3725,7 @@ class P4_3_RustRequiredFeatures(unittest.TestCase):
         self.assertNotIn("build", json.loads((r / ".turboturbo/manifest.json").read_text())["projects"]["rust-x"]["uncached"])
         # a leftover of another build in the shared target dir
         shared = next(iter({t["shared"]["build"] for t in [json.loads((r / ".turboturbo/pkgs/rust-x/package.json").read_text())["tt"]]}))
-        old = r / ".turboturbo/shared" / shared / "debug" / "gated"
+        old = r / ".turboturbo/local/node_modules/shared" / shared / "debug" / "gated"
         old.parent.mkdir(parents=True)
         old.write_text("STALE")
         old.chmod(0o755)
