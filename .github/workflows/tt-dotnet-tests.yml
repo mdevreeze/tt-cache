@@ -66,6 +66,12 @@ jobs:
         run: ci/suite.sh lookup dotnet-cache
       - uses: ./.github/actions/test-setup
         if: steps.lookup.outputs.done != 'true'
+      - name: Give the suite the cache service
+        if: steps.lookup.outputs.done != 'true'
+        run: |
+          [ -x "$TT_CACHE_CI_SERVICE" ] || cargo build --release --locked --manifest-path crates/Cargo.toml --target-dir "$RUNNER_TEMP/target"
+          [ -x "$TT_CACHE_CI_SERVICE" ] || install -D "$RUNNER_TEMP/target/release/tt-cache" "$TT_CACHE_CI_SERVICE"
+          echo "TT_CACHE_E2E_SERVICE=$TT_CACHE_CI_SERVICE" >> "$GITHUB_ENV"
       - name: Compile cache suite, dev-reuse-worker included
         if: steps.lookup.outputs.done != 'true'
         env: *storage
