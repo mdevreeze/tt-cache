@@ -1,4 +1,4 @@
-//! What the doors have in common: who gets in, and how an object leaves.
+//! What the doors have in common: who gets in, and how an object leaves or arrives.
 
 use std::sync::Arc;
 
@@ -13,8 +13,13 @@ use axum::{
     response::{IntoResponse, Response},
 };
 use tt_cache_model::{ObjectName, Secret};
+use tt_cache_storage::StorageError;
 
-use crate::{Shared, checked::checked};
+use crate::{
+    Shared,
+    checked::checked,
+    spool::{SpoolError, Spooled},
+};
 
 /// Middleware: only a caller that shows `token` gets in.
 pub(crate) async fn authorized(State(token): State<Secret>, request: Request, next: Next) -> Response {
@@ -31,6 +36,24 @@ pub(crate) async fn download(shared: Arc<Shared>, name: ObjectName) -> Response 
         Ok(None) => missing(),
         Err(_) => failed(),
     }
+}
+
+/// OK only when the storage has all of it.
+pub(crate) async fn upload(shared: &Shared, name: &ObjectName, body: Body) -> StatusCode {
+    let Some(writer) = shared.settings.writer else { return StatusCode::FORBIDDEN };
+    if shared.storage_is_down() {
+        return StatusCode::SERVICE_UNAVAILABLE;
+    }
+    let upload = match Spooled::receive(&shared.settings.spool_dir, shared.settings.max_upload, body.into_data_stream()).await {
+        Ok(upload) => upload,
+        Err(SpoolError::TooLarge) => return StatusCode::PAYLOAD_TOO_LARGE,
+        Err(SpoolError::Incomplete) => return StatusCode::BAD_REQUEST,
+        Err(SpoolError::Disk(error)) => {
+            shared.broke(name, StorageError::File(error.kind()));
+            return StatusCode::INSUFFICIENT_STORAGE;
+        }
+    };
+    shared.put(&writer, name, &upload).await.map_or(StatusCode::BAD_GATEWAY, |()| StatusCode::OK)
 }
 
 pub(crate) fn object(size: u64, body: Body) -> Response {

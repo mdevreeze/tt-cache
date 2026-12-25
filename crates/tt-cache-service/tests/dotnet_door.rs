@@ -18,8 +18,8 @@ async fn build_processes_read_and_never_write() {
     std::fs::write(&file, "entry").unwrap();
     storage.put(&writer, &ObjectName::dotnet(&key), &file, &Stored { size: 5, digest: None }).await.unwrap();
 
-    let (turbo_token, dotnet_token) = (Secret::new("turbo"), Secret::new("dotnet"));
-    let settings = Settings { turbo_token, dotnet_token, writer: Some(writer), spool_dir: dir.path().to_owned(), max_upload: 1 << 20 };
+    let (turbo_token, dotnet_token, sccache_token) = (Secret::new("turbo"), Secret::new("dotnet"), Secret::new("sccache"));
+    let settings = Settings { turbo_token, dotnet_token, sccache_token, writer: Some(writer), spool_dir: dir.path().to_owned(), max_upload: 1 << 20 };
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let url = format!("http://{}", listener.local_addr().unwrap());
     tokio::spawn(serve(listener, Arc::new(Shared::new(settings, storage, |_| {})), std::future::pending()));

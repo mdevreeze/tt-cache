@@ -6,7 +6,7 @@ Every script is **fail-soft**: unreachable storage, missing/expired/read-only SA
 | Layer | Script | Blob prefix |
 |---|---|---|
 | Turbo remote cache | the cache service, `tt-cache service start\|stop` (Rust, [crates/](../crates/)): a process of its own on a random loopback port | `turbo/<hash>` |
-| Rust compiles | `. tt-cache/sccache.env.sh` (sccache pinned **0.21.0**; `install-sccache.sh` = sha256-verified download) | `sccache/` |
+| Rust compiles | sccache through the cache service, `tt-cache sccache start\|stop` (sccache pinned **0.21.0**; `install-sccache.sh` = sha256-verified download) | `sccache/` |
 | pnpm / uv / nuget stores | `tt-cache store restore\|save\|bench <tool> <lockfile...>` (Rust, [crates/](../crates/)) | `<tool>/<key>.tar.zst` |
 | .NET compile outputs (solution mode, per project/TFM) | reads through the cache service, `tt-cache dotnet save` (CI writer upload); MSBuild side: `tt-gen/dncache.py` + `tt-dotnet/TtCompileCache.cs` | `dotnet/<key>.zip` |
 
@@ -41,7 +41,7 @@ another storage.
 - Developers: Set `TT_CACHE_STORAGE_URL`, `TT_CACHE_KV` and `TT_CACHE_SUBSCRIPTION_NAME` (name or ID). `tt-cache/login.sh` uses your `az login` to read `tt-cache-sas-ro`
   and writes `~/.config/turboturbo/storage` (mode 600).
 - Use a token file: `export TT_CACHE_STORAGE_KEY_SECRET=$(cat <dir>/ci.sas)`.
-- No script ever puts the SAS on a command line (curl gets its URL from a stdin config; docker/sccache inherit it via env) and all scripts switch xtrace off while handling it.
+- No script ever puts the SAS on a command line (curl gets its URL from a stdin config) and all scripts switch xtrace off while handling it.
 
 ## S3
 A server other than AWS and R2 must honour `If-None-Match: *` on uploads.
@@ -65,7 +65,7 @@ A server other than AWS and R2 must honour `If-None-Match: *` on uploads.
   what fails. It writes a few objects under `access-check/` and deletes them.
 - **How**: each request is presigned for one object and 15 minutes ([s3sign.py](s3sign.py), needs `python3`); the POSTs of a multipart upload are
   signed in headers. Large uploads are multipart; the
-  object appears only on completion, with `If-None-Match: *`. sccache's server alone gets the key; the build's own `AWS_*` stay as they are.
+  object appears only on completion, with `If-None-Match: *`. The build's own `AWS_*` stay as they are.
 
 ### Cloudflare R2
 R2 is the S3 server tt-cache is built to work with first. It differs from AWS in four ways that tt-cache handles: the region is `auto`; POST requests are
@@ -91,11 +91,12 @@ supports in part; and an upload refused with 429 (R2 takes one write per second 
 tt-cache/login.sh                                             # once; CI: the settings above + TT_CACHE_WRITE=1
 service=crates/target/release/tt-cache                        # in the install package: libexec/tt-cache
 eval "$($service service start)"                              # exports TURBO_API/TOKEN/TEAM/CACHE/timeouts + TT_CACHE_TURBO_NAME
-. tt-cache/sccache.env.sh                                     # safe under set -e; always returns 0
+eval "$(bin/tt-cache sccache start)"                          # after the service: takes its sccache token out of this environment again
 eval "$(bin/tt-cache store restore pnpm pnpm-lock.yaml)"      # exports npm_config_store_dir and pnpm_config_store_dir / UV_CACHE_DIR / NUGET_PACKAGES
 eval "$(bin/tt-cache store restore uv   py/analytics/uv.lock)"
 eval "$(bin/tt-cache store restore nuget dotnet/App/packages.lock.json dotnet/Lib/packages.lock.json)"
 # ... build ...   (CI only, see "Saving off the critical path"; save from this same environment)
+bin/tt-cache sccache stop                                     # before the service, which its uploads need
 $service service stop
 ```
 
@@ -113,13 +114,16 @@ $service service stop
 - The .NET compile cache reads through the same service, at `/dotnet/<key>`, with a token of its own that cannot upload and cannot reach turbo's artifacts.
   A build process runs the code of the projects it builds, so it gets no storage key. New entries are uploaded after the build, by
   `tt-cache dotnet save`, and only those that the output secret scan passes.
+- sccache reads and writes through the same service, at `/sccache/`, as WebDAV. Its token goes to the sccache server that `tt-cache sccache start` starts for
+  this run, on a private socket, and not to the build: code that a build runs cannot upload an entry of its own. The build has no storage key either.
+  When the service is not there, sccache uses its local disk cache.
 - Keep secrets out of turbo's hash/artifacts: `.env*` must be neither an input nor an output. In `turbo.json`:
   `"globalDependencies": []` (do not list `.env*`), per task `"inputs": ["$TURBO_DEFAULT$", "!.env*", "!**/.env*"]` and
   `"outputs": ["dist/**", "!**/.env*", "!**/*.pem", "!**/*.key"]`; pass env via `env`/`passThroughEnv`, never by globbing the file.
   The turbo remote cache is **developer-readable**: anything a task output glob matches is published.
 
 ### Mid-build outage — timeouts, breaker, measured worst case
-- `tt-cache store`/`sccache.env.sh`: connect timeout 5 s, transfers abort when slower than 100 KB/s for 8 s (`TT_CACHE_SPEED_*`). **Circuit breaker**: the first outage-like failure (000/5xx/401/403/429) writes `remote-down` in the job temp dir
+- `tt-cache store`: connect timeout 5 s, transfers abort when slower than 100 KB/s for 8 s (`TT_CACHE_SPEED_*`). **Circuit breaker**: the first outage-like failure (000/5xx/401/403/429) writes `remote-down` in the job temp dir
   (`$RUNNER_TEMP/tt-cache`, else `$TMPDIR/tt-cache-$UID`; expires after 600 s); all later cache calls in the job skip the remote at once
   (measured: first failing call 5.1 s, second **0.02 s**; a stalled download aborted after 4 s with `TT_CACHE_SPEED_TIME=4`).
 - The cache service: connect timeout 5 s, 10 s without a byte ends a transfer, and one probe (at most 5 s, `TT_CACHE_PROBE_TIME`) before it starts.
@@ -193,7 +197,6 @@ TT_CACHE_WRITE=1 tt-cache layers save "$name" "$RUNNER_TEMP/bk-to"     # trusted
 
 ## Notes
 - Turbo prefix `turbo/` = Turbo team slug (`TURBO_TEAM=turbo`); the upstream server stores `<team>/<hash>` in the container.
-- Transport for stores is `curl` against the Blob REST API (no azcopy/az needed): hard timeouts, stall detection, parallel ranges.
 - sccache runs behind [sccache-wrap/sccache](sccache-wrap/sccache), which decides per crate whether its entry may be shared with a checkout and a
   cargo home in other folders. `TT_CACHE_SCCACHE_LOG=<file>` records each decision. See [docs/reference.md](../docs/reference.md#rust-and-javascript-in-other-folders).
 - sccache: pinned 0.21.0 only (`TT_CACHE_SCCACHE_AUTO_INSTALL=1` installs the verified build into `~/.cache/tt-cache/bin`); other versions are not used.

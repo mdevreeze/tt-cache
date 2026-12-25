@@ -67,6 +67,13 @@ impl ObjectName {
         Self(format!("dotnet/{key}.zip"))
     }
 
+    /// The outputs of one Rust compile, in the folders that sccache makes. `key` is sccache's own.
+    pub fn sccache(key: &Digest) -> Self {
+        let key = key.to_string();
+        let (a, b, c) = (&key[..1], &key[1..2], &key[2..3]);
+        Self(format!("sccache/{a}/{b}/{c}/{key}"))
+    }
+
     /// One blob of a Docker image, shared by every image that has it.
     pub fn layer(digest: &Digest) -> Self {
         Self(format!("buildkit/blobs/sha256/{digest}"))

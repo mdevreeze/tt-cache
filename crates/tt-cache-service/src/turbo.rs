@@ -12,12 +12,10 @@ use axum::{
     routing::{get, post},
 };
 use tt_cache_model::{ObjectName, TurboHash};
-use tt_cache_storage::StorageError;
 
 use crate::{
     Shared,
     door::{self, authorized, failed, json, missing, object},
-    spool::{SpoolError, Spooled},
 };
 
 pub(crate) fn door(shared: Arc<Shared>) -> Router {
@@ -48,23 +46,9 @@ async fn exists(State(shared): State<Arc<Shared>>, Path(hash): Path<String>) -> 
 }
 
 async fn upload(State(shared): State<Arc<Shared>>, Path(hash): Path<String>, body: Body) -> Response {
-    let Some(writer) = shared.settings.writer else { return json(StatusCode::FORBIDDEN, "{}") };
     let Ok(hash) = TurboHash::parse(&hash) else { return missing() };
-    let name = ObjectName::turbo(&hash);
-    if shared.storage_is_down() {
-        return json(StatusCode::SERVICE_UNAVAILABLE, "{}");
-    }
-    let upload = match Spooled::receive(&shared.settings.spool_dir, shared.settings.max_upload, body.into_data_stream()).await {
-        Ok(upload) => upload,
-        Err(SpoolError::TooLarge) => return json(StatusCode::PAYLOAD_TOO_LARGE, "{}"),
-        Err(SpoolError::Incomplete) => return json(StatusCode::BAD_REQUEST, "{}"),
-        Err(SpoolError::Disk(error)) => {
-            shared.broke(&name, StorageError::File(error.kind()));
-            return json(StatusCode::INSUFFICIENT_STORAGE, "{}");
-        }
-    };
-    match shared.put(&writer, &name, &upload).await {
-        Ok(()) => json(StatusCode::OK, r#"{"urls":[]}"#),
-        Err(_) => failed(),
+    match door::upload(&shared, &ObjectName::turbo(&hash), body).await {
+        StatusCode::OK => json(StatusCode::OK, r#"{"urls":[]}"#),
+        refused => json(refused, "{}"),
     }
 }

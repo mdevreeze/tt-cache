@@ -1,6 +1,6 @@
 # shellcheck shell=bash
-# Shared helpers for tt-cache scripts (sourced; never executed). No secret ever touches argv or xtrace:
-# callers disable xtrace before sourcing (sccache.env.sh does `set +x` and restores it after).
+# What login.sh, s3-check.sh and infra/ share about the storage (sourced; never executed). The caches themselves are in the Rust program.
+# No secret ever touches argv or xtrace: callers disable xtrace before sourcing.
 
 tt_log() { echo "[tt-cache] $*" >&2; }
 
@@ -94,57 +94,6 @@ tt_sas_field() { # <name> -> value of a query parameter in $TT_CACHE_SAS
   for f in ${TT_CACHE_SAS//&/ }; do case $f in "$1="*) printf '%s' "${f#*=}"; return 0 ;; esac; done
   return 0
 }
-tt_sas_has() { local f; for f in ${TT_CACHE_SAS//&/ }; do case $f in "$1="*|"$1") return 0 ;; esac; done; return 1; }   # key present, even if empty
-# Read-only ONLY if sp= is explicit, its letters are a subset of {r,l}, and there is no stored access policy (si= in ANY form,
-# even empty: its permissions we cannot see). Anything else (missing/unknown sp, si) is treated as write-capable.
-tt_sas_readonly() {
-  local sp; sp=$(tt_sas_field sp)
-  [ -n "$sp" ] && ! tt_sas_has si && [ -z "${sp//[rl]/}" ]
-}
-tt_sas_can_write() { ! tt_sas_readonly; }
-# Cache writes are a CI privilege. TT_CACHE_WRITE=1 counts only on a trusted CI run:
-#  * Azure Pipelines (TF_BUILD): not a pull request, or a pull request whose SYSTEM_PULLREQUEST_ISFORK is explicitly False;
-#  * GitHub Actions: never pull_request_target; any other pull_request* event only when the event payload (GITHUB_EVENT_PATH) proves
-#    head and base are the same repository - a fork, or a missing / unreadable / ambiguous payload, is untrusted.
-# A developer shell that holds a write SAS and sets the flag stays a reader.
-tt_gh_same_repo_pr() {
-  [ -r "${GITHUB_EVENT_PATH:-}" ] && command -v python3 >/dev/null 2>&1 || return 1
-  python3 -I -c '
-import json, sys
-try:
-    pr = json.load(open(sys.argv[1]))["pull_request"]
-    h, b = pr["head"]["repo"]["full_name"], pr["base"]["repo"]["full_name"]
-    ok = isinstance(h, str) and h != "" and h == b and pr["head"]["repo"].get("fork") is False
-except Exception:
-    ok = False
-sys.exit(0 if ok else 1)' "$GITHUB_EVENT_PATH" 2>/dev/null
-}
-tt_trusted_ci() {
-  case ${TF_BUILD:-} in
-    [Tt]rue)
-      if [ "${BUILD_REASON:-}" = PullRequest ] || [ -n "${SYSTEM_PULLREQUEST_PULLREQUESTID:-}${SYSTEM_PULLREQUEST_ISFORK:-}" ]; then
-        case ${SYSTEM_PULLREQUEST_ISFORK:-} in [Ff]alse) return 0 ;; *) return 1 ;; esac
-      fi
-      return 0 ;;
-  esac
-  if [ "${GITHUB_ACTIONS:-}" = true ]; then
-    case ${GITHUB_EVENT_NAME:-} in
-      '' | pull_request_target) return 1 ;;
-      pull_request*) tt_gh_same_repo_pr; return ;;
-    esac
-    return 0
-  fi
-  return 1
-}
-# 0 = this process may write the remote caches: flag + trusted CI + a SAS with 'w' (load the SAS first). Says why not, once.
-tt_writer() {
-  [ "${TT_CACHE_WRITE:-0}" = 1 ] || return 1
-  if ! tt_trusted_ci; then
-    [ -n "${TT_CACHE_WRITER_WARNED:-}" ] || tt_log "TT_CACHE_WRITE=1 ignored: writes need a trusted CI run (TF_BUILD / GITHUB_ACTIONS, not a fork PR)"
-    export TT_CACHE_WRITER_WARNED=1; return 1
-  fi
-  tt_sas_can_write
-}
 tt_sas_expired() { # true if se= is in the past
   local se ts now
   se=$(tt_sas_field se); se=${se//%3A/:}; [ -n "$se" ] || return 1
@@ -157,45 +106,6 @@ tt_sas_usable() { # <label>
   if tt_sas_expired; then tt_log "$1: storage key expired; skipping"; return 1; fi
   return 0
 }
-
-# ---- circuit breaker ----------------------------------------------------------------------
-# First hard failure writes a marker in the job temp dir; every later cache call in the job (the package stores, the cache service
-# start, sccache env) sees it and skips the remote immediately. Marker auto-expires (TT_CACHE_BREAKER_TTL, 600 s)
-# so a developer laptop does not stay disabled forever. CI: RUNNER_TEMP is per job, so no staleness at all.
-tt_job_dir() {
-  local d=${TT_CACHE_JOB_DIR:-}
-  [ -n "$d" ] || { if [ -n "${RUNNER_TEMP:-}" ]; then d=$RUNNER_TEMP/tt-cache; else d=${TMPDIR:-/tmp}/tt-cache-$(id -u); fi; }
-  [ -d "$d" ] || ( umask 077; mkdir -p -- "$d" ) 2>/dev/null || return 1
-  # refuse a dir someone else owns (shared /tmp)
-  [ -O "$d" ] || return 1
-  printf '%s' "$d"
-}
-tt_breaker_open() { # true (0) if remote is considered down
-  local d m ts now
-  d=$(tt_job_dir) || return 1
-  m=$d/remote-down; [ -f "$m" ] || return 1
-  ts=$(cat -- "$m" 2>/dev/null) || return 1
-  case $ts in ''|*[!0-9]*) return 1 ;; esac
-  now=$(date +%s)
-  [ $((now - ts)) -lt "${TT_CACHE_BREAKER_TTL:-600}" ]
-}
-tt_breaker_trip() { # <reason>
-  local d; d=$(tt_job_dir) || return 0
-  [ -f "$d/remote-down" ] || tt_log "remote failure ($1): circuit breaker OPEN - skipping remote cache for the rest of the job"
-  date +%s > "$d/remote-down" 2>/dev/null || true
-}
-# classify an http code (000 = transport failure/stall/timeout) -> trips breaker on outage-like codes
-tt_note_code() { # <code> <what>
-  case $1 in 000|5??|401|403|429) tt_breaker_trip "$2 http=$1" ;; esac
-  return 0
-}
-
-# ---- operation budget ---------------------------------------------------------------------
-# TT_CACHE_DEADLINE (epoch seconds) is its end; tt_budget_left prints remaining whole seconds (>=0); tt_budget_ok is false when spent.
-# tt_cap <secs> = min(secs, remaining), at least 1: use it for every curl --max-time so one operation can never overrun.
-tt_budget_left() { local l=$(( ${TT_CACHE_DEADLINE:-0} - $(date +%s) )); [ "$l" -gt 0 ] || l=0; echo "$l"; }
-tt_budget_ok() { [ "$(tt_budget_left)" -gt 0 ]; }
-tt_cap() { local l c=$1; case $c in ''|*[!0-9]*) c=1 ;; esac; [ "$c" -ge 1 ] || c=1; l=$(tt_budget_left); [ "$l" -ge 1 ] || l=1; [ "$c" -le "$l" ] && echo "$c" || echo "$l"; }   # never 0 (curl --max-time 0 = unlimited)
 
 # ---- curl ---------------------------------------------------------------------------------
 # URL (incl. SAS or S3 signature) is given via a stdin config (-K -) so it never appears in `ps`. Stalls abort fast:
@@ -219,23 +129,12 @@ tt_blob_url() { # <blob> [method=GET] [query] ['x-amz-name: value'...]
   for h in "${@:4}"; do line+=$'\t'$h; done
   printf '%s\n' "$line" | tt_s3_sign
 }
-tt_blob_urls() { # <method>: blob names on stdin -> their URLs, one per line (one signer process for all)
-  local b
-  if [ "$TT_CACHE_ACTIVE_BACKEND" = azure ]; then while IFS= read -r b; do tt_blob_url "$b"; echo; done
-  else while IFS= read -r b; do printf '%s\t%s\t\n' "$1" "$b"; done | tt_s3_sign; fi
-}
 TT_CACHE_LIB_DIR=$(cd "$(dirname "${BASH_SOURCE[0]:-$0}")" 2>/dev/null && pwd)
 tt_s3_sign() { TT_CACHE_S3SIGN_CRED=$TT_CACHE_SAS TT_CACHE_S3SIGN_ENDPOINT=$TT_CACHE_ENDPOINT TT_CACHE_S3SIGN_BUCKET=$TT_CACHE_CONTAINER_NAME python3 -I "$TT_CACHE_LIB_DIR/s3sign.py" 2>/dev/null; }
-# 3 s reachability/auth probe against the container; trips the breaker on failure.
-tt_probe() {
-  local code url t=${TT_CACHE_PROBE_TIME:-5}
-  if [ -n "${TT_CACHE_DEADLINE:-}" ]; then tt_budget_ok || { tt_log "probe: budget spent"; return 1; }; t=$(tt_cap "$t"); fi
+tt_probe() { # can the loaded key list the container?
+  local code url
   if [ "$TT_CACHE_ACTIVE_BACKEND" = s3 ]; then url=$(tt_blob_url "" GET 'list-type=2&max-keys=1')
   else url="$TT_CACHE_ENDPOINT/$TT_CACHE_CONTAINER_NAME?restype=container&comp=list&maxresults=1&$TT_CACHE_SAS"; fi
-  code=$(tt_curl "$url" \
-          --max-time "$t" -o /dev/null -w '%{http_code}' 2>/dev/null) || code=000
-  case $code in 200) return 0 ;; esac
-  [ -n "${TT_CACHE_PROBE_NOTRIP:-}" ] || tt_note_code "$code" probe
-  tt_log "probe failed http=$code"
-  return 1
+  code=$(tt_curl "$url" --max-time "${TT_CACHE_PROBE_TIME:-5}" -o /dev/null -w '%{http_code}' 2>/dev/null) || code=000
+  [ "$code" = 200 ] || { tt_log "probe failed http=$code"; return 1; }
 }

@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Local e2e for tt-cache against a mock Azure Blob and S3 server (no real storage, dummy credentials).
 #   TT_CACHE_E2E_BACKEND=azure (default) | s3 | r2 (s3 with the limits of Cloudflare R2, see mock_s3.py): the storage the scopes run on (infra always tests both providers' scripts)
-#   tt-cache/test/e2e.sh [store|nuget|buildkit|timeouts|service|sccache|infra|dotnet|all]      (store, nuget, buildkit, timeouts and service need crates/ built;
+#   tt-cache/test/e2e.sh [store|nuget|buildkit|timeouts|service|sccache|infra|dotnet|all]      (store, nuget, buildkit, timeouts, service and sccache need crates/ built;
 #   dotnet needs mise with dotnet@10 - TT_CACHE_E2E_DOTNET="9 10 11" for more SDKs - and Microsoft.CodeAnalysis.CSharp 4.0.0 from NuGet)
 set -uo pipefail
 HERE=$(cd "$(dirname "$0")" && pwd); TT=$(cd "$HERE/.." && pwd); REPO=$(cd "$TT/.." && pwd)
@@ -30,7 +30,7 @@ export "$READ_KEY=$READ" TT_CACHE_PROBE_TIME=2 TT_CACHE_BREAKER_TTL=600
 plant() { curl -s -o /dev/null -X PUT -H 'x-ms-blob-type: BlockBlob' "${@:3}" --data-binary "@$2" "http://127.0.0.1:$PORT/cache/$1?sp=w&sig=x"; }
 at() { ( export TT_CACHE_STORAGE_URL="$1/cache"; "${@:2}" ); }     # run a test helper against another endpoint
 export TT_CACHE_STORE_PNPM=on TT_CACHE_TIMINGS_DIR=$T/timings
-# writes are a trusted-CI privilege (lib.sh tt_trusted_ci): the writer scenarios below run as an Azure Pipelines job
+# writes are a trusted-CI privilege (tt-cache-storage/src/writer.rs): the writer scenarios below run as an Azure Pipelines job
 export TF_BUILD=True; unset SYSTEM_PULLREQUEST_ISFORK SYSTEM_PULLREQUEST_PULLREQUESTID BUILD_REASON GITHUB_ACTIONS GITHUB_EVENT_NAME GITHUB_EVENT_PATH
 FAILS=0; PASS=0; PARTS_PIDS=()
 ok() { PASS=$((PASS+1)); echo "  ok   $*"; }
@@ -364,25 +364,35 @@ python3 "$HERE/mock-blob.py" "$PORT" "$MOCK_LOG" & MOCK=$!; sleep 0.5; clearjob
 }
 
 run_sccache() {
-echo "== sccache"
+echo "== sccache"; local r s f show
+[ -x "$SERVICE" ] || { bad "sccache: build it first (cargo build --release --locked --manifest-path crates/Cargo.toml)"; return; }
+# a stub that notes what each call got; the server keeps its settings, as the real one does
 mkdir -p "$T/bin"; cat > "$T/bin/sccache" <<'EOF'
 #!/usr/bin/env bash
-[ -z "${SCCACHE_BUCKET:-}" ] || SCCACHE_AZURE_CONNECTION_STRING="s3 $SCCACHE_S3_RW_MODE $AWS_ACCESS_KEY_ID ${AWS_SESSION_TOKEN:-none}"
-case $1 in --start-server) printf '%s\n' "${SCCACHE_AZURE_CONNECTION_STRING:-}" > "$SC_LOG.remote" ;; *) SCCACHE_AZURE_CONNECTION_STRING=$(cat "$SC_LOG.remote" 2>/dev/null) ;; esac
-echo "$* uds=${SCCACHE_SERVER_UDS:+set} port=${SCCACHE_SERVER_PORT:-none} az=$([ -n "${SCCACHE_AZURE_CONNECTION_STRING:-}" ] && echo 1 || echo 0)" >> "$SC_LOG"
 case $1 in
-  --version) echo "sccache 0.21.0" ;;
-  --start-server) [ "${SC_FAIL_AZ:-0}" = 1 ] && [ -n "${SCCACHE_AZURE_CONNECTION_STRING:-}" ] && exit 1; exit 0 ;;
-  --show-stats) [ -n "${SCCACHE_AZURE_CONNECTION_STRING:-}" ] && echo "Cache location                  $(case $SCCACHE_AZURE_CONNECTION_STRING in s3*) echo s3 ;; *) echo azblob ;; esac), name: cache" || echo "Cache location Local disk" ;;
+  --version) [ -z "${SC_HANG:-}" ] || exec sleep 30; echo "sccache ${SC_VERSION:-0.21.0}"; exit ;;
+  --start-server) [ "${SC_FAIL:-}" != remote ] || [ -z "${SCCACHE_WEBDAV_ENDPOINT:-}" ] || exit 1; [ "${SC_FAIL:-}" != all ] || exit 1; env > "$SC_LOG.server" ;;
+  --show-stats) if grep -qs '^SCCACHE_WEBDAV_ENDPOINT=' "$SC_LOG.server"; then echo "Cache location  webdav, name: , prefix: /"; else echo "Cache location  Local disk"; fi ;;
 esac
+echo "$* uds=${SCCACHE_SERVER_UDS:+set} port=${SCCACHE_SERVER_PORT:-none} remote=${SCCACHE_WEBDAV_RW_MODE:-none}" >> "$SC_LOG"
 EOF
-chmod +x "$T/bin/sccache"; export SC_LOG=$T/sc.log PATH="$T/bin:$PATH" TT_CACHE_TOOLS_DIR=$T/none; : > "$SC_LOG"; ctl reset=1; newjob 20
-r=$(env "$KEY=$RO" bash -c ". '$TT/sccache.env.sh'; echo \"uds=\${SCCACHE_SERVER_UDS:-} az=\${SCCACHE_AZURE_RW_MODE:-}\"" 2>/dev/null)
-[ "$BACKEND" = azure ] || r="$r$(cut -d' ' -f2 "$SC_LOG.remote")"      # S3: the mode is the server's, not in the shell
-check "job-owned UDS endpoint, remote RO ($r)" grep -Eq 'uds=/.+/tt-sccache\..+/s az=READ_ONLY' <<<"$r"; check "  nothing foreign stopped (fresh endpoint)" bash -c '! grep -q stop-server "$1"' _ "$SC_LOG"
-check "  fresh server started on that endpoint" grep -Eq '^--start-server uds=set port=none az=1' "$SC_LOG"
-: > "$SC_LOG"; r=$(SC_FAIL_AZ=1 env "$KEY=$RO" bash -c ". '$TT/sccache.env.sh'; echo \"az=\${SCCACHE_AZURE_CONNECTION_STRING:+set}\"" 2>/dev/null)
-check "azure init fails => remote disabled for the job, local server started" bash -c 'grep -q "^az=$" <<<"$1" && grep -Eq "start-server.* az=0" "$2"' _ "$r" "$SC_LOG"
+chmod +x "$T/bin/sccache"; export SC_LOG=$T/sc.log PATH="$T/bin:$PATH" TT_CACHE_TOOLS_DIR=$T/none TT_CACHE_HOME=$REPO; ctl reset=1; newjob 20
+sc() { # <credential> <code> [VAR=value...]: runs the code between start and stop of the service and sccache
+  local key=$1 code=$2; shift 2; : > "$SC_LOG"; rm -f "$SC_LOG.server"
+  env "$@" "$KEY=$key" bash -c 'eval "$("$1" service start 2>/dev/null)"; eval "$("$1" sccache start)"; eval "$2"; "$1" sccache stop; "$1" service stop >/dev/null' _ "$SERVICE" "$code" 2>&1; }
+show='echo "uds=$SCCACHE_SERVER_UDS wrapper=${RUSTC_WRAPPER:-none}"'
+r=$(sc "$RO" "$show" SCCACHE_SERVER_PORT=1)
+check "a server of its own on a private socket" grep -Eq 'uds=/.+/tt-sccache\..+/s wrapper=' <<<"$r"
+check "  started once, read-only, nothing foreign stopped" test "$(grep -v show-stats "$SC_LOG")" = "--start-server uds=set port=none remote=READ_ONLY"$'\n'"--stop-server uds=set port=none remote=none"
+check "  its folder is gone after stop" bash -c '! [ -e "$(dirname "$1")" ]' _ "$(sed -n 's/.*uds=\([^ ]*\).*/\1/p' <<<"$r")"
+r=$(sc "$RW" 'env' TT_CACHE_WRITE=1 SCCACHE_BUCKET=mine SCCACHE_DIR="$T/disk")
+check "trusted CI with a RW key writes" grep -q '^SCCACHE_WEBDAV_RW_MODE=READ_WRITE' "$SC_LOG.server"
+check "  the token is in the server only" bash -c 'token=$(sed -n "s/^SCCACHE_WEBDAV_TOKEN=//p" "$2"); [ -n "$token" ] && ! grep -q "$token" <<<"$1"' _ "$r" "$SC_LOG.server"
+check "  the server has no storage key and no storage of the user" bash -c '! grep -qE "^TT_CACHE_STORAGE_|^SCCACHE_BUCKET|dummy" "$1" && grep -q "^SCCACHE_DIR=" "$1"' _ "$SC_LOG.server"
+sc "$RW" : -u TF_BUILD TT_CACHE_WRITE=1 >/dev/null; check "a developer shell with a RW key + flag reads only" grep -q '^SCCACHE_WEBDAV_RW_MODE=READ_ONLY' "$SC_LOG.server"
+r=$(sc "$RO" "$show" SC_FAIL=remote); check "the server does not start with the shared cache => local disk" bash -c 'grep -q "local disk cache only" <<<"$1" && grep -q "uds=/" <<<"$1" && ! grep -q WEBDAV "$2"' _ "$r" "$SC_LOG.server"
+for f in SC_FAIL=all SC_VERSION=0.20.0 TT_CACHE_DEADLINE=1; do r=$(sc "$RO" "$show" "$f" RUSTC_WRAPPER=sccache); check "$f: a build without sccache" bash -c 'grep -q "not using sccache" <<<"$1" && grep -q "wrapper=none" <<<"$1"' _ "$r"; done
+s=$(date +%s); r=$(sc "$RO" "$show" SC_HANG=1 RUSTC_WRAPPER=sccache TT_CACHE_DEADLINE=$((s + 2))); s=$(( $(date +%s) - s )); check "an sccache that hangs costs the budget only ($s s)" test "$s" -lt 6 -a "${r##*=}" = none
 # sccache-wrap: which compiles may share their entry between folders.  The stub shows what the real sccache would get
 local c=$T/co d=$T/co/target/debug/deps h=$T/ch both; mkdir -p "$d" "$h" "$T/crate/src" "$T/gen"
 cat > "$T/real-sccache" <<'EOF'
@@ -414,27 +424,18 @@ rm -rf "$d"; mkdir -p "$d"; echo 'fn m() { std::env::var("PWD"); }' > "$T/crate/
 r=$(crate $both --extern "m=$d/libm-$H.so"); check "wrapper: a macro that reads the environment: this folder only" grep -qF '[]' <<<"$r"
 r=$(crate $both); check "  a crate that does not use it still shares" grep -qF "[$c:$h]" <<<"$r"
 echo "meta -$H" > "$d/libdep-1.rmeta"; r=$(crate $both --extern "dep=$d/libdep-1.rmeta"); check "  a crate that gets it through a dependency does not" grep -qF '[]' <<<"$r"
-if [ "$BACKEND" = s3 ]; then
-  r=$(AWS_SESSION_TOKEN=mine AWS_ACCESS_KEY_ID=MINE TT_CACHE_WRITE=1 env "$KEY=$RO" bash -c ". '$TT/sccache.env.sh'; echo \"\$AWS_ACCESS_KEY_ID \$AWS_SESSION_TOKEN \${SCCACHE_BUCKET:-unset}\"" 2>/dev/null)
-  check "S3: the shell keeps its own AWS_* and gets no bucket ($r)" test "$r" = "MINE mine unset"
-  check "  the server has the cache key and no foreign token" grep -qx 's3 READ_ONLY AKIARO none' "$SC_LOG.remote"
-  TT_CACHE_WRITE=1 env "$KEY=$RW" bash -c ". '$TT/sccache.env.sh'" 2>/dev/null; check "S3: trusted CI with a RW key writes" grep -q '^s3 READ_WRITE AKIARW dummy/token' "$SC_LOG.remote"
-  env -u TF_BUILD TT_CACHE_WRITE=1 "$KEY=$RW" bash -c ". '$TT/sccache.env.sh'" 2>/dev/null; check "S3: a developer shell with a RW key + flag reads only" grep -q '^s3 READ_ONLY' "$SC_LOG.remote"
-fi
 run_sccache_real
 }
 
 # the pinned sccache itself against the mock: a trusted CI run fills the cache, a reader with an empty local cache gets a hit
 run_sccache_real() {
-[ "$BACKEND" = s3 ] || return 0      # (the mock's Azure half answers only what tt-cache's own scripts send)
 command -v rustc >/dev/null 2>&1 || { echo "  skip real sccache (no rustc)"; return; }
 local tools; tools=$(TT_CACHE_TOOLS_DIR=$T/tools bash "$TT/install-sccache.sh" 2>/dev/null) || { echo "  skip real sccache (no download)"; return; }
 ctl reset=1; newjob 21; mkdir -p "$T/crate"; echo 'pub fn f() -> u32 { 42 }' > "$T/crate/lib.rs"
 sc_run() { # <credential> [VAR=value...]: compile once with a fresh server and an empty local disk cache -> its stats
   rm -rf "$T/crate/out" "$T/scdisk"; mkdir -p "$T/crate/out"
-  env "$KEY=$1" "${@:2}" TT_CACHE_TOOLS_DIR="$tools" SCCACHE_DIR="$T/scdisk" PATH="$tools:$PATH" bash -c '. "$1/sccache.env.sh"; cd "$2" || exit 1
-    sccache rustc --crate-name c --crate-type lib --emit=metadata,link,dep-info --out-dir out lib.rs || echo COMPILE-FAILED
-    sleep 1; sccache --show-stats; sccache --stop-server >/dev/null 2>&1' _ "$TT" "$T/crate" 2>&1; }
+  sc "$1" 'cd "$CRATE" || exit 1; sccache rustc --crate-name c --crate-type lib --emit=metadata,link,dep-info --out-dir out lib.rs || echo COMPILE-FAILED
+    sccache --show-stats' "${@:2}" CRATE="$T/crate" TT_CACHE_TOOLS_DIR="$tools" SCCACHE_DIR="$T/scdisk"; }
 out=$(sc_run "$RW" TT_CACHE_WRITE=1); check "real sccache: trusted CI compiles and uploads" bash -c 'grep -Eq "^Cache misses  *1( |$)" <<<"$1" && curl -s "$2/__stat" | grep -q "sccache/[0-9a-f]/"' _ "$out" "http://127.0.0.1:$PORT"
 out=$(sc_run "$RO"); check "  a reader with an empty disk cache hits it" bash -c 'grep -Eq "^Cache hits  *1( |$)" <<<"$1" && ! grep -q COMPILE-FAILED <<<"$1"' _ "$out"
 echo 'pub fn f() -> u32 { 43 }' > "$T/crate/lib.rs"; : > "$MOCK_LOG"

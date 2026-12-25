@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Stands in front of the pinned sccache (sccache.env.sh puts this dir first in PATH; TT_CACHE_SCCACHE_BIN is the real one) and decides, per
+# Stands in front of the pinned sccache (`tt-cache sccache start` puts this dir first in PATH; TT_CACHE_SCCACHE_BIN is the real one) and decides, per
 # rustc call, whether the compile may share its cache entry with a checkout and a cargo home in other folders.  Everything else
 # (C compilers, --show-stats ...) goes through untouched.  The name stays `sccache`: the cc crate looks for it in RUSTC_WRAPPER.
 #

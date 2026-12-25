@@ -77,7 +77,7 @@ async fn prepare(env: &Env) -> Result<Ready, String> {
     let spool = tempfile::Builder::new().prefix("service-").permissions(private).tempdir_in(&job.dir);
     let spool = spool.map_err(|e| format!("no private folder: {}", e.kind()))?;
     let token = || random_token().map_err(|e| format!("no random token: {}", e.kind()));
-    let (turbo_token, dotnet_token) = (token()?, token()?);
+    let (turbo_token, dotnet_token, sccache_token) = (token()?, token()?, token()?);
     // a build process gets it as a file: its environment is shown in build logs
     let dotnet_token_file = spool.path().join("dotnet-token");
     fs::write(&dotnet_token_file, &dotnet_token).map_err(|e| format!("no token file: {}", e.kind()))?;
@@ -87,6 +87,7 @@ async fn prepare(env: &Env) -> Result<Ready, String> {
     let settings = Settings {
         turbo_token: Secret::new(turbo_token.clone()),
         dotnet_token: Secret::new(dotnet_token),
+        sccache_token: Secret::new(sccache_token.clone()),
         writer,
         spool_dir: spool.path().to_owned(),
         max_upload: env.number("TT_CACHE_REMOTE_BODY_LIMIT", 2 << 30),
@@ -111,7 +112,10 @@ async fn prepare(env: &Env) -> Result<Ready, String> {
     ready("TURBO_REMOTE_CACHE_UPLOAD_TIMEOUT", &limits.upload(0));
     ready("TT_CACHE_DNCACHE_REMOTE", &format_args!("http://127.0.0.1:{port}/dotnet"));
     ready("TT_CACHE_DNCACHE_TOKEN_FILE", &dotnet_token_file.display());
+    ready("TT_CACHE_SCCACHE_REMOTE", &format_args!("http://127.0.0.1:{port}/sccache"));
+    ready("TT_CACHE_SCCACHE_TOKEN", &sccache_token);
     if writer.is_some() {
+        ready("TT_CACHE_SCCACHE_WRITER", &1);
         ready("TT_CACHE_DNCACHE_DIR", &entries.display());
         ready("TT_CACHE_DNCACHE_WRITER", &1);
     }

@@ -16,6 +16,7 @@ pub struct Settings {
     /// What a tool must show at its door. Each has its own, so that a compiler plugin cannot use what Turborepo may do.
     pub turbo_token: Secret,
     pub dotnet_token: Secret,
+    pub sccache_token: Secret,
     /// `None`: every upload is refused.
     pub writer: Option<Writer>,
     /// Uploads wait here, private to this user, until they are complete.
@@ -27,9 +28,14 @@ pub struct Settings {
 /// Something worth a line in the log. Never holds a credential.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Event {
-    Failed { name: String, error: StorageError },
+    Failed {
+        name: String,
+        error: StorageError,
+    },
     /// The bytes were not the ones that were stored: the tool got a cut answer and does the work itself.
-    Corrupt { name: String },
+    Corrupt {
+        name: String,
+    },
     /// No more requests go to the storage in this run.
     StorageDown,
 }
