@@ -6,8 +6,9 @@ One entry per decision, newest first. Each entry says what was decided, why, and
 
 Michael asked to use tt-cache in this repository's CI, with a bucket on Cloudflare R2. The test suites are the time in CI, not compiling, so each one is a
 Turborepo task whose result is stored: it is replayed while nothing it reads has changed ([ci/](../ci/AGENTS.md)). Every branch of this repository
-may write, because the merge to `main` should reuse what the pull request ran. Forks get no key. The suites use the cache service and
-sccache, not `tt-cache run`, which plans from project metadata and has no place for a script that tests the whole repository.
+may write, because the merge to `main` should reuse what the pull request ran. Forks get no key. The suites use the cache service,
+not `tt-cache run`, which plans from project metadata and has no place for a script that tests the whole repository, and not sccache, which was slower
+than compiling.
 
 ## 2026-12-25 · One set of storage settings for every provider
 

@@ -17,15 +17,16 @@ summary() { echo "- **$suite**${LABEL:+ ($LABEL)}: $1" >> "${GITHUB_STEP_SUMMARY
 
 [ -x node_modules/turbo/bin/turbo ] || npm ci --no-fund --no-audit --loglevel=error || exit 1
 service=${TT_CACHE_CI_SERVICE:-$here/../crates/target/release/tt-cache}
-trap '[ -z "${TT_CACHE_TURBO_NAME:-}" ] || "$service" service stop >/dev/null 2>&1' EXIT
+stop() {
+  [ -n "${TT_CACHE_TURBO_NAME:-}" ] || return 0
+  local log; log=$(mktemp) || return 0
+  TT_CACHE_SIDECAR_LOG=$log "$service" service stop >/dev/null 2>&1
+  sed 's/^/::warning::/' "$log"; rm -f "$log"        # what went wrong with the storage, if anything: it never fails the suite
+}
+trap stop EXIT
 export TT_CACHE_WRITE=1       # counts only in a trusted CI run and with a key that may write
 if [ -x "$service" ]; then eval "$(TT_CACHE_OWNER_PID=$$ "$service" service start)"
 else echo "suite: no cache service at $service" >&2; fi
-# Rust compiles, for the suite that has any worth caching
-if [ "$suite" = rust ] && [ "$mode" = run ]; then
-  # shellcheck source=../tt-cache/sccache.env.sh
-  TT_CACHE_SCCACHE_AUTO_INSTALL=1 . "$here/../tt-cache/sccache.env.sh"
-fi
 # neither Turborepo nor a test gets the key
 for v in "${!TT_CACHE_STORAGE_@}"; do unset "$v"; done
 : "${TURBO_CACHE:=local:rw}"; export TURBO_CACHE
@@ -56,5 +57,4 @@ force=(); [ "${TT_CACHE_CI_FRESH:-}" != true ] || force=(--force)
 SECONDS=0
 turbo run "$suite" --output-logs=full --log-order=stream "${force[@]}"; rc=$?
 if [ "$rc" = 0 ]; then summary "ran in $SECONDS s"; else summary "failed after $SECONDS s"; fi
-if [ "$suite" = rust ] && [ "${RUSTC_WRAPPER:-}" = sccache ]; then sccache --show-stats; sccache --stop-server >/dev/null 2>&1; fi
 exit "$rc"
