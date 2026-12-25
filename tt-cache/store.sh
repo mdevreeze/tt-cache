@@ -27,9 +27,7 @@
 #   NEVER fails the build: every problem is logged and the script exits 0.
 #
 # Env:
-#   TT_CACHE_AZURE_SAS | TT_CACHE_AZURE_SAS_FILE   SAS token (ci.sas / dev.sas)
-#   TT_CACHE_AZURE_ACCOUNT | TT_CACHE_AZURE_BLOB_ENDPOINT | TT_CACHE_AZURE_CONTAINER   target override
-#   TT_CACHE_BACKEND=s3 with TT_CACHE_S3_BUCKET, TT_CACHE_S3_CREDENTIALS[_FILE], ...   use S3 instead (lib.sh)
+#   TT_CACHE_STORAGE_*            the storage and its key (lib.sh)
 #   TT_CACHE_STORE_DIR            restore into this (missing/empty) dir instead of a job-created mktemp one; save then refuses (not job-created)
 #   TT_CACHE_CONNECT_TIMEOUT (5)  TT_CACHE_SPEED_LIMIT (102400 B/s) TT_CACHE_SPEED_TIME (8 s): abort a stalled transfer
 #   TT_CACHE_MAX_TIME (600, per-transfer cap, further capped by the operation budget)  TT_CACHE_META_TIME (8, HEAD)
@@ -453,7 +451,7 @@ put_blob() { # file size sha -> echoes http code (or "budget" if the operation b
 do_save() {
   if [ "${TT_CACHE_WRITE:-0}" != 1 ]; then log "$tool: save skipped (TT_CACHE_WRITE!=1)"; return 0; fi
   if ! tt_trusted_ci; then log "$tool: save skipped: TT_CACHE_WRITE=1 needs a trusted CI run (TF_BUILD / GITHUB_ACTIONS, not a fork PR)"; return 0; fi
-  if ! tt_sas_can_write; then log "$tool: save skipped: $TT_CACHE_CRED is read-only (sp=$(tt_sas_field sp)); nothing packed"; write_timing save readonly false 0 0 0; return 0; fi
+  if ! tt_sas_can_write; then log "$tool: save skipped: the storage key is read-only (sp=$(tt_sas_field sp)); nothing packed"; write_timing save readonly false 0 0 0; return 0; fi
   # the store of THIS caller: the value its restore exported, read back from the caller's own environment
   local mk root ident mode mkey mval var val; var=$(export_var); val=${!var:-}
   if [ -z "$val" ] || [[ $val == *$'\n'* ]]; then

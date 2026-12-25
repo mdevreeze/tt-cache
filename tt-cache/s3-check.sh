@@ -1,17 +1,16 @@
 #!/usr/bin/env bash
 # Checks that a real bucket and its two keys do what the caches need (Cloudflare R2, AWS or another S3-compatible server). Run it by hand,
 # once per bucket. It writes a few small objects under access-check/ and deletes them again; no cache reads that prefix.
-#   TT_CACHE_STORAGE_URL                                      the target, as for the caches (README.md); or the TT_CACHE_S3_* names
+#   TT_CACHE_STORAGE_URL                                      the target, as for the caches (README.md)
 #   TT_CACHE_STORAGE_KEY_ID, _KEY_SECRET                      the write key
 #   TT_CACHE_STORAGE_READ_KEY_ID, _READ_KEY_SECRET            the read-only key
 # Exit 0: all checks passed. Keys are never printed.
 set +x
 set -uo pipefail
-export TT_CACHE_BACKEND=s3
 # shellcheck source=lib.sh
 . "$(dirname "${BASH_SOURCE[0]}")/lib.sh"
-[ "$TT_CACHE_ACTIVE_BACKEND" = s3 ] || exit 1
-[ -n "${TT_CACHE_S3_CREDENTIALS:-}${TT_CACHE_S3_CREDENTIALS_FILE:-}" ] && [ -n "${TT_CACHE_S3_CREDENTIALS_RO:-}${TT_CACHE_S3_CREDENTIALS_RO_FILE:-}" ] \
+[ "$TT_CACHE_ACTIVE_BACKEND" = s3 ] || { echo "s3-check: TT_CACHE_STORAGE_URL is not that of an S3 bucket" >&2; exit 1; }
+[ -n "${TT_CACHE_STORAGE_KEY_SECRET:-}" ] && [ -n "${TT_CACHE_STORAGE_READ_KEY_SECRET:-}" ] \
   || { echo "s3-check: set TT_CACHE_STORAGE_KEY_ID and TT_CACHE_STORAGE_KEY_SECRET (write key), TT_CACHE_STORAGE_READ_KEY_ID and TT_CACHE_STORAGE_READ_KEY_SECRET (read-only key)" >&2; exit 2; }
 W=$(mktemp -d) || exit 1; trap 'rm -rf "${W:?}"' EXIT
 P=access-check/$(date +%s)-$$-$RANDOM; bad=0

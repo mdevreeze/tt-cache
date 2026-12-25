@@ -12,9 +12,7 @@ jobs:
   bench:
     runs-on: ubuntu-latest
     env:
-      TT_CACHE_AZURE_ACCOUNT: ${{ vars.TT_CACHE_AZURE_ACCOUNT || vars.TT_AZURE_ACCOUNT }}
-      TT_CACHE_AZURE_BLOB_ENDPOINT: ${{ vars.TT_CACHE_AZURE_BLOB_ENDPOINT || vars.TT_AZURE_BLOB_ENDPOINT }}
-      TT_CACHE_AZURE_CONTAINER: ${{ vars.TT_CACHE_AZURE_CONTAINER || vars.TT_AZURE_CONTAINER }}
+      TT_CACHE_STORAGE_URL: ${{ vars.TT_CACHE_STORAGE_URL }}
     steps:
       - name: Download branch source archive
         env:
@@ -42,7 +40,7 @@ jobs:
           sudo apt-get install -y zstd
           . "$GITHUB_WORKSPACE/tt-cache/lib.sh"
           if [ "$TT_CACHE_ACTIVE_BACKEND" != azure ]; then
-            echo 'Set TT_CACHE_AZURE_ACCOUNT or TT_CACHE_AZURE_BLOB_ENDPOINT in the repository variables to run this benchmark.' >&2
+            echo 'This benchmark runs on Azure: set the repository variable TT_CACHE_STORAGE_URL to a Blob container.' >&2
             exit 1
           fi
           curl -sS -o /dev/null -w 'blob_connect_ms=%{time_connect}\nblob_total_ms=%{time_total}\n' \
@@ -51,7 +49,8 @@ jobs:
       - name: Measure fresh installs and restored installs
         id: bench
         env:
-          TT_CACHE_AZURE_SAS: ${{ secrets.TT_CACHE_SAS_RW }}
+          TT_CACHE_STORAGE_KEY_ID: ${{ secrets.TT_CACHE_STORAGE_KEY_ID }}
+          TT_CACHE_STORAGE_KEY_SECRET: ${{ secrets.TT_CACHE_STORAGE_KEY_SECRET }}
         shell: bash
         run: |
           set -euo pipefail
@@ -97,7 +96,8 @@ jobs:
           measure nuget_restore_install_ms bash -c '"$GITHUB_WORKSPACE/tt-cache/store.sh" restore nuget dotnet/App/packages.lock.json dotnet/Lib/packages.lock.json; dotnet restore dotnet/Mock.sln --locked-mode --ignore-failed-sources'
       - name: Rust no-cache and sccache cold/warm; save stores
         env:
-          TT_CACHE_AZURE_SAS: ${{ secrets.TT_CACHE_SAS_RW }}
+          TT_CACHE_STORAGE_KEY_ID: ${{ secrets.TT_CACHE_STORAGE_KEY_ID }}
+          TT_CACHE_STORAGE_KEY_SECRET: ${{ secrets.TT_CACHE_STORAGE_KEY_SECRET }}
           TT_CACHE_WRITE: '1'
           TT_CACHE_SCCACHE_AUTO_INSTALL: '1'
         shell: bash

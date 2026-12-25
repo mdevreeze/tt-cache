@@ -6,7 +6,7 @@ mod access;
 mod env;
 mod job;
 mod service;
-mod storage_names;
+mod storage_settings;
 
 use std::process::ExitCode;
 

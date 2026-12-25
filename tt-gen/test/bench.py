@@ -2,7 +2,7 @@
 """Measured scenarios for `tt-cache run all` on a throw-away copy of fixtures/mock-monorepo (wall time, hit/miss per task, sha256 of the
 restored outputs).
 
-  python3 tt-gen/test/bench.py [--no-remote]      (needs ~/.config/turboturbo/{ci,dev}.sas for the real remote; tokens are never printed)
+  python3 tt-gen/test/bench.py [--no-remote]      (the real remote needs TT_CACHE_STORAGE_* with both keys; they are never printed)
   python3 tt-gen/test/bench.py --native [N]      tt-cache cold (no cache) vs the equivalent parallel native build (native.py), alternating
                                                  on fresh copies, median of N (3)
 
@@ -26,7 +26,6 @@ from pathlib import Path
 REPO = Path(__file__).resolve().parent.parent.parent
 FIX = REPO / "fixtures" / "mock-monorepo"
 TT = REPO / "bin" / "tt-cache"
-CFG = Path.home() / ".config" / "turboturbo"
 MINE = b"USER FILE - tt-cache must never touch this\n"
 EDITS = [                                                  # (label, file, appended/inserted text or new file, expected misses)
     ("edit packages/utils/src/index.ts", "packages/utils/src/index.ts", "// {}", 7),
@@ -162,8 +161,8 @@ def main():
     salt = f"bench{int(time.time())}"
     base = {"TT_CACHE_SALT": salt}
     local = dict(base, TT_CACHE_OFF="1")
-    writer = dict(base, TT_CACHE_AZURE_SAS_FILE=str(CFG / "ci.sas"), TT_CACHE_WRITE="1") if remote else local
-    reader = dict(base, TT_CACHE_AZURE_SAS_FILE=str(CFG / "dev.sas")) if remote else local
+    writer = dict(base, TT_CACHE_WRITE="1") if remote else local
+    reader = dict(base, TT_CACHE_STORAGE_KEY_SECRET="") if remote else local
     with tempfile.TemporaryDirectory(prefix="tt-bench-") as td:
         b = Bench(Path(td).resolve() / "repo")
         projs = json.loads((b.gen / "manifest.json").read_text())["projects"].values()

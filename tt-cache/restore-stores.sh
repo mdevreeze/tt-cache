@@ -7,8 +7,6 @@
 # TT_CACHE_STORE_SH overrides the store.sh used (tests).
 set -uo pipefail
 HERE=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
-# shellcheck source=old-names.sh
-. "$HERE/old-names.sh"
 ROOT=$1; GEN=$2
 STORE=${TT_CACHE_STORE_SH:-$HERE/store.sh}
 B=${TT_CACHE_STORE_RESTORE_BUDGET:-30}

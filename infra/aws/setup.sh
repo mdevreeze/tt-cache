@@ -1,12 +1,16 @@
 #!/usr/bin/env bash
 # S3 bucket for the tt-cache caches (the counterpart of infra/azure/setup.sh). Idempotent.
-#   TT_CACHE_S3_BUCKET=<name> [TT_CACHE_S3_REGION=us-east-1] setup.sh [--days N]     create the bucket, block public access, upsert ONE lifecycle rule
+#   TT_CACHE_STORAGE_URL=https://s3.<region>.amazonaws.com/<bucket> setup.sh [--days N]
+#                                    create the bucket, block public access, upsert ONE lifecycle rule
 #                                    (delete objects N days after creation, default 14; drop unfinished multipart uploads after 1 day)
-#   TT_CACHE_S3_BUCKET=<name> setup.sh policy reader|writer                    print the IAM policy for developers | trusted CI; changes nothing
+#   TT_CACHE_STORAGE_URL=... setup.sh policy reader|writer
+#                                    print the IAM policy for developers | trusted CI; changes nothing
 # Give the writer policy only to a role that trusted CI alone can assume (tt-cache/README.md, "S3").
 set -euo pipefail
-. "$(dirname "${BASH_SOURCE[0]}")/../../tt-cache/old-names.sh"
-B=${TT_CACHE_S3_BUCKET:?set TT_CACHE_S3_BUCKET}; R=${TT_CACHE_S3_REGION:-${AWS_REGION:-us-east-1}}
+# shellcheck source=../../tt-cache/lib.sh
+. "$(dirname "${BASH_SOURCE[0]}")/../../tt-cache/lib.sh"
+[ "$TT_CACHE_ACTIVE_BACKEND" = s3 ] || { echo "set TT_CACHE_STORAGE_URL=https://s3.<region>.amazonaws.com/<bucket>" >&2; exit 2; }
+B=$TT_CACHE_CONTAINER_NAME; R=$TT_CACHE_REGION
 RULE=tt-cache-expire
 if [ "${1:-}" = policy ]; then
   case ${2:-} in

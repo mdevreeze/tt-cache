@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """e2e for the .NET per-project compile cache (tt-gen/dncache.py + tt-dotnet/TtCompileCache.cs), stdlib only.
 
-  dncache_e2e.py --work <dir> [--sdk 10] [--only <part>] [--endpoint http://127.0.0.1:<mock-blob port> --ro <ro.sas> --rw <rw.sas>]
+  dncache_e2e.py --work <dir> [--sdk 10] [--only <part>] [--endpoint http://127.0.0.1:<mock-blob port> --ro <file> --rw <file>]   (TT_CACHE_STORAGE_FILEs with the read-only key, and with both)
 
 A small solution (Core <- Mid <- App, a source generator Gen reading Mid's AdditionalFiles, a non-deterministic Odd project) is built
 the way tt-cache's solution step builds it: a clean checkout at ONE fixed path (bin/ obj/ deleted, like a fresh CI agent), restore, then
@@ -262,8 +262,9 @@ def main():
     a = ap.parse_args()
     work = Path(a.work).resolve()
     work.mkdir(parents=True, exist_ok=True)
-    env = {k: v for k, v in os.environ.items() if not k.startswith(("TT_CACHE_DNCACHE", "CustomAfter", "CustomBefore")) or k.startswith("TT_CACHE_DNCACHE_NATIVE")}
+    env = {k: v for k, v in os.environ.items() if not k.startswith(("TT_CACHE_DNCACHE", "TT_CACHE_STORAGE_", "CustomAfter", "CustomBefore")) or k.startswith("TT_CACHE_DNCACHE_NATIVE")}
     # the salt keeps MSBuild processes that outlive a build (developer mode reuses them) apart from everyone else's on this machine
+    env["TT_CACHE_STORAGE_FILE"] = "/nonexistent"        # never the real one of whoever runs this
     env.update(DOTNET_CLI_USE_MSBUILD_SERVER="0", MSBUILDNODEHANDSHAKESALT=f"tt-e2e-{os.getpid()}", DOTNET_NOLOGO="1", DOTNET_CLI_TELEMETRY_OPTOUT="1", NuGetAudit="false")
     fx = Fx(work, a.sdk, env)
     print(f"== dotnet compile cache (SDK {a.sdk})")
@@ -729,22 +730,18 @@ def remote(fx: Fx, a):
     shutil.rmtree(job, ignore_errors=True)
     job.mkdir(mode=0o700)
     s3 = a.backend == "s3"
-    main = "TT_CACHE_S3_CREDENTIALS_FILE" if s3 else "TT_CACHE_AZURE_SAS_FILE"
-    base = {"TT_CACHE_JOB_DIR": str(job), "TT_CACHE_BACKEND": a.backend}
-    if s3:
-        base.update(TT_CACHE_S3_ENDPOINT=a.endpoint, TT_CACHE_S3_BUCKET="cache", TT_CACHE_S3_CREDENTIALS_RO_FILE=a.ro, TT_CACHE_S3_DEV_FILE=str(work / "none"))
-    else:
-        base.update(TT_CACHE_AZURE_BLOB_ENDPOINT=a.endpoint, TT_CACHE_SAS_RO_FILE=a.ro, TT_CACHE_DEV_SAS_FILE=str(work / "none.sas"))
+    base = {"TT_CACHE_JOB_DIR": str(job), "TT_CACHE_STORAGE_PROVIDER": a.backend, "TT_CACHE_STORAGE_URL": f"{a.endpoint}/cache", "TT_CACHE_STORAGE_FILE": a.ro}
+    both_keys = {"TT_CACHE_STORAGE_FILE": a.rw}
 
     def env_sh(extra: dict) -> dict:
         """what bin/tt-cache exports after sourcing tt-cache/dncache.env.sh"""
-        e = dict(fx.env, **base, **extra, TT_CACHE_GEN=str(fx.gen))
+        e = {**fx.env, **base, **extra, "TT_CACHE_GEN": str(fx.gen)}
         out = subprocess.run(["bash", "-c", f'. "{TT}/tt-cache/dncache.env.sh"; env | grep "^TT_CACHE_DNCACHE"'], capture_output=True,
                              text=True, env=e).stdout
         return dict(ln.split("=", 1) for ln in out.splitlines() if "=" in ln)
 
     def save(extra: dict) -> str:
-        e = dict(fx.env, **base, **extra)
+        e = {**fx.env, **base, **extra}
         r = subprocess.run(["bash", str(TT / "tt-cache/dncache-save.sh"), str(fx.gen), e.get("TT_CACHE_DNCACHE_DIR", "")], capture_output=True,
                            text=True, env=e)
         return r.stdout + r.stderr
@@ -754,29 +751,29 @@ def remote(fx: Fx, a):
         return [b for b in json.loads(urllib.request.urlopen(a.endpoint + "/__stat").read()) if b.startswith("dotnet/")]
 
     print("== dotnet compile cache: remote (mock blob)")
-    writer = env_sh({main: a.rw, "TT_CACHE_WRITE": "1", "TF_BUILD": "True"})
+    writer = env_sh({**both_keys, "TT_CACHE_WRITE": "1", "TF_BUILD": "True"})
     check("CI writer: private empty local dir, read-only SAS for MSBuild, writer flag",
           writer.get("TT_CACHE_DNCACHE_WRITER") == "1" and str(job) in writer.get("TT_CACHE_DNCACHE_DIR", "")
-          and (lambda f: "ak=AKIAST&" in f and "AKIARW" not in f if s3 else f == Path(a.ro).read_text())(
+          and (lambda f: "ak=AKIAST&" in f and "AKIARW" not in f if s3 else f.endswith("sig=dummyro"))(
               Path(writer.get("TT_CACHE_DNCACHE_SAS_FILE", "/x")).read_text())
           and oct(Path(writer["TT_CACHE_DNCACHE_SAS_FILE"]).stat().st_mode & 0o777) == "0o600", json.dumps(writer))
     rc, csc, st, _ = fx.build(local=Path(writer["TT_CACHE_DNCACHE_DIR"]), extra_env=writer)
     check(f"CI writer build: {csc} Csc, {st['queued']} entries spooled", rc == 0 and st["queued"] == 4, json.dumps(st))
-    dev = env_sh({main: a.rw, "TT_CACHE_WRITE": "1"})                 # a developer shell holding a write SAS
+    dev = env_sh({**both_keys, "TT_CACHE_WRITE": "1"})                 # a developer shell holding a write SAS
     check("developer with a write SAS + TT_CACHE_WRITE=1: no writer flag, shared local dir", "TT_CACHE_DNCACHE_WRITER" not in dev
           and dev.get("TT_CACHE_DNCACHE_DIR") == str(fx.gen / ".dncache"), json.dumps(dev))
-    out = save(dict(dev, **{main: a.rw}, TT_CACHE_WRITE="1"))
+    out = save(dict(dev, **both_keys, TT_CACHE_WRITE="1"))
     check("  its upload is refused (not a trusted CI run), nothing PUT", not blobs() and "not a writer" in out, out)
-    out = save(dict(writer, **{main: a.rw}, TT_CACHE_WRITE="1", TF_BUILD="True", SYSTEM_PULLREQUEST_ISFORK="True"))
+    out = save(dict(writer, **both_keys, TT_CACHE_WRITE="1", TF_BUILD="True", SYSTEM_PULLREQUEST_ISFORK="True"))
     check("fork PR: upload refused", not blobs(), out)
-    out = save(dict(writer, **{main: a.rw}, TT_CACHE_WRITE="1", TF_BUILD="True"))
+    out = save(dict(writer, **both_keys, TT_CACHE_WRITE="1", TF_BUILD="True"))
     check("trusted CI writer uploads the 4 new entries under dotnet/", len(blobs()) == 4, out)
-    out = save(dict(writer, **{main: a.rw}, TT_CACHE_WRITE="1", TF_BUILD="True"))
+    out = save(dict(writer, **both_keys, TT_CACHE_WRITE="1", TF_BUILD="True"))
     check("  a second upload replaces nothing (If-None-Match)", '"existed":4' in (fx.gen / "local/node_modules/state/dncache/upload.json").read_text(), out)
 
     fresh = work / "fresh-agent"
     shutil.rmtree(fresh, ignore_errors=True)
-    reader = env_sh({main: str(work / "none.sas")})
+    reader = env_sh({})
     rc, csc, st, _ = fx.build(local=fresh, extra_env=dict(reader, TT_CACHE_DNCACHE_DIR=str(fresh)))
     check(f"fresh agent, empty local dir: {st['remote_hits']} hits from the remote, {csc} Csc (the uncached one)",
           rc == 0 and st["remote_hits"] == 4 and csc == 1, json.dumps(st))
@@ -811,10 +808,9 @@ class Dev:
     def __init__(self, fx: Fx):
         self.fx, self.co, self.log = fx, fx.co, fx.work / "msbuild.log"
         drop = ("CI", "TF_BUILD", "GITHUB_ACTIONS", "JENKINS_URL", "TEAMCITY_VERSION", "TT_CACHE_WRITE", "TT_CACHE_OFF", "TT_CACHE_DEV",
-                "TT_CACHE_AZURE_SAS", "TT_CACHE_SAS_RO", "TT_CACHE_SAS_RO_FILE", "NuGetAudit")
-        none = str(fx.work / "none.sas")
+                "NuGetAudit")
         self.env = {k: v for k, v in fx.env.items() if k not in drop}
-        self.env.update(TT_CACHE_AZURE_SAS_FILE=none, TT_CACHE_DEV_SAS_FILE=none, TT_CACHE_AZURE_BLOB_ENDPOINT="http://127.0.0.1:9",
+        self.env.update(TT_CACHE_STORAGE_PROVIDER="azure", TT_CACHE_STORAGE_URL="http://127.0.0.1:9/cache",
                         TT_CACHE_JOB_DIR=str(fx.work / "devjob"), GIT_CONFIG_GLOBAL="/dev/null", GIT_CONFIG_NOSYSTEM="1",
                         TT_CACHE_STORE_RESTORE_BUDGET="0")
         fx.init()
@@ -1338,9 +1334,8 @@ def dev_controls(fx: Fx):
     check(f"first run: {csc} Csc", rc == 0 and csc == 5 and not dev, out[-1500:])
     # a clean run after developer runs: tt-cache's own outputs are still tt-cache's (no collision), and CI never uses developer mode
     fx.edit("Core/Calc.cs", "=> 40", "=> 42")
-    sas = fx.work / "write.sas"
-    sas.write_text("sv=2023-11-03&sp=racwl&se=2999-01-01T00%3A00%3A00Z&sig=dummyrw")
-    rc, csc, st, dev, out = d.tt(TT_CACHE_WRITE="1", TT_CACHE_AZURE_SAS_FILE=str(sas), TT_CACHE_BUDGET="1")
+    sas = "sv=2023-11-03&sp=racwl&se=2999-01-01T00%3A00%3A00Z&sig=dummyrw"
+    rc, csc, st, dev, out = d.tt(TT_CACHE_WRITE="1", TT_CACHE_STORAGE_KEY_SECRET=sas, TT_CACHE_BUDGET="1")
     check("a developer shell with a write SAS and TT_CACHE_WRITE=1: developer mode, entries kept locally, no upload queued",
           rc == 0 and dev and st["saved"] == 1 and st["queued"] == 0 and not (fx.gen / "local/node_modules/state/dncache/upload.json").exists(),
           json.dumps(st) + out[-1500:])
@@ -1510,15 +1505,14 @@ def dev_reuse_others(fx: Fx, d: Dev, tt, same, one, ext):
             pass
     srv = ThreadingHTTPServer(("127.0.0.1", 0), Failing)
     threading.Thread(target=srv.serve_forever, daemon=True).start()
-    sas = fx.work / "ro.sas"
-    sas.write_text("sv=2023-11-03&sp=rl&se=2999-01-01T00%3A00%3A00Z&sig=dummyro")
+    sas = "sv=2023-11-03&sp=rl&se=2999-01-01T00%3A00%3A00Z&sig=dummyro"
     for n in (1, 2):
         job = fx.work / f"job{n}"
         shutil.rmtree(job, ignore_errors=True)
         job.mkdir(mode=0o700)
         fx.edit("Core/Calc.cs", "=> 40" if n == 1 else "=> 51", f"=> {50 + n}")
         asked.clear()
-        r = tt(TT_CACHE_AZURE_SAS_FILE=str(sas), TT_CACHE_JOB_DIR=str(job), TT_CACHE_AZURE_BLOB_ENDPOINT=f"http://127.0.0.1:{srv.server_port}")
+        r = tt(TT_CACHE_STORAGE_READ_KEY_SECRET=sas, TT_CACHE_JOB_DIR=str(job), TT_CACHE_STORAGE_URL=f"http://127.0.0.1:{srv.server_port}/cache")
         same(f"failing remote, run {n}: asked once, then compiled", r, r[1] == 1 and len(asked) == 1)
     srv.shutdown()
     d.git("reset", "-q", "--hard")
@@ -1586,9 +1580,10 @@ class Mock:
             s.bind(("127.0.0.1", 0))
             port = s.getsockname()[1]
         self.url, self.log = f"http://127.0.0.1:{port}", work / "mock.log"
-        self.ro, self.rw = work / "ro.sas", work / "rw.sas"
-        self.ro.write_text("sv=2023-11-03&sp=rl&se=2999-01-01T00%3A00%3A00Z&sig=dummyro")
-        self.rw.write_text("sv=2023-11-03&sp=racwl&se=2999-01-01T00%3A00%3A00Z&sig=dummyrw")
+        self.ro, self.rw = work / "ro.settings", work / "rw.settings"
+        ro = "TT_CACHE_STORAGE_READ_KEY_SECRET=sv=2023-11-03&sp=rl&se=2999-01-01T00%3A00%3A00Z&sig=dummyro\n"
+        self.ro.write_text(ro)
+        self.rw.write_text(ro + "TT_CACHE_STORAGE_KEY_SECRET=sv=2023-11-03&sp=racwl&se=2999-01-01T00%3A00%3A00Z&sig=dummyrw\n")
         self.proc = subprocess.Popen([sys.executable, str(TT / "tt-cache/test/mock-blob.py"), str(port), str(self.log)])
         for _ in range(100):
             try:
@@ -1601,13 +1596,15 @@ class Mock:
         import urllib.request
         return [b for b in json.loads(urllib.request.urlopen(self.url + "/__stat").read()) if b.startswith("dotnet/")]
 
+    def storage(self, writer: bool) -> dict:
+        return {"TT_CACHE_STORAGE_PROVIDER": "azure", "TT_CACHE_STORAGE_URL": f"{self.url}/cache", "TT_CACHE_STORAGE_FILE": str(self.rw if writer else self.ro)}
+
     def ci(self, fx: Fx, job: str, writer: bool) -> dict:
         """what bin/tt-cache exports for this run after sourcing tt-cache/dncache.env.sh"""
         d = fx.work / job
         shutil.rmtree(d, ignore_errors=True)
         d.mkdir(mode=0o700)
-        e = {"TT_CACHE_AZURE_BLOB_ENDPOINT": self.url, "TT_CACHE_JOB_DIR": str(d), "TT_CACHE_SAS_RO_FILE": str(self.ro), "TT_CACHE_DEV_SAS_FILE": str(d / "none"),
-             "TT_CACHE_AZURE_SAS_FILE": str(self.rw if writer else d / "none"), **({"TT_CACHE_WRITE": "1", "TF_BUILD": "True"} if writer else {})}
+        e = {**self.storage(writer), "TT_CACHE_JOB_DIR": str(d), **({"TT_CACHE_WRITE": "1", "TF_BUILD": "True"} if writer else {})}
         out = subprocess.run(["bash", "-c", f'. "{TT}/tt-cache/dncache.env.sh"; env | grep "^TT_CACHE_DNCACHE"'], capture_output=True, text=True,
                              env=dict(fx.env, **e, TT_CACHE_GEN=str(fx.gen))).stdout
         return {**e, **dict(ln.split("=", 1) for ln in out.splitlines() if "=" in ln)}
@@ -2370,11 +2367,11 @@ def roots_dev(fx: Fx):
                   *(f"packs/{p.name}" for p in (sdk / "packs").glob("Microsoft.NETCore.App.Host.*"))):
             if (sdk / d).exists():
                 subprocess.run(["cp", "-r", "--reflink=auto", str(sdk / d), str(other / d)], check=True)
-    remote = {"TT_CACHE_AZURE_BLOB_ENDPOINT": mock.url, "TT_CACHE_SAS_RO_FILE": str(mock.ro), "TT_CACHE_STORE_RESTORE_BUDGET": "0"}
+    remote = {**mock.storage(writer=False), "TT_CACHE_STORE_RESTORE_BUDGET": "0"}
     try:
         ci = Dev(fx)
         (work / "agent-job").mkdir(mode=0o700, exist_ok=True)
-        ci.env.update(remote, TF_BUILD="True", TT_CACHE_WRITE="1", TT_CACHE_AZURE_SAS_FILE=str(mock.rw), TT_CACHE_JOB_DIR=str(work / "agent-job"))
+        ci.env.update({**remote, **mock.storage(writer=True)}, TF_BUILD="True", TT_CACHE_WRITE="1", TT_CACHE_JOB_DIR=str(work / "agent-job"))
 
         def agent():
             """a fresh CI job: nothing left of earlier ones"""

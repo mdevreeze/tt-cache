@@ -12,9 +12,8 @@
 #                               cache-restored outputs: a mismatch = an undeclared input (exit 1). Run by hand when onboarding a repo
 #   tt-cache summary                  print the summary of the last run
 # Env: TT_CACHE_STORAGE_URL, TT_CACHE_STORAGE_KEY_ID, TT_CACHE_STORAGE_KEY_SECRET: the shared storage and its key, on any provider (tt-cache/README.md)
-#      TT_CACHE_BACKEND=azure (default) | s3 (TT_CACHE_S3_BUCKET, TT_CACHE_S3_REGION, TT_CACHE_S3_CREDENTIALS_FILE, ...: tt-cache/README.md)
-#      TT_CACHE_AZURE_SAS_FILE (default ~/.config/turboturbo/dev.sas), TT_CACHE_WRITE=1 (needs a SAS with 'w'), TT_CACHE_OFF=1 (local only)
-#      TT_CACHE_SAS_RO[_FILE]: the read-only SAS - CI needs it next to the write SAS (a run whose writes are disabled reads with it)
+#      TT_CACHE_STORAGE_READ_KEY_ID, TT_CACHE_STORAGE_READ_KEY_SECRET: the read-only key - CI needs it next to the write key (a run whose writes are disabled reads with it)
+#      TT_CACHE_STORAGE_FILE (default ~/.config/turboturbo/storage): a file with these settings, TT_CACHE_WRITE=1 (needs the write key), TT_CACHE_OFF=1 (local only)
 #      TT_CACHE_BUDGET (10 s: cache service + sccache start-up, shared), TT_CACHE_STORE_RESTORE_BUDGET (30 s, hard cap 30, 0 = skip the restores: ONE deadline for
 #      all store restores, run in parallel), TT_CACHE_BACKGROUND_SAVE_BUDGET (30 s; saves
 #      never change the exit code), TT_CACHE_AUTO_GEN=1 (regenerate .turboturbo/ when it is stale instead of refusing)
@@ -25,10 +24,6 @@
 set -uo pipefail
 TT_CACHE_HOME=$(cd "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")/.." && pwd)
 export TT_CACHE_HOME        # the wrappers run the staging code from the tt-cache install ($TT_CACHE_HOME/tt-gen/stage.py), never from the repo
-# shellcheck source=../tt-cache/old-names.sh
-. "$TT_CACHE_HOME/tt-cache/old-names.sh"
-# shellcheck source=../tt-cache/storage-names.sh
-. "$TT_CACHE_HOME/tt-cache/storage-names.sh"
 ROOT=$PWD
 GEN=$ROOT/.turboturbo
 LOCAL=$GEN/local/node_modules STATE=$LOCAL/state    # not committed, not hashed: see tt-gen/layout.py
@@ -61,8 +56,7 @@ T0=$(date +%s.%N)
 # the run profile: phase boundaries (stage.py / dncache.py add theirs), printed by the summary with TT_CACHE_PROFILE=1
 mark() { printf '%s\t%s\n' "$1" "$(date +%s.%3N)" >> "$STATE/profile.tsv" 2>/dev/null; return 0; }
 rm -f "$STATE/profile.tsv"; mark "tt-cache: graph check"
-: "${TT_CACHE_AZURE_SAS_FILE:=$HOME/.config/turboturbo/dev.sas}"; export TT_CACHE_AZURE_SAS_FILE
-[ "${TT_CACHE_BACKEND:-azure}" != azure ] || [ -n "${TT_CACHE_AZURE_SAS:-}" ] || [ -r "$TT_CACHE_AZURE_SAS_FILE" ] || echo "tt-cache run: no SAS ($TT_CACHE_AZURE_SAS_FILE) -> local caches only" >&2
+[ -n "${TT_CACHE_STORAGE_URL:-}" ] || [ -r "${TT_CACHE_STORAGE_FILE:-$HOME/.config/turboturbo/storage}" ] || echo "tt-cache run: no TT_CACHE_STORAGE_URL -> local caches only" >&2
 
 # 0. the generated graph must match the sources and this tt-cache version BEFORE anything else (a stale graph = dishonest keys)
 rm -rf "${STATE:?}/refused" "$STATE/recalled.json" "$STATE/clean.json" "$STATE/dev.json" "$STATE/cache-mode-start" "$STATE/uncached.json" "$STATE/run.turbo.json" "$STATE/sccache-stats.json" "$STATE/dncache"

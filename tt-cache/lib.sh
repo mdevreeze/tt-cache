@@ -2,112 +2,94 @@
 # Shared helpers for tt-cache scripts (sourced; never executed). No secret ever touches argv or xtrace:
 # callers disable xtrace before sourcing (store.sh does `set +x`; sccache.env.sh restores it after).
 
-# shellcheck source=old-names.sh
-. "$(dirname "${BASH_SOURCE[0]:-$0}")/old-names.sh"
-# shellcheck source=storage-names.sh
-. "$(dirname "${BASH_SOURCE[0]:-$0}")/storage-names.sh"
-
 tt_log() { echo "[tt-cache] $*" >&2; }
 tt_now_ms() { date +%s%3N; }
 
-# ---- backend ------------------------------------------------------------------------------
-# TT_CACHE_STORAGE_URL and its key names (storage-names.sh) work for both backends and are turned into the names below.
-# TT_CACHE_BACKEND=azure (default) | s3. Both keep the same names (<container or bucket>/<prefix>/<key>), checks and writer rules.
-#   azure  TT_CACHE_AZURE_ACCOUNT | TT_CACHE_AZURE_BLOB_ENDPOINT, TT_CACHE_AZURE_CONTAINER; credential: a SAS
-#   s3     TT_CACHE_S3_BUCKET (required), TT_CACHE_S3_REGION (else AWS_REGION, us-east-1), TT_CACHE_S3_ENDPOINT (S3-compatible servers); credential: an access key
-#          Cloudflare R2: the endpoint its dashboard shows (a trailing /<bucket> is dropped); the region is then `auto`, whatever AWS_REGION says
-# An unknown backend or a bad target never falls back to the other one: no credential is loaded, so every cache stays local.
-TT_CACHE_ACTIVE_BACKEND=${TT_CACHE_BACKEND:-azure}
-TT_CACHE_CRED=SAS   # what the credential is called in log lines
-case $TT_CACHE_ACTIVE_BACKEND in
-  azure)
-    TT_CACHE_ENDPOINT=${TT_CACHE_AZURE_BLOB_ENDPOINT:-${TT_CACHE_AZURE_ACCOUNT:+https://$TT_CACHE_AZURE_ACCOUNT.blob.core.windows.net}}
-    TT_CACHE_ENDPOINT=${TT_CACHE_ENDPOINT%/}
-    if [ -z "$TT_CACHE_ENDPOINT" ]; then
-      tt_log "azure: set TT_CACHE_STORAGE_URL, TT_CACHE_AZURE_ACCOUNT or TT_CACHE_AZURE_BLOB_ENDPOINT to enable the remote cache"
-      TT_CACHE_ACTIVE_BACKEND=none
-    fi
-    TT_CACHE_CONTAINER_NAME=${TT_CACHE_AZURE_CONTAINER:-cache} ;;
-  s3)
-    TT_CACHE_CRED="S3 credential"
-    TT_CACHE_CONTAINER_NAME=${TT_CACHE_S3_BUCKET:-}
-    TT_CACHE_ENDPOINT=${TT_CACHE_S3_ENDPOINT:-}
-    TT_CACHE_ENDPOINT=${TT_CACHE_ENDPOINT%/}
-    TT_CACHE_S3_KIND=aws
-    case $TT_CACHE_ENDPOINT in
-      '' | https://*.amazonaws.com) ;;
-      https://*.r2.cloudflarestorage.com | https://*.r2.cloudflarestorage.com/"$TT_CACHE_CONTAINER_NAME") TT_CACHE_S3_KIND=r2 TT_CACHE_ENDPOINT=${TT_CACHE_ENDPOINT%"/$TT_CACHE_CONTAINER_NAME"} ;;
-      *) TT_CACHE_S3_KIND=other ;;
-    esac
-    if [ "$TT_CACHE_S3_KIND" = r2 ]; then TT_CACHE_REGION=${TT_CACHE_S3_REGION:-auto}; else TT_CACHE_REGION=${TT_CACHE_S3_REGION:-${AWS_REGION:-us-east-1}}; fi
-    TT_CACHE_ENDPOINT=${TT_CACHE_ENDPOINT:-https://s3.$TT_CACHE_REGION.amazonaws.com}
-    if ! [[ $TT_CACHE_CONTAINER_NAME =~ ^[a-z0-9][a-z0-9.-]{1,61}[a-z0-9]$ && $TT_CACHE_REGION =~ ^[a-z0-9-]+$ && $TT_CACHE_ENDPOINT =~ ^https?://[A-Za-z0-9.-]+(:[0-9]+)?$ ]]; then
-      tt_log "s3: TT_CACHE_S3_BUCKET, TT_CACHE_S3_REGION or TT_CACHE_S3_ENDPOINT is missing or invalid: no remote cache"; TT_CACHE_ACTIVE_BACKEND=none
-    fi ;;
-  *) tt_log "unknown TT_CACHE_BACKEND='$TT_CACHE_ACTIVE_BACKEND' (want azure|s3): no remote cache"; TT_CACHE_ACTIVE_BACKEND=none ;;
-esac
-[ "$TT_CACHE_ACTIVE_BACKEND" != none ] || { TT_CACHE_ENDPOINT=; TT_CACHE_CONTAINER_NAME=; }
+# ---- storage ------------------------------------------------------------------------------
+# The same settings for every provider (crates/tt-cache/src/storage_settings.rs reads them for the cache service: change both):
+#   TT_CACHE_STORAGE_URL                              https://<host>/<bucket or container>
+#   TT_CACHE_STORAGE_KEY_ID, _KEY_SECRET              the key that may write. Azure has no key ID: the secret is the SAS
+#   TT_CACHE_STORAGE_READ_KEY_ID, _READ_KEY_SECRET    the key that may only read
+#   ..._KEY_TOKEN, ..._KEY_EXPIRES                    of either key, when it is a temporary one with a session token
+#   TT_CACHE_STORAGE_REGION                           when the URL does not show it
+#   TT_CACHE_STORAGE_PROVIDER=azure|s3                when the URL does not show it: *.blob.core.windows.net is Azure, every other host S3
+#   TT_CACHE_STORAGE_FILE                             a file with these settings, one per line (~/.config/turboturbo/storage; login.sh writes it).
+#                                                     The environment wins, and a file for another URL does not count
+# A bad setting never falls back to something else: no credential is loaded, so every cache stays local.
+_tt_storage_file() { # settings of the file that the environment does not have -> shell variables, never exported: builds do not see them
+  local f=${TT_CACHE_STORAGE_FILE:-${HOME:-}/.config/turboturbo/storage} line k v p url=${TT_CACHE_STORAGE_URL:-}
+  local -A file=()
+  [ -r "$f" ] || return 0
+  while IFS= read -r line || [ -n "$line" ]; do
+    line=${line//[$'\r\n\t ']/}; k=${line%%=*}
+    case $k in TT_CACHE_STORAGE_*[!A-Z_]*) ;; TT_CACHE_STORAGE_?*) [ "$k" = "$line" ] || file[$k]=${line#*=} ;; esac
+  done <"$f"
+  url=${url//[$'\r\n\t ']/} v=${file[TT_CACHE_STORAGE_URL]:-}
+  while [[ $url == */ ]]; do url=${url%/}; done; while [[ $v == */ ]]; do v=${v%/}; done
+  [ -z "$url" ] || [ -z "$v" ] || [ "$url" = "$v" ] || return 0
+  # a key comes whole from one place, so that half of one never meets half of another
+  for p in TT_CACHE_STORAGE_KEY TT_CACHE_STORAGE_READ_KEY; do
+    k=${p}_SECRET; v=${!k:-}
+    for k in ID SECRET TOKEN EXPIRES; do
+      if [ -n "${v//[$'\r\n\t ']/}" ]; then unset "file[${p}_$k]"; else export -n "${p}_$k="; fi
+    done
+  done
+  for k in "${!file[@]}"; do [ -n "${!k:-}" ] || export -n "$k=${file[$k]}"; done
+}
+_tt_storage_target() {
+  local url=${TT_CACHE_STORAGE_URL:-} provider=${TT_CACHE_STORAGE_PROVIDER:-} host
+  TT_CACHE_ACTIVE_BACKEND=none TT_CACHE_ENDPOINT='' TT_CACHE_CONTAINER_NAME='' TT_CACHE_REGION=''
+  url=${url//[$'\r\n\t ']/}; while [[ $url == */ ]]; do url=${url%/}; done
+  [ -n "$url" ] || { tt_log "set TT_CACHE_STORAGE_URL to enable the remote cache"; return 0; }
+  if ! [[ $url =~ ^(https?://([A-Za-z0-9.-]+)(:[0-9]+)?(/[A-Za-z0-9/-]+)?)/([^/]+)$ ]]; then
+    tt_log "TT_CACHE_STORAGE_URL is not http(s)://<host>/<bucket or container>: no remote cache"; return 0
+  fi
+  local endpoint=${BASH_REMATCH[1]} path=${BASH_REMATCH[4]} bucket=${BASH_REMATCH[5]} region=${TT_CACHE_STORAGE_REGION:-}
+  host=${BASH_REMATCH[2]}
+  if [ -z "$provider" ]; then case $host in *.blob.core.windows.net) provider=azure ;; *) provider=s3 ;; esac; fi
+  case $provider in
+    azure) [[ $bucket =~ ^[A-Za-z0-9$-]+$ ]] || { tt_log "TT_CACHE_STORAGE_URL: invalid container name: no remote cache"; return 0; } ;;
+    s3)
+      case $host in
+        *.r2.cloudflarestorage.com) region=${region:-auto} ;;
+        s3.*.amazonaws.com) host=${host#s3.}; region=${region:-${host%.amazonaws.com}} ;;
+      esac
+      region=${region:-us-east-1}
+      if [ -n "$path" ] || ! [[ $bucket =~ ^[a-z0-9][a-z0-9.-]{1,61}[a-z0-9]$ && $region =~ ^[a-z0-9-]+$ ]]; then
+        tt_log "TT_CACHE_STORAGE_URL or TT_CACHE_STORAGE_REGION is invalid: no remote cache"; return 0
+      fi ;;
+    *) tt_log "unknown TT_CACHE_STORAGE_PROVIDER='$provider' (want azure|s3): no remote cache"; return 0 ;;
+  esac
+  TT_CACHE_ACTIVE_BACKEND=$provider TT_CACHE_ENDPOINT=$endpoint TT_CACHE_CONTAINER_NAME=$bucket TT_CACHE_REGION=$region
+}
+case $- in *x*) set +x; _tt_storage_file; _tt_storage_target; set -x ;; *) _tt_storage_file; _tt_storage_target ;; esac       # a value can be a credential: never traced
 
 # ---- credential handling ------------------------------------------------------------------
 # TT_CACHE_SAS holds the loaded credential of either backend, as `name=value&...` fields. Azure: the SAS itself. S3: sp (permissions, in the
 # SAS's letters), se (expiry), ak, sk, st (key id, secret, session token), rg (region) - so every check below reads both.
-# Sets TT_CACHE_SAS (token without leading '?'). Never fails.
-tt_load_sas_from() { # <value> <file> -> TT_CACHE_SAS (value wins over file)
-  TT_CACHE_SAS=${1:-}
-  if [ -z "$TT_CACHE_SAS" ] && [ -n "${2:-}" ]; then TT_CACHE_SAS=$(cat -- "$2" 2>/dev/null) || TT_CACHE_SAS=; fi
-  TT_CACHE_SAS=${TT_CACHE_SAS#\?}
-  TT_CACHE_SAS=${TT_CACHE_SAS//[$'\r\n ']/}
+# Each sets TT_CACHE_SAS and never fails; it stays empty when the key is missing, incomplete or malformed.
+_tt_load_key() { # <TT_CACHE_STORAGE_KEY | TT_CACHE_STORAGE_READ_KEY>
+  local id=${1}_ID secret=${1}_SECRET token=${1}_TOKEN expires=${1}_EXPIRES v sp=racwl       # an S3 key does not show what it may do: its name says it
+  TT_CACHE_SAS=
+  id=${!id:-} secret=${!secret:-} token=${!token:-} expires=${!expires:-}
+  id=${id//[$'\r\n\t ']/} secret=${secret//[$'\r\n\t ']/} token=${token//[$'\r\n\t ']/} expires=${expires//[$'\r\n\t ']/}
+  case $TT_CACHE_ACTIVE_BACKEND in
+    azure) TT_CACHE_SAS=${secret#\?} ;;
+    s3)
+      [ -n "$id" ] && [ -n "$secret" ] || return 0
+      for v in "$id" "$secret" "$token" "$expires"; do
+        case $v in *[!A-Za-z0-9+/=_.:~-]*) tt_log "malformed ${1}: ignored"; return 0 ;; esac
+      done
+      [ "$1" != TT_CACHE_STORAGE_READ_KEY ] || sp=rl
+      TT_CACHE_SAS="sp=$sp&${expires:+se=$expires&}ak=$id&sk=$secret&${token:+st=$token&}rg=$TT_CACHE_REGION" ;;
+  esac
   return 0
 }
-# S3: the lines `aws configure export-credentials --format env-no-export` prints, plus TT_CACHE_S3_ACCESS=ro|rw. An access key does not show what
-# it may do, so its owner says it; a key without a (valid) TT_CACHE_S3_ACCESS counts as write-capable. The bucket's IAM policy enforces it.
-tt_load_s3_from() { # <value> <file> -> TT_CACHE_SAS (value wins over file); empty if incomplete or malformed
-  local text=${1:-} line k v ak= sk= st= se= sp=
-  TT_CACHE_SAS=
-  if [ -z "$text" ] && [ -n "${2:-}" ]; then text=$(cat -- "$2" 2>/dev/null) || text=; fi
-  while IFS= read -r line; do
-    line=${line//[$'\r\n\t ']/}; k=${line%%=*}; v=${line#*=}; k=${k#export}
-    v=${v#[\"\']}; v=${v%[\"\']}
-    case $k in AWS_ACCESS_KEY_ID|AWS_SECRET_ACCESS_KEY|AWS_SESSION_TOKEN|AWS_CREDENTIAL_EXPIRATION) ;;
-      TT_CACHE_S3_ACCESS|TT_S3_ACCESS) case $v in ro) sp=rl ;; rw) sp=racwl ;; *) sp= ;; esac; continue ;;
-      *) continue ;; esac
-    case $v in *[!A-Za-z0-9+/=_.:~-]*) tt_log "s3: malformed $k: credential ignored"; return 0 ;; esac
-    case $k in AWS_ACCESS_KEY_ID) ak=$v ;; AWS_SECRET_ACCESS_KEY) sk=$v ;; AWS_SESSION_TOKEN) st=$v ;; *) se=$v ;; esac
-  done <<<"$text"
-  [ -n "$ak" ] && [ -n "$sk" ] || return 0
-  TT_CACHE_SAS="${sp:+sp=$sp&}${se:+se=$se&}ak=$ak&sk=$sk&${st:+st=$st&}rg=$TT_CACHE_REGION"
+tt_load_sas() { # the key that may write, or the read-only one when that is all there is
+  local v=${TT_CACHE_STORAGE_KEY_SECRET:-}
+  if [ -n "${v//[$'\r\n\t ']/}" ]; then _tt_load_key TT_CACHE_STORAGE_KEY; else _tt_load_key TT_CACHE_STORAGE_READ_KEY; fi
 }
-tt_s3_dev_file() { printf '%s' "${TT_CACHE_S3_DEV_FILE:-$HOME/.config/turboturbo/dev.s3}"; }
-# The job's own AWS_* variables count in CI only (that is where a role login puts them): a developer's shell often holds keys for other work.
-tt_load_s3() {
-  if [ -n "${TT_CACHE_S3_CREDENTIALS:-}${TT_CACHE_S3_CREDENTIALS_FILE:-}" ]; then tt_load_s3_from "${TT_CACHE_S3_CREDENTIALS:-}" "${TT_CACHE_S3_CREDENTIALS_FILE:-}"
-  elif [ -n "${AWS_ACCESS_KEY_ID:-}" ] && [ -n "${TF_BUILD:-}${GITHUB_ACTIONS:-}" ]; then
-    tt_load_s3_from "AWS_ACCESS_KEY_ID=$AWS_ACCESS_KEY_ID
-AWS_SECRET_ACCESS_KEY=${AWS_SECRET_ACCESS_KEY:-}
-AWS_SESSION_TOKEN=${AWS_SESSION_TOKEN:-}
-AWS_CREDENTIAL_EXPIRATION=${AWS_CREDENTIAL_EXPIRATION:-}
-TT_CACHE_S3_ACCESS=${TT_CACHE_S3_ACCESS:-}"
-  else tt_load_s3_from "" "$(tt_s3_dev_file)"; fi
-}
-tt_load_sas() {
-  case $TT_CACHE_ACTIVE_BACKEND in
-    azure) tt_load_sas_from "${TT_CACHE_AZURE_SAS:-}" "${TT_CACHE_AZURE_SAS_FILE:-}" ;;
-    s3) tt_load_s3 ;;
-    *) TT_CACHE_SAS= ;;
-  esac
-}
-# Read-only SAS for components that must never hold write power.
-tt_load_sas_ro() {
-  case $TT_CACHE_ACTIVE_BACKEND in
-    azure) ;;
-    s3) if [ -n "${TT_CACHE_S3_CREDENTIALS_RO:-}${TT_CACHE_S3_CREDENTIALS_RO_FILE:-}" ]; then tt_load_s3_from "${TT_CACHE_S3_CREDENTIALS_RO:-}" "${TT_CACHE_S3_CREDENTIALS_RO_FILE:-}"
-        else tt_load_s3_from "" "$(tt_s3_dev_file)"; fi; return 0 ;;
-    *) TT_CACHE_SAS=; return 0 ;;
-  esac
-  local f=${TT_CACHE_SAS_RO_FILE:-}
-  [ -n "${TT_CACHE_SAS_RO:-}" ] || [ -n "$f" ] || { f=${TT_CACHE_DEV_SAS_FILE:-$HOME/.config/turboturbo/dev.sas}; [ -f "$f" ] || f=; }
-  tt_load_sas_from "${TT_CACHE_SAS_RO:-}" "$f"
-}
+tt_load_sas_ro() { _tt_load_key TT_CACHE_STORAGE_READ_KEY; }       # for components that must never hold write power
 tt_sas_field() { # <name> -> value of a query parameter in $TT_CACHE_SAS
   local f
   for f in ${TT_CACHE_SAS//&/ }; do case $f in "$1="*) printf '%s' "${f#*=}"; return 0 ;; esac; done
@@ -172,8 +154,8 @@ tt_sas_expired() { # true if se= is in the past
 }
 # Returns 0 if a usable SAS is loaded (present + not expired), logging why otherwise.
 tt_sas_usable() { # <label>
-  [ -n "$TT_CACHE_SAS" ] || { tt_log "$1: no $TT_CACHE_CRED configured; skipping"; return 1; }
-  if tt_sas_expired; then tt_log "$1: $TT_CACHE_CRED expired; skipping"; return 1; fi
+  [ -n "$TT_CACHE_SAS" ] || { tt_log "$1: no storage key configured; skipping"; return 1; }
+  if tt_sas_expired; then tt_log "$1: storage key expired; skipping"; return 1; fi
   return 0
 }
 

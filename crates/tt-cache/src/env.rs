@@ -1,25 +1,28 @@
 use std::{collections::BTreeMap, path::PathBuf, str::FromStr};
 
-use crate::storage_names;
-
 /// The settings of this run, read once. An empty value counts as unset. Holds credentials, so it has no `Debug`.
-#[derive(Clone)]
+#[derive(Default)]
 pub struct Env(BTreeMap<String, String>);
 
 /// What the cache service needs to know. Everything else in the environment stays behind.
-const PREFIXES: [&str; 5] = ["TT_CACHE_", "AWS_", "GITHUB_", "SYSTEM_PULLREQUEST_", "TURBO_"];
+const PREFIXES: [&str; 4] = ["TT_CACHE_", "GITHUB_", "SYSTEM_PULLREQUEST_", "TURBO_"];
 const NAMES: [&str; 5] = ["TF_BUILD", "BUILD_REASON", "HOME", "RUNNER_TEMP", "TMPDIR"];
 
 impl Env {
     pub fn read() -> Self {
         let wanted = |name: &str| NAMES.contains(&name) || PREFIXES.iter().any(|p| name.starts_with(p));
         let pairs = std::env::vars_os().filter_map(|(name, value)| Some((name.into_string().ok()?, value.into_string().ok()?)));
-        storage_names::translate(Self(pairs.filter(|(name, value)| wanted(name) && !value.is_empty()).collect()))
+        Self(pairs.filter(|(name, value)| wanted(name) && !value.is_empty()).collect())
     }
 
     #[cfg(test)]
     pub fn of(pairs: &[(&str, &str)]) -> Self {
-        storage_names::translate(Self(pairs.iter().map(|(name, value)| ((*name).to_owned(), (*value).to_owned())).collect()))
+        Self(pairs.iter().map(|(name, value)| ((*name).to_owned(), (*value).to_owned())).collect())
+    }
+
+    /// A file with a `NAME=value` per line.
+    pub fn from_lines(text: &str) -> Self {
+        Self(text.lines().filter_map(|line| line.split_once('=')).map(|(name, value)| (name.trim().to_owned(), value.trim().to_owned())).collect())
     }
 
     /// For the service process: its credentials arrive through a pipe, not through its environment.
@@ -38,15 +41,6 @@ impl Env {
 
     pub fn get(&self, name: &str) -> Option<&str> {
         self.0.get(name).map(String::as_str)
-    }
-
-    /// An empty value unsets it.
-    pub fn set(&mut self, name: &str, value: &str) {
-        if value.is_empty() {
-            self.0.remove(name);
-        } else {
-            self.0.insert(name.to_owned(), value.to_owned());
-        }
     }
 
     pub fn owned(&self, name: &str) -> Option<String> {
