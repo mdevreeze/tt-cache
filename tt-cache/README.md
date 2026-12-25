@@ -161,7 +161,7 @@ $service service stop
   `bin/tt-cache store save pnpm pnpm-lock.yaml & bin/tt-cache store save uv ... & wait` after the build/test (or as a separate always-run job step).
   Concurrent writers: existence is checked before packing and again just before upload, and the upload uses `If-None-Match: *`; the loser still pays
   one wasted transfer (logged) but can never overwrite. Large archives use parallel Put Block + Put Block List (blob appears atomically).
-- **Bench**: `tt-cache store bench <tool> <lockfile...>` (needs a saved blob): restores into an empty dir, runs the offline install from it, then a fresh
+- **Bench**: `tt-cache store bench <tool> <lockfile...>` (needs a saved blob): restores into an empty dir, installs from it, then runs a fresh
   install with empty caches, prints both and writes `.tt-cache/bench.json`. Fixture, this machine (fast registry link, tiny stores):
   pnpm restore 1.7 s + install 0.08 s vs fresh 0.8 s; uv 1.5 s + 0.45 s vs 0.67 s; nuget 0.44 s + 1.1 s vs 1.4 s. **For this fixture the store
   caches do not beat a fresh install**; they pay off only for big or slow-registry dependency sets. Decide per repo with `bench`.

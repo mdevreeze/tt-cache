@@ -85,8 +85,8 @@ struct Install<'a> {
 }
 
 impl Install<'_> {
-    /// Returns how long it took. `offline` proves that everything comes from the restored store.
-    fn run(&self, packages: &Path, offline: bool) -> Result<u64, String> {
+    /// Returns how long it took. After a restore, uv and NuGet get no other source, which proves that the store is whole.
+    fn run(&self, packages: &Path, restored: bool) -> Result<u64, String> {
         let exported = exported_as(self.store.tool, packages);
         let mut command;
         match self.store.tool {
@@ -94,19 +94,20 @@ impl Install<'_> {
                 remove_all(self.copy, "node_modules");
                 command = Command::new("pnpm");
                 command.args(["install", "--frozen-lockfile", "--ignore-scripts", "--store-dir"]).arg(exported);
-                command.arg(format!("--config.cache-dir={}", self.work.join("pnpm-cache").display()));
-                command.args(offline.then_some("--offline"));
+                // a cache of its own for each install, as in a fresh CI job. Not `--offline`: pnpm then wants what only that cache has
+                command.arg(format!("--config.cache-dir={}", self.work.join(if restored { "pnpm-cache1" } else { "pnpm-cache2" }).display()));
+                command.args(restored.then_some("--prefer-offline"));
             }
             PackageTool::Uv => {
                 command = Command::new("uv");
-                command.args(["sync", "--frozen", "--cache-dir"]).arg(exported).args(offline.then_some("--offline"));
-                command.env("UV_PROJECT_ENVIRONMENT", self.work.join(if offline { "venv1" } else { "venv2" }));
+                command.args(["sync", "--frozen", "--cache-dir"]).arg(exported).args(restored.then_some("--offline"));
+                command.env("UV_PROJECT_ENVIRONMENT", self.work.join(if restored { "venv1" } else { "venv2" }));
             }
             PackageTool::Nuget => {
                 remove_all(self.copy, "obj");
                 command = Command::new("dotnet");
                 command.args(["restore", "--locked-mode", "--no-http-cache"]).env("NUGET_PACKAGES", exported);
-                if offline {
+                if restored {
                     command.arg("--source").arg(exported);
                 }
                 command.arg(self.dotnet_project().ok_or("no unambiguous project or solution for the lockfile(s); set TT_CACHE_BENCH_PROJECT")?);
