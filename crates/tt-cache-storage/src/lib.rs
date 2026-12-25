@@ -5,11 +5,14 @@
 
 mod client;
 mod credential;
+mod download;
 mod sigv4;
 mod target;
+mod upload;
 mod writer;
 
-pub use client::{Found, Limits, Storage, StorageError, Stored};
+pub use client::{Found, Limits, Split, Storage, StorageError, Stored};
 pub use credential::{AccessKey, Credential, Sas};
 pub use target::{InvalidTarget, S3Kind, Target};
+pub use upload::Created;
 pub use writer::{CiRun, NotAWriter, Writer};

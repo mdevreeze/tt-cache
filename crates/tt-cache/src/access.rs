@@ -7,6 +7,9 @@ use tt_cache_storage::{CiRun, Credential, NotAWriter, Target, Writer};
 
 use crate::{env::Env, storage_settings::StorageSettings};
 
+const NO_KEY: &str = "no storage key configured";
+const EXPIRED: &str = "the storage key expired";
+
 pub struct Access {
     pub target: Target,
     pub credential: Credential,
@@ -15,10 +18,26 @@ pub struct Access {
     pub note: Option<String>,
 }
 
-/// `Err` says why this run has no shared cache.
+/// For one command that reads or writes and then ends. It may read with a key that could also write, because it hands the key to nobody; an
+/// upload needs the [`Writer`], which is only there when this run may write. `Err` says why this run has no shared cache.
+pub fn for_one_command(env: &Env, now: OffsetDateTime) -> Result<(Target, Credential, Result<Writer, String>), String> {
+    let StorageSettings { target, key, .. } = StorageSettings::read(env)?;
+    let credential = key.ok_or(NO_KEY)?;
+    if credential.expired(now) {
+        return Err(EXPIRED.to_owned());
+    }
+    let writer = Writer::for_trusted_ci(env.get("TT_CACHE_WRITE") == Some("1"), &ci_run(env), &credential).map_err(|why| match why {
+        NotAWriter::NotAsked => "TT_CACHE_WRITE is not 1".to_owned(),
+        NotAWriter::NotTrusted => format!("TT_CACHE_WRITE=1 ignored: {why}"),
+        NotAWriter::ReadOnlyCredential => "the storage key is read-only".to_owned(),
+    });
+    Ok((target, credential, writer))
+}
+
+/// For the cache service. `Err` says why this run has no shared cache.
 pub fn decide(env: &Env, now: OffsetDateTime) -> Result<Access, String> {
     let StorageSettings { target, key, read_key } = StorageSettings::read(env)?;
-    let mut credential = key.ok_or("no storage key configured")?;
+    let mut credential = key.ok_or(NO_KEY)?;
     let (writer, note) = match Writer::for_trusted_ci(env.get("TT_CACHE_WRITE") == Some("1"), &ci_run(env), &credential) {
         Ok(writer) => (Some(writer), None),
         Err(NotAWriter::NotAsked) => (None, None),
@@ -31,7 +50,7 @@ pub fn decide(env: &Env, now: OffsetDateTime) -> Result<Access, String> {
             .ok_or("only a read-write storage key available and writes not enabled; no read-only key (TT_CACHE_STORAGE_READ_KEY_SECRET)")?;
     }
     if credential.expired(now) {
-        return Err("the storage key expired".to_owned());
+        return Err(EXPIRED.to_owned());
     }
     Ok(Access { target, credential, writer, note })
 }
@@ -52,6 +71,8 @@ fn ci_run(env: &Env) -> CiRun {
 mod tests {
     use super::*;
 
+    /// Never the settings file of whoever runs the test.
+    const NO_FILE: (&str, &str) = ("TT_CACHE_STORAGE_FILE", "/nonexistent");
     const AZURE: (&str, &str) = ("TT_CACHE_STORAGE_URL", "https://acc.blob.core.windows.net/cache");
     const WRITES: (&str, &str) = ("TT_CACHE_STORAGE_KEY_SECRET", "sp=racwl&sig=rw");
     const READS: (&str, &str) = ("TT_CACHE_STORAGE_READ_KEY_SECRET", "sp=rl&sig=ro");
@@ -62,9 +83,7 @@ mod tests {
     const CI: (&str, &str) = ("TF_BUILD", "True");
 
     fn run(pairs: &[(&str, &str)]) -> Result<Access, String> {
-        // never the settings file of whoever runs the test
-        let file = [("TT_CACHE_STORAGE_FILE", "/nonexistent")];
-        decide(&Env::of(&[&file, pairs].concat()), OffsetDateTime::now_utc())
+        decide(&Env::of(&[&[NO_FILE], pairs].concat()), OffsetDateTime::now_utc())
     }
 
     #[test]
@@ -89,6 +108,21 @@ mod tests {
             assert!(access.writer.is_none() && !access.credential.can_write());
         }
         assert!(run(&[AZURE, WRITES, READS, ASKED]).unwrap().note.unwrap().contains("trusted CI"));
+    }
+
+    #[test]
+    fn one_command_reads_with_any_key_and_writes_like_the_service() {
+        let one = |pairs: &[_]| for_one_command(&Env::of(&[&[NO_FILE], pairs].concat()), OffsetDateTime::now_utc());
+        assert!(one(&[AZURE, WRITES, ASKED, CI]).unwrap().2.is_ok());
+        for (pairs, why) in [
+            (&[AZURE, WRITES, CI][..], "TT_CACHE_WRITE is not 1"),
+            (&[AZURE, WRITES, ASKED], "trusted CI"),
+            (&[AZURE, READS, ASKED, CI], "read-only"),
+        ] {
+            let error = one(pairs).unwrap().2.unwrap_err();
+            assert!(error.contains(why), "{error}");
+        }
+        assert!(one(&[AZURE, ("TT_CACHE_STORAGE_KEY_SECRET", "sp=rl&se=2020-01-01&sig=x")]).err().unwrap().contains("expired"));
     }
 
     #[test]

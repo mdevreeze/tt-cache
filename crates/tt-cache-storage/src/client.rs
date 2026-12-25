@@ -1,56 +1,64 @@
-use std::{
-    collections::HashMap,
-    io,
-    path::Path,
-    pin::Pin,
-    sync::{
-        Arc, Mutex,
-        atomic::{AtomicU64, Ordering::Relaxed},
-    },
-    time::Duration,
-};
+use std::{collections::HashMap, io, pin::Pin, sync::Mutex, time::Duration};
 
 use bytes::Bytes;
 use futures_util::{Stream, StreamExt, TryStreamExt, stream};
 use reqwest::{
     Method, Response, StatusCode,
-    header::{CONTENT_LENGTH, HeaderMap},
+    header::{CONTENT_LENGTH, ETAG, HeaderMap},
 };
 use time::OffsetDateTime;
 use tokio::time::timeout;
-use tokio_util::io::ReaderStream;
 use tt_cache_model::{Digest, ObjectName};
 
 use crate::{
-    Credential, Target, Writer,
+    Credential, Target,
     sigv4::{self, Request},
 };
-
-/// After its last byte, the storage may need a while to put a large object away.
-const ANSWER: Duration = Duration::from_secs(30);
 
 /// How long the storage may take before it counts as down.
 #[derive(Clone, Copy, Debug)]
 pub struct Limits {
     pub connect: Duration,
-    /// Without a single byte, during any transfer, and for an answer that has no body yet.
+    /// A transfer that moves fewer than `least` bytes in this time is given up, and so is a request that gets no answer.
     pub idle: Duration,
+    pub least: u64,
     /// For the whole answer to a probe.
     pub probe: Duration,
+    pub split: Split,
+}
+
+/// How [`Storage::download`] and [`Storage::create`] use several connections for one large object.
+#[derive(Clone, Copy, Debug)]
+pub struct Split {
+    pub from_bytes: u64,
+    pub connections: usize,
 }
 
 impl Default for Limits {
     fn default() -> Self {
-        Self { connect: Duration::from_secs(5), idle: Duration::from_secs(10), probe: Duration::from_secs(5) }
+        Self { connect: Duration::from_secs(5), idle: Duration::from_secs(10), least: 1, probe: Duration::from_secs(5), split: Split::default() }
+    }
+}
+
+impl Default for Split {
+    fn default() -> Self {
+        Self { from_bytes: 8 << 20, connections: 8 }
     }
 }
 
 /// The shared storage. Cheap to share behind an `Arc`; every method takes `&self`.
-pub struct Storage(Backend);
+pub struct Storage(pub(crate) Backend);
 
-enum Backend {
-    Remote { http: reqwest::Client, target: Target, credential: Credential, limits: Limits },
+pub(crate) enum Backend {
+    Remote(Box<Remote>),
     Memory(Mutex<HashMap<String, (Bytes, Stored)>>),
+}
+
+pub(crate) struct Remote {
+    pub http: reqwest::Client,
+    pub target: Target,
+    pub credential: Credential,
+    pub limits: Limits,
 }
 
 /// What the storage knows about an object without reading it.
@@ -78,8 +86,12 @@ pub enum StorageError {
     Unusable(&'static str),
     #[error("cannot set up the storage client ({0})")]
     Setup(&'static str),
-    #[error("cannot read the file to upload ({0})")]
+    #[error("the object does not match its checksum")]
+    Damaged,
+    #[error("the local file cannot be used ({0})")]
     File(io::ErrorKind),
+    #[error("stopped before it was complete")]
+    Stopped,
 }
 
 impl StorageError {
@@ -88,13 +100,13 @@ impl StorageError {
         match self {
             Self::Status(code) => matches!(code, 401 | 403 | 429 | 500..),
             Self::Unreachable(_) => true,
-            Self::Unusable(_) | Self::Setup(_) | Self::File(_) => false,
+            Self::Unusable(_) | Self::Setup(_) | Self::Damaged | Self::File(_) | Self::Stopped => false,
         }
     }
 
-    const TIMEOUT: Self = Self::Unreachable("timeout");
+    pub(crate) const TIMEOUT: Self = Self::Unreachable("timeout");
 
-    fn transport(error: &reqwest::Error) -> Self {
+    pub(crate) fn transport(error: &reqwest::Error) -> Self {
         Self::Unreachable(if error.is_timeout() {
             "timeout"
         } else if error.is_connect() {
@@ -117,7 +129,7 @@ impl Storage {
             // no `read_timeout`: during an upload it counts from the first byte sent, so it would cut off every long one
             .build()
             .map_err(|_| StorageError::Setup("TLS"))?;
-        Ok(Self(Backend::Remote { http, target, credential, limits }))
+        Ok(Self(Backend::Remote(Box::new(Remote { http, target, credential, limits }))))
     }
 
     /// Lives as long as the value: for tests.
@@ -127,12 +139,12 @@ impl Storage {
 
     /// Asks for one small answer that needs a working connection and an accepted credential.
     pub async fn probe(&self) -> Result<(), StorageError> {
-        let Backend::Remote { http, target, limits, .. } = &self.0 else { return Ok(()) };
-        let query: &[_] = match target {
+        let Backend::Remote(remote) = &self.0 else { return Ok(()) };
+        let query: &[_] = match remote.target {
             Target::Azure { .. } => &[("restype", "container"), ("comp", "list"), ("maxresults", "1")],
             Target::S3 { .. } => &[("list-type", "2"), ("max-keys", "1")],
         };
-        let request = http.get(self.url(&Method::GET, None, query, &[])).timeout(limits.probe);
+        let request = remote.http.get(remote.url(&Method::GET, None, query, &[])).timeout(remote.limits.probe);
         let answer = request.send().await.map_err(|e| StorageError::transport(&e))?;
         expect(&answer, StatusCode::OK)
     }
@@ -140,7 +152,7 @@ impl Storage {
     /// `None` when there is no such object.
     pub async fn head(&self, name: &ObjectName) -> Result<Option<Stored>, StorageError> {
         match &self.0 {
-            Backend::Remote { .. } => Ok(self.lookup(Method::HEAD, name).await?.map(|(stored, _)| stored)),
+            Backend::Remote(remote) => Ok(remote.lookup(Method::HEAD, name).await?.map(|(stored, _)| stored)),
             Backend::Memory(objects) => Ok(lock(objects).get(name.as_str()).map(|(_, stored)| stored.clone())),
         }
     }
@@ -148,8 +160,8 @@ impl Storage {
     /// `None` when there is no such object. The caller checks the bytes against [`Stored::digest`].
     pub async fn get(&self, name: &ObjectName) -> Result<Option<Found>, StorageError> {
         match &self.0 {
-            Backend::Remote { limits, .. } => Ok(self.lookup(Method::GET, name).await?.map(|(stored, answer)| {
-                let body = unless_idle(answer.bytes_stream().map_err(|e| StorageError::transport(&e)).boxed(), limits.idle).boxed();
+            Backend::Remote(remote) => Ok(remote.lookup(Method::GET, name).await?.map(|(stored, answer)| {
+                let body = unless_idle(answer.bytes_stream().map_err(|e| StorageError::transport(&e)).boxed(), remote.limits.idle).boxed();
                 Found { stored, body }
             })),
             Backend::Memory(objects) => Ok(lock(objects).get(name.as_str()).cloned().map(|(bytes, stored)| {
@@ -158,43 +170,12 @@ impl Storage {
             })),
         }
     }
+}
 
-    /// Uploads a file and replaces what was there: an object that failed its check is repaired by the next writer.
-    pub async fn put(&self, _: &Writer, name: &ObjectName, file: &Path, stored: &Stored) -> Result<(), StorageError> {
-        let Backend::Remote { http, target, limits, .. } = &self.0 else {
-            let bytes = tokio::fs::read(file).await.map_err(|e| StorageError::File(e.kind()))?;
-            if let Backend::Memory(objects) = &self.0 {
-                lock(objects).insert(name.as_str().to_owned(), (bytes.into(), stored.clone()));
-            }
-            return Ok(());
-        };
-        let size = stored.size.to_string();
-        let prefix = metadata_prefix(target);
-        let (sha256_name, size_name) = (format!("{prefix}sha256"), format!("{prefix}size"));
-        let mut headers = vec![(size_name.as_str(), size.as_str())];
-        if let Some(digest) = &stored.digest {
-            headers.push((&sha256_name, digest.as_str()));
-        }
-        let mut request = http.put(self.url(&Method::PUT, Some(name), &[], &headers));
-        if matches!(target, Target::Azure { .. }) {
-            request = request.header("x-ms-blob-type", "BlockBlob");
-        }
-        for (name, value) in &headers {
-            request = request.header(*name, *value);
-        }
-        let file = tokio::fs::File::open(file).await.map_err(|e| StorageError::File(e.kind()))?;
-        let moved = Arc::new(AtomicU64::new(0));
-        let count = moved.clone();
-        let body = ReaderStream::with_capacity(file, 256 << 10).inspect_ok(move |part| _ = count.fetch_add(part.len() as u64, Relaxed));
-        let request = request.header(CONTENT_LENGTH, &size).body(reqwest::Body::wrap_stream(body));
-        let answer = unless_stalled(request.send(), &moved, stored.size, limits.idle).await?;
-        if answer.status().is_success() { Ok(()) } else { Err(StorageError::Status(answer.status().as_u16())) }
-    }
-
-    async fn lookup(&self, method: Method, name: &ObjectName) -> Result<Option<(Stored, Response)>, StorageError> {
-        let Backend::Remote { http, target, limits, .. } = &self.0 else { return Ok(None) };
+impl Remote {
+    pub async fn lookup(&self, method: Method, name: &ObjectName) -> Result<Option<(Stored, Response)>, StorageError> {
         let url = self.url(&method, Some(name), &[], &[]);
-        let answer = timeout(limits.idle, http.request(method, url).send()).await.map_err(|_| StorageError::TIMEOUT)?;
+        let answer = timeout(self.limits.idle, self.http.request(method, url).send()).await.map_err(|_| StorageError::TIMEOUT)?;
         let answer = answer.map_err(|e| StorageError::transport(&e))?;
         if answer.status() == StatusCode::NOT_FOUND {
             return Ok(None);
@@ -202,7 +183,7 @@ impl Storage {
         expect(&answer, StatusCode::OK)?;
         // without a length nobody downstream could tell a cut transfer from a whole one
         let size = header(answer.headers(), CONTENT_LENGTH.as_str()).and_then(|v| v.parse().ok()).ok_or(StorageError::Unusable("no length"))?;
-        let digest = match header(answer.headers(), &format!("{}sha256", metadata_prefix(target))) {
+        let digest = match header(answer.headers(), &format!("{}sha256", metadata_prefix(&self.target))) {
             Some(text) => Some(Digest::parse(text).ok_or(StorageError::Unusable("bad checksum metadata"))?),
             None => None,
         };
@@ -210,12 +191,11 @@ impl Storage {
     }
 
     /// The address of one request, credential included: never log it.
-    fn url(&self, method: &Method, name: Option<&ObjectName>, query: &[(&str, &str)], headers: &[(&str, &str)]) -> String {
-        let Backend::Remote { target, credential, .. } = &self.0 else { return String::new() };
+    pub fn url(&self, method: &Method, name: Option<&ObjectName>, query: &[(&str, &str)], headers: &[(&str, &str)]) -> String {
         let key = name.map(|n| format!("/{n}")).unwrap_or_default();
-        match (target, credential) {
+        match (&self.target, &self.credential) {
             (Target::Azure { endpoint, container }, Credential::Sas(sas)) => {
-                let query: String = query.iter().map(|(name, value)| format!("{name}={value}&")).collect();
+                let query: String = query.iter().map(|(name, value)| format!("{name}={}&", sigv4::escape_value(value))).collect();
                 format!("{endpoint}/{container}{key}?{query}{}", sas.query())
             }
             (Target::S3 { endpoint, bucket, region, .. }, Credential::AccessKey(access)) => {
@@ -238,28 +218,11 @@ where
     })
 }
 
-/// Waits for an upload for as long as `moved` keeps growing. Once it has reached `total`, only the answer is missing.
-async fn unless_stalled(
-    upload: impl Future<Output = reqwest::Result<Response>>,
-    moved: &AtomicU64,
-    total: u64,
-    idle: Duration,
-) -> Result<Response, StorageError> {
-    let mut upload = std::pin::pin!(upload);
-    let mut before = 0;
-    loop {
-        if let Ok(answer) = timeout(if before == total { ANSWER.max(idle) } else { idle }, &mut upload).await {
-            return answer.map_err(|e| StorageError::transport(&e));
-        }
-        let now = moved.load(Relaxed);
-        if now == before {
-            return Err(StorageError::TIMEOUT);
-        }
-        before = now;
-    }
+pub(crate) fn etag(answer: &Response) -> Option<&str> {
+    header(answer.headers(), ETAG.as_str())
 }
 
-fn metadata_prefix(target: &Target) -> &'static str {
+pub(crate) fn metadata_prefix(target: &Target) -> &'static str {
     match target {
         Target::Azure { .. } => "x-ms-meta-",
         Target::S3 { .. } => "x-amz-meta-",
@@ -270,11 +233,11 @@ fn header<'a>(headers: &'a HeaderMap, name: &str) -> Option<&'a str> {
     headers.get(name)?.to_str().ok()
 }
 
-fn expect(answer: &Response, wanted: StatusCode) -> Result<(), StorageError> {
+pub(crate) fn expect(answer: &Response, wanted: StatusCode) -> Result<(), StorageError> {
     if answer.status() == wanted { Ok(()) } else { Err(StorageError::Status(answer.status().as_u16())) }
 }
 
-fn lock<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
+pub(crate) fn lock<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
 }
 

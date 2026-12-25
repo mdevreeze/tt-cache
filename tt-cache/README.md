@@ -1,25 +1,17 @@
 # tt-cache
 
-Cache layers on Azure Blob (the default backend, with container `cache` and 14-day lifecycle expiry) or on
-[S3](#s3). Names, checks and writer rules are the same on both; where the text below says SAS, S3 has an access key.
+Cache layers on Azure Blob or on [S3](#s3), such as Cloudflare R2, with a 14-day expiry. Names, checks and writer rules are the same on both; where the text below says SAS, S3 has an access key.
 Every script is **fail-soft**: unreachable storage, missing/expired/read-only SAS => log and continue (exit 0).
 
 | Layer | Script | Blob prefix |
 |---|---|---|
 | Turbo remote cache | the cache service, `tt-cache service start\|stop` (Rust, [crates/](../crates/)): a process of its own on a random loopback port | `turbo/<hash>` |
 | Rust compiles | `. tt-cache/sccache.env.sh` (sccache pinned **0.21.0**; `install-sccache.sh` = sha256-verified download) | `sccache/` |
-| pnpm / uv / nuget stores | `store.sh restore\|save\|bench <tool> <lockfile...>` | `<tool>/<key>.tar.zst` |
+| pnpm / uv / nuget stores | `tt-cache store restore\|save\|bench <tool> <lockfile...>` (Rust, [crates/](../crates/)) | `<tool>/<key>.tar.zst` |
 | .NET compile outputs (solution mode, per project/TFM) | `dncache.env.sh` (sourced by `bin/tt-cache`), `dncache-save.sh` (CI writer upload); MSBuild side: `tt-gen/dncache.py` + `tt-dotnet/TtCompileCache.cs` | `dotnet/<key>.zip` |
 
 The lifecycle rule (`infra/azure/setup.sh`) matches `prefixMatch: cache/`, i.e. every blob in the container: all prefixes above expire
 after 14 days. Details of the .NET compile cache: [docs/reference.md](../docs/reference.md#net-solution-builds).
-
-## Old names
-
-The command was `tt` and its settings started with `TT_` until 2026-12-23. An old setting still works when the new one is not set, with a
-warning that names both. The prefix is the only change, except `TT_NO_CACHE` (now `TT_CACHE_OFF`) and `TT_SAVE_BUDGET` (now
-`TT_CACHE_BACKGROUND_SAVE_BUDGET`). To move a repository: call `tt-cache` instead of `tt`, run `tt-cache gen`, commit the result, and
-change `@tt/` to `@tt-cache/` in Turbo filters. Everything is rebuilt once.
 
 ## Storage settings
 
@@ -27,52 +19,47 @@ The same names work for every provider:
 
 | Variable | Meaning |
 |---|---|
-| `TT_CACHE_STORAGE_URL` | the address with the bucket or container behind it, such as `https://<account id>.r2.cloudflarestorage.com/<bucket>` or `https://<account>.blob.core.windows.net/cache` |
+| `TT_CACHE_STORAGE_URL` | the address with the bucket or container behind it, such as `https://<account id>.r2.cloudflarestorage.com/<bucket>`, `https://s3.<region>.amazonaws.com/<bucket>` or `https://<account>.blob.core.windows.net/<container>`. Without it, builds use local caches |
 | `TT_CACHE_STORAGE_KEY_ID`, `TT_CACHE_STORAGE_KEY_SECRET` | the key that may write, for trusted CI. Azure has no key ID: the secret is the SAS |
-| `TT_CACHE_STORAGE_READ_KEY_ID`, `TT_CACHE_STORAGE_READ_KEY_SECRET` | the key that may only read |
-| `TT_CACHE_STORAGE_REGION` | the region, for AWS |
+| `TT_CACHE_STORAGE_READ_KEY_ID`, `TT_CACHE_STORAGE_READ_KEY_SECRET` | the key that may only read. A run without the right to write needs it |
+| `TT_CACHE_STORAGE_KEY_TOKEN`, `TT_CACHE_STORAGE_KEY_EXPIRES`, and the same with `READ_KEY` | the session token and the end of a temporary AWS key |
+| `TT_CACHE_STORAGE_REGION` | the region, when the address does not show it. The default is `auto` on R2 and `us-east-1` elsewhere |
+| `TT_CACHE_STORAGE_PROVIDER` | `azure` or `s3`, for an emulator or proxy. Otherwise a `*.blob.core.windows.net` address is Azure and every other one S3 |
+| `TT_CACHE_STORAGE_FILE` | a file with any of these settings, one `NAME=value` per line (`~/.config/turboturbo/storage`). `tt-cache/login.sh` writes it for developers. The environment wins, and a file for another address does not count |
 
-A `*.blob.core.windows.net` address is Azure and every other one S3; for an emulator or proxy say it with `TT_CACHE_BACKEND=azure` or `s3`. These names win over the
-ones of a provider below, which still work and which add files, expiring keys and roles. A run without the right to write needs the read-only key.
+**Writes need `TT_CACHE_WRITE=1`, a trusted CI run _and_ the write key**, for every cache. Never commit a key. A bad setting or no key means local caches, never
+another storage.
 
 ## Azure configuration
 
-- Set `TT_CACHE_AZURE_ACCOUNT` to your storage account name, or `TT_CACHE_AZURE_BLOB_ENDPOINT` to a custom endpoint. Without either, builds use local caches.
-- Set `TT_CACHE_AZURE_CONTAINER` if you use a container other than `cache`. For the hosted benchmark, set these values as GitHub repository variables.
 - For provisioning, set `TT_CACHE_SUBSCRIPTION` and `TT_CACHE_ACCOUNT`. The setup script also needs `TT_CACHE_RESOURCE_GROUP`. Use `TT_CACHE_CONTAINER` if provisioning a custom container.
 
 ## Tokens
 - CI / admin: `infra/azure/mint-tokens.sh <dir> [--days N] [--publish] [--dry-run]` writes `ci.sas` (racwl) and `dev.sas` (rl), mode 600.
   To publish, set `TT_CACHE_KV` and `TT_CACHE_GH_REPOS` (a space-separated list of `owner/repo` names). `--publish` stores both tokens in Key Vault
-  (`tt-cache-sas-rw` and `tt-cache-sas-ro`) and sets `TT_CACHE_SAS_RW` on those repositories using `gh`. `--dry-run` prints the planned steps.
-- Developers: Set `TT_CACHE_KV` and `TT_CACHE_SUBSCRIPTION_NAME` (name or ID). `tt-cache/login.sh` uses your `az login` to read `tt-cache-sas-ro`
-  and writes `~/.config/turboturbo/dev.sas` (mode 600).
-- Use: `export TT_CACHE_AZURE_SAS_FILE=<file>` (or `TT_CACHE_AZURE_SAS`). **Writes need `TT_CACHE_WRITE=1` _and_ a SAS with `w`** — everywhere (turbo, sccache, store). Never commit tokens.
+  (`tt-cache-sas-rw` and `tt-cache-sas-ro`) and sets the secret `TT_CACHE_STORAGE_KEY_SECRET` on those repositories using `gh`. `--dry-run` prints the planned steps.
+- Developers: Set `TT_CACHE_STORAGE_URL`, `TT_CACHE_KV` and `TT_CACHE_SUBSCRIPTION_NAME` (name or ID). `tt-cache/login.sh` uses your `az login` to read `tt-cache-sas-ro`
+  and writes `~/.config/turboturbo/storage` (mode 600).
+- Use a token file: `export TT_CACHE_STORAGE_KEY_SECRET=$(cat <dir>/ci.sas)`.
 - No script ever puts the SAS on a command line (curl gets its URL from a stdin config; docker/sccache inherit it via env) and all scripts switch xtrace off while handling it.
 
 ## S3
-`export TT_CACHE_BACKEND=s3` switches every cache above to a bucket. Nothing falls back to Azure: with a bad setting or no key, tt-cache uses its
-local caches.
-
-| Variable | Meaning |
-|---|---|
-| `TT_CACHE_S3_BUCKET` | the bucket (required) |
-| `TT_CACHE_S3_REGION` | its region; else `AWS_REGION`, else `us-east-1`. On R2 always `auto` unless set |
-| `TT_CACHE_S3_ENDPOINT` | another S3-compatible server, `http(s)://host[:port]`; it must honour `If-None-Match: *` on uploads |
-| `TT_CACHE_S3_CREDENTIALS[_FILE]` | the key, one setting per line: `AWS_ACCESS_KEY_ID=`, `AWS_SECRET_ACCESS_KEY=`, `TT_CACHE_S3_ACCESS=ro` or `rw`, optional `AWS_SESSION_TOKEN=` and `AWS_CREDENTIAL_EXPIRATION=` |
-| `TT_CACHE_S3_CREDENTIALS_RO[_FILE]` | the read-only key: for CI jobs that do not write, and for MSBuild, which only reads |
-| `TT_CACHE_S3_DEV_FILE` | the developer's key, used when none of the above is set (`~/.config/turboturbo/dev.s3`) |
+A server other than AWS and R2 must honour `If-None-Match: *` on uploads.
 
 - **Setup on R2**: see [Cloudflare R2](#cloudflare-r2) below.
-- **Setup on AWS** (once, needs AWS admin rights): `TT_CACHE_S3_BUCKET=<b> TT_CACHE_S3_REGION=<r> infra/aws/setup.sh` creates the bucket, blocks public access and
+- **Setup on AWS** (once, needs AWS admin rights): `TT_CACHE_STORAGE_URL=https://s3.<region>.amazonaws.com/<bucket> infra/aws/setup.sh` creates the bucket, blocks public access and
   sets the 14-day expiry. `setup.sh policy reader|writer` prints the two IAM policies; attaching them is up to you.
-- **Who may write.** A SAS shows its permissions (`sp=`); an access key does not. Its owner states them in `TT_CACHE_S3_ACCESS`, and a key without
-  it counts as write-capable, so a job that does not write never hands it to the Turbo server. Otherwise the rules are Azure's:
-  `TT_CACHE_WRITE=1` and a trusted CI run. **IAM enforces it**: give developers the reader policy only, and the writer policy only to a role
-  that trusted CI alone can assume (GitHub OIDC: a trust condition on `sub` such as `repo:<owner>/<repo>:ref:refs/heads/main`).
-- **CI**: after a role login (`aws-actions/configure-aws-credentials`) the job's `AWS_*` variables are used; set `TT_CACHE_S3_ACCESS=rw` or `ro` next to
-  them. Outside CI tt-cache ignores `AWS_*`, because a developer's shell often holds keys for other work.
-- **Developers**: `TT_CACHE_BACKEND=s3 TT_CACHE_S3_BUCKET=<b> tt-cache/login.sh` exports the AWS profile `TT_CACHE_S3_PROFILE` (`turboturbo-cache-ro`; AWS CLI v2)
+- **Who may write.** A SAS shows its permissions (`sp=`); an access key does not, so the name of its setting says it: `KEY` or `READ_KEY`. A job that does
+  not write never hands the write key to the Turbo server. Otherwise the rules are Azure's: `TT_CACHE_WRITE=1` and a trusted CI run. **IAM enforces it**: give
+  developers the reader policy only, and the writer policy only to a role that trusted CI alone can assume (GitHub OIDC: a trust condition on `sub` such as
+  `repo:<owner>/<repo>:ref:refs/heads/main`).
+- **CI with a role login** (`aws-actions/configure-aws-credentials`): tt-cache does not read the job's `AWS_*` variables, which may be keys for other work. Pass them on:
+  ```yaml
+  TT_CACHE_STORAGE_KEY_ID: ${{ env.AWS_ACCESS_KEY_ID }}          # a role that only reads: TT_CACHE_STORAGE_READ_KEY_ID, and so on
+  TT_CACHE_STORAGE_KEY_SECRET: ${{ env.AWS_SECRET_ACCESS_KEY }}
+  TT_CACHE_STORAGE_KEY_TOKEN: ${{ env.AWS_SESSION_TOKEN }}
+  ```
+- **Developers**: `TT_CACHE_STORAGE_URL=<address> tt-cache/login.sh` exports an AWS profile (`turboturbo-cache-ro`, or `--profile <name>`; AWS CLI v2)
   and refuses keys that may write. SSO and role keys expire within hours; the caches are then local until the next login.
 - **Check a bucket**: [s3-check.sh](s3-check.sh) tries every kind of request the caches send, with the write key and the read-only key, and says
   what fails. It writes a few objects under `access-check/` and deletes them.
@@ -97,17 +84,17 @@ supports in part; and an upload refused with 429 (R2 takes one write per second 
 4. Check it with both keys in the four `TT_CACHE_STORAGE_*KEY*` variables: `tt-cache/s3-check.sh`
 5. CI: put the write key in the secrets `TT_CACHE_STORAGE_KEY_ID` and `TT_CACHE_STORAGE_KEY_SECRET` of trusted jobs only, and the read-only key in
    `TT_CACHE_STORAGE_READ_KEY_ID` and `TT_CACHE_STORAGE_READ_KEY_SECRET`. R2 keys do not expire by themselves unless you give the token an end date.
-6. Developers: `tt-cache/login.sh` asks for the read-only key, refuses one that may write, and stores it. No AWS CLI is needed.
+6. Developers: `tt-cache/login.sh`, with `TT_CACHE_STORAGE_URL` set, asks for the read-only key, refuses one that may write, and stores it. No AWS CLI is needed.
 
 ## Usage
 ```sh
-export TT_CACHE_AZURE_SAS_FILE=~/.config/turboturbo/dev.sas        # CI: ci.sas + TT_CACHE_WRITE=1
+tt-cache/login.sh                                             # once; CI: the settings above + TT_CACHE_WRITE=1
 service=crates/target/release/tt-cache                        # in the install package: libexec/tt-cache
 eval "$($service service start)"                              # exports TURBO_API/TOKEN/TEAM/CACHE/timeouts + TT_CACHE_TURBO_NAME
 . tt-cache/sccache.env.sh                                     # safe under set -e; always returns 0
-eval "$(tt-cache/store.sh restore pnpm pnpm-lock.yaml)"       # exports npm_config_store_dir / UV_CACHE_DIR / NUGET_PACKAGES
-eval "$(tt-cache/store.sh restore uv   py/analytics/uv.lock)"
-eval "$(tt-cache/store.sh restore nuget dotnet/App/packages.lock.json dotnet/Lib/packages.lock.json)"
+eval "$(bin/tt-cache store restore pnpm pnpm-lock.yaml)"      # exports npm_config_store_dir and pnpm_config_store_dir / UV_CACHE_DIR / NUGET_PACKAGES
+eval "$(bin/tt-cache store restore uv   py/analytics/uv.lock)"
+eval "$(bin/tt-cache store restore nuget dotnet/App/packages.lock.json dotnet/Lib/packages.lock.json)"
 # ... build ...   (CI only, see "Saving off the critical path"; save from this same environment)
 $service service stop
 ```
@@ -129,8 +116,7 @@ $service service stop
   The turbo remote cache is **developer-readable**: anything a task output glob matches is published.
 
 ### Mid-build outage — timeouts, breaker, measured worst case
-- `store.sh`/`sccache.env.sh`: connect timeout 5 s, transfers abort when slower than 100 KB/s for 8 s (`TT_CACHE_SPEED_*`),
-  absolute cap 600 s. **Circuit breaker**: the first outage-like failure (000/5xx/401/403/429) writes `remote-down` in the job temp dir
+- `tt-cache store`/`sccache.env.sh`: connect timeout 5 s, transfers abort when slower than 100 KB/s for 8 s (`TT_CACHE_SPEED_*`). **Circuit breaker**: the first outage-like failure (000/5xx/401/403/429) writes `remote-down` in the job temp dir
   (`$RUNNER_TEMP/tt-cache`, else `$TMPDIR/tt-cache-$UID`; expires after 600 s); all later cache calls in the job skip the remote at once
   (measured: first failing call 5.1 s, second **0.02 s**; a stalled download aborted after 4 s with `TT_CACHE_SPEED_TIME=4`).
 - The cache service: connect timeout 5 s, 10 s without a byte ends a transfer, and one probe (at most 5 s, `TT_CACHE_PROBE_TIME`) before it starts.
@@ -143,10 +129,10 @@ $service service stop
   probe off), the service opens the breaker and stops asking the storage. It keeps running and answers every lookup with a miss at once, so turbo
   builds and goes on with its local cache. Later starts in the job start nothing.
 
-## store.sh
-- **Key** = first 32 hex of sha256 over a framed manifest + `-<os>-<arch>`. Manifest lines (tab separated): `lock <repo-relative path> <sha256>`
+## Package stores: `tt-cache store`
+- **Key** = first 32 hex of sha256 over a framed manifest + `-<os>-<arch>`. Manifest lines (values in Base64): `lock <repo-relative path> <sha256>`
   (sorted), toolchain `rt node|pnpm` / `rt uv|python` / `rt dotnet-sdk` (real versions), `os`, `arch`, allowlisted env
-  (`TT_CACHE_SALT`, `UV_PYTHON_PREFERENCE`, `UV_COMPILE_BYTECODE`, `npm_config_node_linker`, `PNPM_NODE_LINKER`). A missing runtime => **skip**
+  (`TT_CACHE_SALT`, `UV_PYTHON_PREFERENCE`, `UV_COMPILE_BYTECODE`, `npm_config_node_linker`, `pnpm_config_node_linker`, `PNPM_NODE_LINKER`). A missing runtime => **skip**
   (no fallback key). Keys containing `$HOME` or the user name are refused. `TT_CACHE_DEBUG=1` prints the manifest.
 - **Save** (CI): needs `TT_CACHE_WRITE=1` and `sp` containing `w` (RO SAS is rejected *before* packing). Only allowlisted subtrees are archived
   (pnpm: `files index index.db links`; uv: `archive-v* wheels-v* simple-v* built-wheels-v*`; nuget: all non-dot package dirs) and never `/`, `$HOME`,
@@ -155,9 +141,9 @@ $service service stop
   `*.pem`/`*.key` that contain a private key. **Residual risk**: package contents are archived as-is, so packages from *private* registries end up
   in a dev-readable container; pnpm's store is content-addressed (file names are hashes), so name filters cannot help there.
   Use it only for public-registry dependencies, or keep private feeds out of the CI store dir.
-- **Restore**: HEAD -> download (parallel ranged, 8 parts, above 8 MB) -> verify size, `sha256` (blob metadata set at upload; a blob without it is
-  rejected), `zstd -t`, entry names (no absolute/`..`), hardlink targets, no device/fifo entries -> extract into a sibling staging dir -> every
-  symlink must resolve inside the root -> atomic rename into place (an existing store is swapped aside and merged back without clobbering).
+- **Restore**: HEAD -> download (parallel ranged, 8 parts, above 8 MB) -> verify size and `sha256` (blob metadata set at upload; a blob without it is
+  rejected) -> unpack into a sibling staging dir, which refuses absolute and `..` paths, hardlinks, devices and fifos -> make the symlinks, last
+  and only when every one resolves inside -> atomic rename into place. A folder that already has content is left alone.
   Any failure leaves the live store untouched (tested with a corrupt blob, a missing-metadata blob, a `../` archive and an escaping symlink).
 - **NuGet path**: NuGet is restored into `<job dir>/store-nuget/store` (hit or miss), so `NUGET_PACKAGES` is the same in every job and .NET
   compile keys that name the NuGet folder can hit between jobs. The job dir is `TT_CACHE_JOB_DIR`, else `$RUNNER_TEMP/tt-cache`, else
@@ -172,11 +158,11 @@ $service service stop
   trailing `/`), or a marker whose key, value or folder identity differs => refused, nothing packed. So `save` must run in the environment
   where the restore output was `eval`ed (`tt-cache run` does this). Markers of older tt-cache versions are not accepted.
 - **Saving off the critical path**: packing + upload are CPU/network only and need nothing from the build; run them as a trailing step, e.g.
-  `tt-cache/store.sh save pnpm pnpm-lock.yaml & tt-cache/store.sh save uv ... & wait` after the build/test (or as a separate always-run job step).
+  `bin/tt-cache store save pnpm pnpm-lock.yaml & bin/tt-cache store save uv ... & wait` after the build/test (or as a separate always-run job step).
   Concurrent writers: existence is checked before packing and again just before upload, and the upload uses `If-None-Match: *`; the loser still pays
   one wasted transfer (logged) but can never overwrite. Large archives use parallel Put Block + Put Block List (blob appears atomically).
-- **Bench**: `store.sh bench <tool> <lockfile...>` (needs a saved blob): restores into an empty dir, runs the offline install from it, then a fresh
-  install with empty caches, prints both and writes `.tt-cache/timings/<tool>.bench.json`. Fixture, this machine (fast registry link, tiny stores):
+- **Bench**: `tt-cache store bench <tool> <lockfile...>` (needs a saved blob): restores into an empty dir, installs from it, then runs a fresh
+  install with empty caches, prints both and writes `.tt-cache/bench.json`. Fixture, this machine (fast registry link, tiny stores):
   pnpm restore 1.7 s + install 0.08 s vs fresh 0.8 s; uv 1.5 s + 0.45 s vs 0.67 s; nuget 0.44 s + 1.1 s vs 1.4 s. **For this fixture the store
   caches do not beat a fresh install**; they pay off only for big or slow-registry dependency sets. Decide per repo with `bench`.
 - Timings: `.tt-cache/timings/<tool>.json` (`download_ms`, `extract_ms`, `bytes`, `hit`, `status`), `<tool>.save.json`.

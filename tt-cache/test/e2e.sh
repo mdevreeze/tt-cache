@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Local e2e for tt-cache against a mock Azure Blob and S3 server (no real storage, dummy credentials).
 #   TT_CACHE_E2E_BACKEND=azure (default) | s3 | r2 (s3 with the limits of Cloudflare R2, see mock_s3.py): the storage the scopes run on (infra always tests both providers' scripts)
-#   tt-cache/test/e2e.sh [store|nuget|buildkit|timeouts|service|sccache|infra|dotnet|all]      (timeouts and service need crates/ built;
+#   tt-cache/test/e2e.sh [store|nuget|buildkit|timeouts|service|sccache|infra|dotnet|all]      (store, nuget, timeouts and service need crates/ built;
 #   dotnet needs mise with dotnet@10 - TT_CACHE_E2E_DOTNET="9 10 11" for more SDKs - and Microsoft.CodeAnalysis.CSharp 4.0.0 from NuGet)
 set -uo pipefail
 HERE=$(cd "$(dirname "$0")" && pwd); TT=$(cd "$HERE/.." && pwd); REPO=$(cd "$TT/.." && pwd)
@@ -41,7 +41,7 @@ puts() { grep -c '^PUT' "$MOCK_LOG"; }
 newjob() { export TT_CACHE_JOB_DIR=$T/job$1; rm -rf "${TT_CACHE_JOB_DIR:?}"; mkdir -p -m 700 "$TT_CACHE_JOB_DIR"; }
 sdir() { head -1 "$TT_CACHE_JOB_DIR"/store-pnpm-*.marker; }   # store dir this job created (marker line 1)
 clearjob() { rm -f "${TT_CACHE_JOB_DIR:?}"/*; }
-store() { env "$KEY=$SAS" bash "$TT/store.sh" "$@" 2>&1; }   # $SAS chosen per test
+store() { env "$KEY=$SAS" "$SERVICE" store "$@" 2>&1; }   # $SAS chosen per test
 evx() { eval "$(grep '^export ' <<<"$1")"; }   # export what a restore printed, as a caller (bin/tt-cache) does before it saves
 LOCK=$REPO/fixtures/mock-monorepo/pnpm-lock.yaml
 mkstore() { mkdir -p "${1:?}"; find "$1" -mindepth 1 -delete; mkdir -p "$1/files/ab" "$1/index"; head -c "${2:-30000}" /dev/urandom > "$1/files/ab/blob1"; echo '{"k":1}' > "$1/index/i.json"; ln -s ../files/ab/blob1 "$1/index/rel-link"; }
@@ -50,10 +50,12 @@ stat_has() { curl -s "http://127.0.0.1:$PORT/__stat" | grep -q "$1"; }
 
 run_store() {
 echo "== store"
+[ -x "$SERVICE" ] || { bad "store: build it first (cargo build --release --locked --manifest-path crates/Cargo.toml)"; return; }
 unset TT_CACHE_STORE_DIR; export TT_CACHE_PAR_THRESHOLD=100000 TT_CACHE_WRITE=1
 # 1. miss on empty dir -> marker, then save (block path, 3 blocks) -> hit elsewhere (ranged)
 newjob 1; SAS=$RW; ctl reset=1; : > "$MOCK_LOG"
-unset npm_config_store_dir; out=$(store restore pnpm "$LOCK"); check "restore on empty store = MISS" grep -q MISS <<<"$out"; evx "$out"
+unset npm_config_store_dir pnpm_config_store_dir; out=$(store restore pnpm "$LOCK"); check "restore on empty store = MISS" grep -q MISS <<<"$out"; evx "$out"
+check "  pnpm itself uses that store ($(pnpm --version))" test "$(pnpm store path)" = "$(sdir)"
 D=$(sdir); mkstore "$D" 20000000; want=$(tree_sum "$D")
 out=$(store save pnpm "$LOCK"); check "save SAVED (multi-block, Uncommitted list)" grep -q SAVED <<<"$out"
 check "  >=3 blocks uploaded" test "$(grep -c ' block bid=' "$MOCK_LOG")" -ge 3
@@ -65,15 +67,15 @@ check "  ranged download used" grep -q 'range=bytes=' "$MOCK_LOG"
 # 2. RO save refused, nothing PUT
 : > "$MOCK_LOG"; out=$(store save pnpm "$LOCK"); check "RO SAS save refused before packing" grep -q 'is read-only' <<<"$out"; check "  no PUT sent" test "$(puts)" = 0
 # 3. RW without write flag never writes
-SAS=$RW; : > "$MOCK_LOG"; out=$(env -u TF_BUILD TT_CACHE_WRITE=1 "$KEY=$RW" bash "$TT/store.sh" save pnpm "$LOCK" 2>&1); check "RW + flag outside CI (developer shell): save skipped" grep -q 'trusted CI' <<<"$out"; check "  no PUT sent" test "$(puts)" = 0
-out=$(TF_BUILD=True SYSTEM_PULLREQUEST_ISFORK=True TT_CACHE_WRITE=1 env "$KEY=$RW" bash "$TT/store.sh" save pnpm "$LOCK" 2>&1); check "RW + flag on a fork PR: save skipped" grep -q 'trusted CI' <<<"$out"; check "  no PUT sent" test "$(puts)" = 0
+SAS=$RW; : > "$MOCK_LOG"; out=$(env -u TF_BUILD TT_CACHE_WRITE=1 "$KEY=$RW" "$SERVICE" store save pnpm "$LOCK" 2>&1); check "RW + flag outside CI (developer shell): save skipped" grep -q 'trusted CI' <<<"$out"; check "  no PUT sent" test "$(puts)" = 0
+out=$(TF_BUILD=True SYSTEM_PULLREQUEST_ISFORK=True TT_CACHE_WRITE=1 env "$KEY=$RW" "$SERVICE" store save pnpm "$LOCK" 2>&1); check "RW + flag on a fork PR: save skipped" grep -q 'trusted CI' <<<"$out"; check "  no PUT sent" test "$(puts)" = 0
 SAS=$RW; : > "$MOCK_LOG"; out=$(TT_CACHE_WRITE=0 store save pnpm "$LOCK"); check "RW + no flag: save skipped" grep -q 'TT_CACHE_WRITE' <<<"$out"; check "  no PUT sent" test "$(puts)" = 0
 # 4. non-empty store: restore skipped, untouched, save refused (no marker)
 before=$(tree_sum "$TT_CACHE_STORE_DIR"); newjob 3; : > "$MOCK_LOG"
 out=$(store restore pnpm "$LOCK"); check "non-empty store: restore skipped" grep -q 'already populated' <<<"$out"
 check "  store untouched, no request to storage" test "$(tree_sum "$TT_CACHE_STORE_DIR")" = "$before" -a "$(grep -c 'pnpm' "$MOCK_LOG")" = 0
 ctl reset=1; out=$(npm_config_store_dir=$(dirname "$TT_CACHE_STORE_DIR") store save pnpm "$LOCK"); check "save without marker refused" grep -q 'save refused: this job did not create' <<<"$out"; check "  no PUT sent" test "$(puts)" = 0
-out=$(env -u npm_config_store_dir "$KEY=$SAS" bash "$TT/store.sh" save pnpm "$LOCK" 2>&1); check "save without the caller's store env refused" grep -q 'npm_config_store_dir is not set' <<<"$out"; check "  no PUT sent" test "$(puts)" = 0
+out=$(env -u npm_config_store_dir "$KEY=$SAS" "$SERVICE" store save pnpm "$LOCK" 2>&1); check "save without the caller's store env refused" grep -q 'npm_config_store_dir is not set' <<<"$out"; check "  no PUT sent" test "$(puts)" = 0
 # 4b. a TT_CACHE_STORE_DIR override (even empty, shared) is restore-only: save refuses it
 SAS=$RW; newjob 3; export TT_CACHE_STORE_DIR=$T/ovr; rm -rf "${TT_CACHE_STORE_DIR:?}"; out=$(store restore pnpm "$LOCK"); evx "$out"; mkstore "$TT_CACHE_STORE_DIR" 20000000; : > "$MOCK_LOG"
 out=$(store save pnpm "$LOCK"); check "save from TT_CACHE_STORE_DIR override refused" grep -q 'supplied via TT_CACHE_STORE_DIR' <<<"$out"; check "  no PUT sent" test "$(puts)" = 0
@@ -151,7 +153,7 @@ check "save budget 3s aborts cleanly (took ${e}s)" bash -c 'test "$1" -le 6 && g
 ctl slow=0; check "  nothing committed" bash -c '! curl -s http://127.0.0.1:'"$PORT"'/__stat | grep -q pnpm'
 if [ "$BACKEND" = s3 ]; then   # S3 only: a commit that answers 200 and fails in the body; no failed upload leaves its parts behind
   ctl reset=1; ctl late_error=1; newjob 15; SAS=$RW; out=$(store restore pnpm "$LOCK"); evx "$out"; mkstore "$(sdir)" 20000000
-  out=$(store save pnpm "$LOCK"); check "S3 commit: 200 with an error body is a failure" grep -q 'upload failed http=500' <<<"$out"
+  out=$(store save pnpm "$LOCK"); check "S3 commit: 200 with an error body is a failure" grep -q 'upload failed: storage answered 500' <<<"$out"
   check "  nothing committed, the upload aborted" bash -c '! curl -s "$1/__stat" | grep -q pnpm && [ "$(curl -s "$1/__uploads")" = "[]" ]' _ "http://127.0.0.1:$PORT"
   ctl late_error=0; rm -f "$TT_CACHE_JOB_DIR/remote-down"; ctl busy=1; out=$(store save pnpm "$LOCK"); check "S3 upload: 429 (R2: the key is being written) fails the save, no breaker" bash -c 'grep -q "too frequent" <<<"$1" && ! grep -q "circuit breaker" <<<"$1"' _ "$out"
   ctl busy=0; clearjob
@@ -163,19 +165,31 @@ s=$(date +%s%3N); out2=$(at http://127.0.0.1:9 store restore pnpm "$LOCK"); e2=$
 check "bogus host: first ${e1}ms, breaker opened" grep -q 'circuit breaker OPEN' <<<"$out"; check "  second call ${e2}ms (breaker, <500ms)" test "$e2" -lt 500
 newjob 13; s=$(date +%s%3N); out=$(TT_CACHE_CONNECT_TIMEOUT=2 TT_CACHE_PROBE_TIME=3 at http://192.0.2.1 store restore pnpm "$LOCK"); e3=$(( $(date +%s%3N) - s ))
 check "blackholed host: gives up in ${e3}ms" test "$e3" -le 4500
+# 9b. all stores of a repository: one budget for everything, each its own log; 0 = no restores
+newjob 16; unset TT_CACHE_STORE_DIR; ctl reset=1; local R=$T/all; mkdir -p "$R/logs"; git init -q "$R" 2>/dev/null; echo x > "$R/a.lock"; echo '{"locks":{"pnpm":["a.lock"],"uv":["a.lock"],"nuget":[]}}' > "$R/m.json"
+all() { env "$KEY=$SAS" TT_CACHE_STORE_UV=on TT_CACHE_STORE_NUGET=on "$SERVICE" store "$1" "$R" "$R/m.json" "$R/logs" 2>&1; }
+SAS=$RW; out=$(all restore-all); evx "$out"; check "restore-all: one export per planned store" test "$(grep -c '^export ' <<<"$out")" = 3
+check "  each store has its log" bash -c 'grep -q "pnpm: MISS" "$1/store-pnpm.log" && grep -q "uv: MISS" "$1/store-uv.log" && ! [ -e "$1/store-nuget.log" ]' _ "$R/logs"
+mkstore "$(sdir)" 20000000; mkdir -p "$UV_CACHE_DIR/archive-v0"; head -c 20000000 /dev/urandom > "$UV_CACHE_DIR/archive-v0/x"; all save-all >/dev/null
+check "save-all: both saved" bash -c 'grep -q SAVED "$1/store-pnpm.log" && grep -q SAVED "$1/store-uv.log"' _ "$R/logs"
+newjob 17; out=$(TT_CACHE_STORE_RESTORE_BUDGET=0 all restore-all); check "budget 0: no restores, not no limit" test -z "$out" -a -z "$(ls -A "$TT_CACHE_JOB_DIR")"
+ctl slow=6; s=$(date +%s%3N); TT_CACHE_STORE_RESTORE_BUDGET=2 all restore-all >/dev/null; e=$(( $(date +%s%3N) - s )); ctl slow=0
+check "two slow stores cost one 2 s budget (${e}ms)" test "$e" -le 4500; check "  and leave no part of a store" bash -c '! find "$1" -name ".tt-stage*" -o -type f -path "*/store-*" | grep -v marker | grep -q .' _ "$TT_CACHE_JOB_DIR"
+unset npm_config_store_dir pnpm_config_store_dir UV_CACHE_DIR
 # 10. manifest framing
 newjob 14; out=$(TT_CACHE_DEBUG=1 store restore pnpm "$LOCK"); check "manifest lines are 'kind' + base64 fields" grep -Eq '\] +lock [A-Za-z0-9+/=]+ [A-Za-z0-9+/=]+$' <<<"$out"
-unset npm_config_store_dir
+unset npm_config_store_dir pnpm_config_store_dir
 }
 
 run_nuget() {
 echo "== nuget stable store path (SDK 10)"
+[ -x "$SERVICE" ] || { bad "nuget: build it first (cargo build --release --locked --manifest-path crates/Cargo.toml)"; return; }
 local sdk; sdk=$(mise where dotnet@10 2>/dev/null) && [ -x "$sdk/dotnet" ] || { bad "nuget: needs mise with dotnet@10"; return; }
 local OLDPATH=$PATH; export PATH=$sdk:$PATH DOTNET_ROOT=$sdk DOTNET_CLI_TELEMETRY_OPTOUT=1 DOTNET_NOLOGO=1
 case $(dotnet --version) in 10.*) ;; *) bad "nuget: dotnet is not SDK 10 ($(dotnet --version))"; export PATH=$OLDPATH; return ;; esac
 unset TT_CACHE_STORE_DIR NUGET_PACKAGES; export TT_CACHE_STORE_NUGET=on TT_CACHE_WRITE=1 TT_CACHE_PAR_THRESHOLD=100000
 local NL=("$REPO/fixtures/mock-monorepo/dotnet/App/packages.lock.json" "$REPO/fixtures/mock-monorepo/dotnet/Lib/packages.lock.json")
-ns() { env "$KEY=$SAS" bash "$TT/store.sh" "$1" nuget "${NL[@]}" 2>&1; }   # save: the caller's NUGET_PACKAGES picks the store
+ns() { env "$KEY=$SAS" "$SERVICE" store "$1" nuget "${NL[@]}" 2>&1; }   # save: the caller's NUGET_PACKAGES picks the store
 npath() { sed -n 's/^export NUGET_PACKAGES=//p' <<<"$1"; }
 nmark() { head -1 "$TT_CACHE_JOB_DIR"/store-nuget-*.marker 2>/dev/null; }
 local J=$T/jobn1 out p1 p2 p3 want before pa pb
@@ -234,7 +248,7 @@ out=$(NUGET_PACKAGES=$p1 ns save); check "stable dir replaced after restore: sav
 newjob n3; mkdir -m 700 -p "$TT_CACHE_JOB_DIR/store-nuget/store"; echo x > "$TT_CACHE_JOB_DIR/store-nuget/store/x"
 out=$(NUGET_PACKAGES=$TT_CACHE_JOB_DIR/store-nuget/store ns save); check "stable dir this job did not restore into: save refused" grep -q 'no restore marker' <<<"$out"; check "  no PUT sent" test "$(puts)" = 0
 newjob n3; out=$(ns restore); p1=$(npath "$out"); : > "$MOCK_LOG"
-out=$(env -u TF_BUILD NUGET_PACKAGES="$p1" "$KEY=$RW" bash "$TT/store.sh" save nuget "${NL[@]}" 2>&1); check "stable dir, developer shell: save skipped" grep -q 'trusted CI' <<<"$out"
+out=$(env -u TF_BUILD NUGET_PACKAGES="$p1" "$KEY=$RW" "$SERVICE" store save nuget "${NL[@]}" 2>&1); check "stable dir, developer shell: save skipped" grep -q 'trusted CI' <<<"$out"
 out=$(NUGET_PACKAGES=$p1 SYSTEM_PULLREQUEST_ISFORK=True ns save); check "stable dir, fork PR: save skipped" grep -q 'trusted CI' <<<"$out"; check "  no PUT sent" test "$(puts)" = 0
 # 5b. two restores of ONE key in ONE job dir (stable + private), distinct contents, saves in parallel: each caller's save packs the
 #     store its own restore exported (no shared per-key marker where the last restore wins); provenance that is absent,
@@ -274,9 +288,9 @@ head -4 "$T/nmarkA.bak" > "$mA"
 out=$(NUGET_PACKAGES=$pA ns save); check "old-format marker (no key/value): refused" grep -q 'does not match' <<<"$out"
 cp "$T/nmarkA.bak" "$mA"
 out=$(NUGET_PACKAGES=$pA TT_CACHE_WRITE=0 ns save); check "own store, TT_CACHE_WRITE=0: skipped" grep -q 'TT_CACHE_WRITE' <<<"$out"
-out=$(env -u TF_BUILD NUGET_PACKAGES="$pB" "$KEY=$RW" TT_CACHE_WRITE=1 bash "$TT/store.sh" save nuget "${NL[@]}" 2>&1); check "own store, developer shell: skipped" grep -q 'trusted CI' <<<"$out"
+out=$(env -u TF_BUILD NUGET_PACKAGES="$pB" "$KEY=$RW" TT_CACHE_WRITE=1 "$SERVICE" store save nuget "${NL[@]}" 2>&1); check "own store, developer shell: skipped" grep -q 'trusted CI' <<<"$out"
 out=$(NUGET_PACKAGES=$pB SYSTEM_PULLREQUEST_ISFORK=True ns save); check "own store, fork PR: skipped" grep -q 'trusted CI' <<<"$out"
-out=$(NUGET_PACKAGES=$pB env "$KEY=$RO" bash "$TT/store.sh" save nuget "${NL[@]}" 2>&1); check "own store, read-only SAS: refused" grep -q 'read-only' <<<"$out"
+out=$(NUGET_PACKAGES=$pB env "$KEY=$RO" "$SERVICE" store save nuget "${NL[@]}" 2>&1); check "own store, read-only SAS: refused" grep -q 'read-only' <<<"$out"
 check "  no PUT from any negative control" test "$(puts)" = 0
 out=$(NUGET_PACKAGES=$pA ns save); check "control: the restored marker back in place, A saves" grep -q SAVED <<<"$out"
 

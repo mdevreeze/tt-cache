@@ -12,8 +12,18 @@ than compiling.
 
 ## 2026-12-25 · One set of storage settings for every provider
 
-Michael does not want the names of a vendor in the setup. `TT_CACHE_STORAGE_URL`, `TT_CACHE_STORAGE_KEY_ID` and `TT_CACHE_STORAGE_KEY_SECRET` (and `READ_KEY` for
-the read-only key) replace the names per provider in the instructions, and the provider follows from the address. The older names keep working.
+Michael does not want the names of a vendor in the setup, and no older names next to the new ones: tt-cache is alpha software and may break
+compatibility. The settings are `TT_CACHE_STORAGE_*` only ([tt-cache/README.md](../tt-cache/README.md#storage-settings)); the provider follows from the
+address. Gone are `TT_CACHE_S3_*`, `TT_CACHE_AZURE_*`, `TT_CACHE_SAS_RO*`, `TT_CACHE_DEV_SAS_FILE` and `TT_CACHE_BACKEND`, the `TT_*` names from before
+2026-12-23, and the use of the job's own `AWS_*` variables. Instead of a file per key there is one settings file, which `login.sh` writes.
+
+## 2026-12-25 · The package stores move to Rust
+
+Second step of the Rust program (2026-12-23). `tt-cache store` replaces `store.sh` and `restore-stores.sh`. Cache keys, archives and restore
+markers are the same, so stores that are already saved stay usable. A checkout has to build the Rust program to restore stores. They are a command and
+not a door in the cache service: a restore runs before the install, and in a run that may write the service starts only after the clean-checkout check.
+The storage and writer rules are the shared Rust ones. A restore may read with a key that can also write, as before, because it hands the key to nobody.
+Archives are packed and unpacked in the program (`tar` and `zstd` crates), so `zstd`, `jq` and GNU tar are no longer needed for the stores.
 
 ## 2026-12-25 · The known issues of the CI pilot are fixed
 

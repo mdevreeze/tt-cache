@@ -1,9 +1,8 @@
 # shellcheck shell=bash
 # Shared helpers for tt-cache scripts (sourced; never executed). No secret ever touches argv or xtrace:
-# callers disable xtrace before sourcing (store.sh does `set +x`; sccache.env.sh restores it after).
+# callers disable xtrace before sourcing (sccache.env.sh does `set +x` and restores it after).
 
 tt_log() { echo "[tt-cache] $*" >&2; }
-tt_now_ms() { date +%s%3N; }
 
 # ---- storage ------------------------------------------------------------------------------
 # The same settings for every provider (crates/tt-cache/src/storage_settings.rs reads them for the cache service: change both):
@@ -160,7 +159,7 @@ tt_sas_usable() { # <label>
 }
 
 # ---- circuit breaker ----------------------------------------------------------------------
-# First hard failure writes a marker in the job temp dir; every later cache call in the job (store.sh, the cache service
+# First hard failure writes a marker in the job temp dir; every later cache call in the job (the package stores, the cache service
 # start, sccache env) sees it and skips the remote immediately. Marker auto-expires (TT_CACHE_BREAKER_TTL, 600 s)
 # so a developer laptop does not stay disabled forever. CI: RUNNER_TEMP is per job, so no staleness at all.
 tt_job_dir() {
@@ -185,7 +184,6 @@ tt_breaker_trip() { # <reason>
   [ -f "$d/remote-down" ] || tt_log "remote failure ($1): circuit breaker OPEN - skipping remote cache for the rest of the job"
   date +%s > "$d/remote-down" 2>/dev/null || true
 }
-tt_breaker_reset() { local d; d=$(tt_job_dir) && rm -f -- "$d/remote-down"; return 0; }
 # classify an http code (000 = transport failure/stall/timeout) -> trips breaker on outage-like codes
 tt_note_code() { # <code> <what>
   case $1 in 000|5??|401|403|429) tt_breaker_trip "$2 http=$1" ;; esac
@@ -193,16 +191,15 @@ tt_note_code() { # <code> <what>
 }
 
 # ---- operation budget ---------------------------------------------------------------------
-# tt_budget_start <secs>; tt_budget_left prints remaining whole seconds (>=0); tt_budget_ok is false when spent.
+# TT_CACHE_DEADLINE (epoch seconds) is its end; tt_budget_left prints remaining whole seconds (>=0); tt_budget_ok is false when spent.
 # tt_cap <secs> = min(secs, remaining), at least 1: use it for every curl --max-time so one operation can never overrun.
-tt_budget_start() { TT_CACHE_DEADLINE=$(( $(date +%s) + $1 )); }
 tt_budget_left() { local l=$(( ${TT_CACHE_DEADLINE:-0} - $(date +%s) )); [ "$l" -gt 0 ] || l=0; echo "$l"; }
 tt_budget_ok() { [ "$(tt_budget_left)" -gt 0 ]; }
 tt_cap() { local l c=$1; case $c in ''|*[!0-9]*) c=1 ;; esac; [ "$c" -ge 1 ] || c=1; l=$(tt_budget_left); [ "$l" -ge 1 ] || l=1; [ "$c" -le "$l" ] && echo "$c" || echo "$l"; }   # never 0 (curl --max-time 0 = unlimited)
 
 # ---- curl ---------------------------------------------------------------------------------
 # URL (incl. SAS or S3 signature) is given via a stdin config (-K -) so it never appears in `ps`. Stalls abort fast:
-# <TT_CACHE_SPEED_LIMIT B/s for TT_CACHE_SPEED_TIME s. TT_CACHE_MAX_TIME is only the absolute cap.
+# <TT_CACHE_SPEED_LIMIT B/s for TT_CACHE_SPEED_TIME s.
 # A signed S3 request that carries its signature in headers has them behind the URL, tab separated (s3sign.py).
 tt_curl_config() { # <url-with-sas>
   local h f
@@ -213,12 +210,6 @@ tt_curl_config() { # <url-with-sas>
 tt_curl() { # <url-with-sas> [curl args...]
   local url=$1; shift
   tt_curl_config "$url" | curl -sS -K - --connect-timeout "${TT_CACHE_CONNECT_TIMEOUT:-5}" \
-    --speed-limit "${TT_CACHE_SPEED_LIMIT:-102400}" --speed-time "${TT_CACHE_SPEED_TIME:-8}" "$@"
-}
-# Same, but replaces the calling (sub)shell with curl, so `( tt_curl_exec ... ) &` yields a pid that can be killed.
-tt_curl_exec() { # <url-with-sas> [curl args...]
-  local url=$1; shift
-  exec curl -sS -K <(tt_curl_config "$url") --connect-timeout "${TT_CACHE_CONNECT_TIMEOUT:-5}" \
     --speed-limit "${TT_CACHE_SPEED_LIMIT:-102400}" --speed-time "${TT_CACHE_SPEED_TIME:-8}" "$@"
 }
 # The URL of one request on a blob, credential included (for tt_curl). S3 signs the method, the query and every x-amz-* header the request will carry.
