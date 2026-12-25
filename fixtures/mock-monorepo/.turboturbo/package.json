@@ -1,0 +1,8 @@
+{
+  "name": "turboturbo-root",
+  "private": true,
+  "packageManager": "pnpm@12.26.0",
+  "devDependencies": {
+    "turbo": "2.11.13"
+  }
+}

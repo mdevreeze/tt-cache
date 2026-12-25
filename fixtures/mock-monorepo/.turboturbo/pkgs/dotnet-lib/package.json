@@ -1,0 +1,43 @@
+{
+  "name": "@tt-cache/dotnet-lib",
+  "version": "0.0.0",
+  "private": true,
+  "description": "generated wrapper for dotnet project dotnet/Lib/Lib.csproj",
+  "dependencies": {},
+  "scripts": {
+    "build": "python3 -I \"${TT_CACHE_HOME:?run through bin/tt-cache}/tt-gen/stage.py\" --gen ../.. run dotnet-lib build"
+  },
+  "tt": {
+    "lang": "dotnet",
+    "dir": "dotnet/Lib",
+    "outputs": {
+      "build": [
+        "dotnet/Lib/bin/Release/net9.0/**"
+      ]
+    },
+    "modes": {
+      "build": "redirect"
+    },
+    "cwd": {
+      "build": "dotnet/Lib"
+    },
+    "steps": {
+      "build": [
+        "export DOTNET_CLI_USE_MSBUILD_SERVER=0",
+        "dotnet restore Lib.csproj --locked-mode -p:CustomBeforeDirectoryBuildProps=\"$TT_CACHE_HOME/tt-gen/redirect.props\" -p:TtRoot=\"$R/\" -p:TtShared=\"$S\" -p:PathMap=\"$R=/_/\" -nodeReuse:false && dotnet build Lib.csproj --no-restore -c Release -p:CustomBeforeDirectoryBuildProps=\"$TT_CACHE_HOME/tt-gen/redirect.props\" -p:TtRoot=\"$R/\" -p:TtShared=\"$S\" -p:PathMap=\"$R=/_/\" -nodeReuse:false -p:EnableSourceControlManagerQueries=false -p:IncludeSourceRevisionInInformationalVersion=false",
+        "mkdir -p \"$W/dotnet/Lib/bin\"",
+        "cp -Rp \"$S/dotnet/Lib/bin/.\" \"$W/dotnet/Lib/bin/\""
+      ]
+    },
+    "shared": {
+      "build": "dotnet-Release"
+    },
+    "restores": {
+      "build": []
+    },
+    "native": {
+      "build": "dotnet build Lib.csproj -c Release"
+    },
+    "uncached": {}
+  }
+}

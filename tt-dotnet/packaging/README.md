@@ -1,0 +1,100 @@
+# tt-cache install package
+
+One archive with tt-cache and the native library of the [.NET compile cache](../AGENTS.md), built from the same commit. Agents
+that install it need no Rust toolchain and never build or download native code. It is a build artifact only: nothing here
+releases or deploys it.
+
+```sh
+tt-dotnet/packaging/package.sh --out dist --check-reproducible   # committed files of HEAD (or --ref <commit>)
+tt-dotnet/packaging/smoke.sh dist/turboturbo-*-x86_64-linux.tar.gz
+```
+
+Both need docker or podman (`CONTAINER_ENGINE` picks one) and network. `package.sh` also needs git. The
+[workflow](../../.github/workflows/tt-native-package.yml) runs the two commands and uploads `dist/` as a CI artifact.
+
+## Install
+
+```sh
+sha256sum -c turboturbo-<commit>-x86_64-linux.tar.gz.sha256
+tar -xzf turboturbo-<commit>-x86_64-linux.tar.gz -C /opt
+ln -s /opt/turboturbo-<commit>/bin/tt-cache /usr/local/bin/tt-cache
+```
+
+Nothing else to set: tt-cache uses the library in its own `tt-dotnet/prebuilt/` if its stamp matches the packaged sources. If it
+does not, tt-cache says so and falls back to a library built earlier on that machine, else to managed code. The install can be
+read only. `TT_CACHE_DNCACHE_NATIVE_DIR=<dir>` replaces the bundled library with the one in `<dir>` (no fallback to the bundled
+one), and `TT_CACHE_DNCACHE_NATIVE=0` turns native code off.
+
+| In the package | |
+| --- | --- |
+| `bin/`, `tt-gen/`, `tt-cache/`, `tt-dotnet/*.cs` | tt-cache itself, without tests |
+| `tt-dotnet/native/` | The library's sources. Required: tt-cache hashes them to check the library's stamp |
+| `tt-dotnet/prebuilt/x86_64-linux/` | `libtt_dncache_native.so` and its stamp, as `dncache.py native-build` wrote them |
+| `PACKAGE.json` | Commit, stamp, glibc floor, Rust version and build image |
+| `LICENSE`, `THIRD-PARTY-NOTICES.txt`, `THIRD-PARTY-LICENSES/` | tt-cache's license, and the [notices](#third-party-notices) of what the library contains |
+
+The library and the sources only work together. Replace the whole install when you upgrade.
+
+## Consumer prerequisites
+
+- Linux x86_64 with glibc 2.28 or later (RHEL/AlmaLinux 8 and newer).
+- `bash`, `git`, and `python3` 3.11 or later. EL8's own `python3` is 3.6: put 3.11+ first on `PATH` under that name.
+- The .NET SDK the repository builds with. The package smoke uses only .NET 10.
+- Node and pnpm. The package does not contain Turborepo: as before, `tt-cache run` installs it into `.turboturbo/` with pnpm on
+  first use, so an agent needs its npm registry or a warm pnpm store.
+
+## What is tested
+
+| Target | State |
+| --- | --- |
+| AlmaLinux 8.10, glibc 2.28, .NET SDK 10.0.116, Python 3.12, no cargo or rustc | `smoke.sh`: tt-cache finds the bundled library by itself; it writes entries and restores them; `TT_CACHE_DNCACHE_NATIVE_DIR` replaces it; managed code reads the entries too |
+| glibc 2.27 (Ubuntu 18.04) and 2.17 (CentOS 7) | Unsupported. A forced immediate-binding load fails on `statx@GLIBC_2.28` |
+| Other glibc distributions from 2.28 on | Expected to work, not tested |
+| aarch64 | Unsupported: `package.sh` refuses to build there; no artifact and no test |
+| musl (Alpine) | Unsupported and not tested |
+
+## Pins and reproducibility
+
+The build image (`manylinux_2_28`, by digest), `rustup-init` (by SHA-256) and the Rust version are at the top of
+[package.sh](package.sh). Crates come from `Cargo.lock` (`--locked`). The consumer's base image is pinned by digest in
+[smoke.sh](smoke.sh); the packages installed on it are not pinned.
+
+The selected commit supplies the application sources, toolchain pins, build script and notice generator.
+`--check-reproducible` builds in two fresh containers and compares the archives byte for byte. That covers one commit on one
+host. Builds on different hosts or days have not been compared. A commit that changes no source still gets another archive,
+because the archive carries the commit id and time.
+
+## Third-party notices
+
+[notices.py](notices.py) writes them inside the build container, from what built the library:
+
+- `THIRD-PARTY-NOTICES.txt`: each crate that `cargo metadata --locked` links into the x86_64 Linux library (normal
+  dependencies; no build or dev dependencies, no proc macros), with its license expression, every license and notice file of
+  its published source, and the copyright lines of its source file headers.
+- `THIRD-PARTY-LICENSES/rust-std/`: the pinned toolchain's `COPYRIGHT-library.html` and the license texts for the statically
+  linked Rust standard library.
+
+The build fails on a crate without a license file, and on a license expression that is not in `REVIEWED` in notices.py.
+"Reviewed" means someone listed it here, not that a lawyer did. This is a collection of upstream texts, not legal advice.
+
+Expressions that are not the usual MIT or Apache-2.0 choice, as of the current `Cargo.lock`:
+
+| Crate | Expression | Note |
+| --- | --- | --- |
+| `ring` | `Apache-2.0 AND ISC` | Both apply; there is no choice. It includes code from BoringSSL, fiat-crypto and once_cell, each with its own file |
+| `untrusted` | `ISC` | |
+| `zlib-rs` | `Zlib` | |
+| `constant_time_eq` | `CC0-1.0 OR MIT-0 OR Apache-2.0` | |
+| `memchr` | `Unlicense OR MIT` | |
+
+Open points, to settle before passing the package on outside the organization:
+
+- Dual-licensed crates: all texts are included and no license is chosen.
+- `ring`'s fiat-crypto license refers to an `AUTHORS` file that the published crate does not contain.
+- Copyright lines are collected by pattern from comment lines that start with `Copyright`. Notices worded otherwise are
+  missed.
+- The C toolchain of the build image links small parts of GCC's runtime (startup objects, `libgcc`) into the library. They
+  are not crates, the package has no notice for them, and whether GCC's Runtime Library Exception leaves anything to do has
+  not been reviewed.
+- The Rust project's document is not filtered by target. It also names code that this library cannot contain, for example
+  an MPL-2.0 crate for the SGX target and crates for UEFI that offer LGPL-2.1-or-later as one choice.

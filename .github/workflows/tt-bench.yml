@@ -1,0 +1,158 @@
+name: tt-cache hosted benchmark
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [phase2/hosted-bench]
+
+permissions:
+  contents: read
+
+jobs:
+  bench:
+    runs-on: ubuntu-latest
+    env:
+      TT_CACHE_AZURE_ACCOUNT: ${{ vars.TT_CACHE_AZURE_ACCOUNT || vars.TT_AZURE_ACCOUNT }}
+      TT_CACHE_AZURE_BLOB_ENDPOINT: ${{ vars.TT_CACHE_AZURE_BLOB_ENDPOINT || vars.TT_AZURE_BLOB_ENDPOINT }}
+      TT_CACHE_AZURE_CONTAINER: ${{ vars.TT_CACHE_AZURE_CONTAINER || vars.TT_AZURE_CONTAINER }}
+    steps:
+      - name: Download branch source archive
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          gh api "repos/$GITHUB_REPOSITORY/tarball/$GITHUB_REF_NAME" \
+            | tar -xz --strip-components=1 -C "$GITHUB_WORKSPACE"
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 12.26.0
+      - uses: astral-sh/setup-uv@v6
+        with:
+          version: 0.9.9
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: 10.0.x
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Install zstd and report blob latency
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y zstd
+          . "$GITHUB_WORKSPACE/tt-cache/lib.sh"
+          if [ "$TT_CACHE_ACTIVE_BACKEND" != azure ]; then
+            echo 'Set TT_CACHE_AZURE_ACCOUNT or TT_CACHE_AZURE_BLOB_ENDPOINT in the repository variables to run this benchmark.' >&2
+            exit 1
+          fi
+          curl -sS -o /dev/null -w 'blob_connect_ms=%{time_connect}\nblob_total_ms=%{time_total}\n' \
+            --connect-timeout 10 --max-time 20 "$TT_CACHE_ENDPOINT/$TT_CACHE_CONTAINER_NAME" \
+            | tee "$RUNNER_TEMP/blob-latency"
+      - name: Measure fresh installs and restored installs
+        id: bench
+        env:
+          TT_CACHE_AZURE_SAS: ${{ secrets.TT_CACHE_SAS_RW }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          root="$GITHUB_WORKSPACE/fixtures/mock-monorepo"
+          cd "$root"
+          mkdir -p "$RUNNER_TEMP/empty"
+          measure() {
+            local label=$1; shift
+            local start end elapsed
+            start=$(date +%s%3N)
+            "$@"
+            end=$(date +%s%3N)
+            elapsed=$((end-start))
+            echo "$label=$elapsed" | tee -a "$RUNNER_TEMP/bench-results"
+          }
+
+          # Empty, isolated stores ensure the fresh install cannot use runner package caches.
+          export PNPM_HOME_STORE="$RUNNER_TEMP/pnpm-fresh"
+          rm -rf "$PNPM_HOME_STORE"; mkdir -p "$PNPM_HOME_STORE"
+          measure pnpm_fresh_ms pnpm install --frozen-lockfile --store-dir "$PNPM_HOME_STORE"
+
+          rm -rf node_modules
+          export TT_CACHE_STORE_DIR="$RUNNER_TEMP/pnpm-restored/v11"
+          rm -rf "$TT_CACHE_STORE_DIR"
+          measure pnpm_restore_install_ms bash -c 'result=$("$GITHUB_WORKSPACE/tt-cache/store.sh" restore pnpm pnpm-lock.yaml 2>&1); printf "%s\n" "$result"; if grep -q "HIT (" <<< "$result"; then pnpm install --offline --frozen-lockfile --store-dir "${TT_CACHE_STORE_DIR%/v11}"; else pnpm install --frozen-lockfile --store-dir "${TT_CACHE_STORE_DIR%/v11}"; fi'
+
+          export UV_CACHE_DIR="$RUNNER_TEMP/uv-fresh"
+          rm -rf "$UV_CACHE_DIR"; mkdir -p "$UV_CACHE_DIR"
+          measure uv_fresh_ms uv sync --project py/analytics --locked
+          export TT_CACHE_STORE_DIR="$RUNNER_TEMP/uv-restored" UV_CACHE_DIR="$RUNNER_TEMP/uv-restored"
+          rm -rf "$UV_CACHE_DIR"
+          rm -rf py/analytics/.venv
+          measure uv_restore_install_ms bash -c 'result=$("$GITHUB_WORKSPACE/tt-cache/store.sh" restore uv py/analytics/uv.lock 2>&1); printf "%s\n" "$result"; if grep -q "HIT (" <<< "$result"; then uv sync --project py/analytics --locked --offline; else uv sync --project py/analytics --locked; fi'
+
+          export NUGET_PACKAGES="$RUNNER_TEMP/nuget-fresh"
+          export NUGET_HTTP_CACHE_PATH="$RUNNER_TEMP/nuget-http-fresh"
+          rm -rf "$NUGET_PACKAGES"; mkdir -p "$NUGET_PACKAGES"
+          measure nuget_fresh_ms dotnet restore dotnet/Mock.sln --locked-mode
+          export NUGET_PACKAGES="$RUNNER_TEMP/nuget-restored" TT_CACHE_STORE_DIR="$RUNNER_TEMP/nuget-restored"
+          export NUGET_HTTP_CACHE_PATH="$RUNNER_TEMP/nuget-http-restored"
+          rm -rf "$NUGET_PACKAGES"
+          rm -rf dotnet/App/obj dotnet/Lib/obj
+          measure nuget_restore_install_ms bash -c '"$GITHUB_WORKSPACE/tt-cache/store.sh" restore nuget dotnet/App/packages.lock.json dotnet/Lib/packages.lock.json; dotnet restore dotnet/Mock.sln --locked-mode --ignore-failed-sources'
+      - name: Rust no-cache and sccache cold/warm; save stores
+        env:
+          TT_CACHE_AZURE_SAS: ${{ secrets.TT_CACHE_SAS_RW }}
+          TT_CACHE_WRITE: '1'
+          TT_CACHE_SCCACHE_AUTO_INSTALL: '1'
+        shell: bash
+        run: |
+          set -euo pipefail
+          root="$GITHUB_WORKSPACE/fixtures/mock-monorepo"
+          cd "$root/rust"
+          target="$RUNNER_TEMP/rust-target"
+          rm -rf "$target"; mkdir -p "$target"
+          export CARGO_TARGET_DIR="$target"
+          start=$(date +%s%3N); cargo build --locked; end=$(date +%s%3N)
+          echo "rust_none_ms=$((end-start))" | tee -a "$RUNNER_TEMP/bench-results"
+          cargo clean
+          export SCCACHE_DIR="$RUNNER_TEMP/sccache-cold"
+          rm -rf "$SCCACHE_DIR"; mkdir -p "$SCCACHE_DIR"
+          source "$GITHUB_WORKSPACE/tt-cache/sccache.env.sh"
+          export SCCACHE_AZURE_KEY_PREFIX="sccache/bench-$GITHUB_RUN_ID"
+          sccache --stop-server >/dev/null 2>&1 || true
+          sccache --zero-stats >/dev/null 2>&1 || true
+          start=$(date +%s%3N); cargo build --locked; end=$(date +%s%3N)
+          echo "rust_sccache_cold_ms=$((end-start))" | tee -a "$RUNNER_TEMP/bench-results"
+          # Warm build reuses the remote artifact produced by the cold build.
+          cargo clean
+          sccache --stop-server >/dev/null 2>&1 || true
+          export SCCACHE_DIR="$RUNNER_TEMP/sccache-warm"
+          rm -rf "$SCCACHE_DIR"; mkdir -p "$SCCACHE_DIR"
+          source "$GITHUB_WORKSPACE/tt-cache/sccache.env.sh"
+          export SCCACHE_AZURE_KEY_PREFIX="sccache/bench-$GITHUB_RUN_ID"
+          start=$(date +%s%3N); cargo build --locked; end=$(date +%s%3N)
+          echo "rust_sccache_warm_ms=$((end-start))" | tee -a "$RUNNER_TEMP/bench-results"
+          sccache --show-stats || true
+          cd "$root"
+          TT_CACHE_STORE_DIR="$RUNNER_TEMP/pnpm-fresh/v11" "$GITHUB_WORKSPACE/tt-cache/store.sh" save pnpm pnpm-lock.yaml
+          TT_CACHE_STORE_DIR="$RUNNER_TEMP/uv-fresh" "$GITHUB_WORKSPACE/tt-cache/store.sh" save uv py/analytics/uv.lock
+          NUGET_PACKAGES="$RUNNER_TEMP/nuget-fresh" TT_CACHE_STORE_DIR="$RUNNER_TEMP/nuget-fresh" \
+            "$GITHUB_WORKSPACE/tt-cache/store.sh" save nuget dotnet/App/packages.lock.json dotnet/Lib/packages.lock.json
+          mkdir -p "$RUNNER_TEMP/tt-cache-timings"
+          cp -a .tt-cache/timings/. "$RUNNER_TEMP/tt-cache-timings/" 2>/dev/null || true
+      - name: Publish results table
+        if: always()
+        shell: bash
+        run: |
+          {
+            echo '## Hosted cache benchmark (milliseconds)'
+            echo
+            echo '| Store/test | Fresh or none | Restore / sccache cold | Restore / sccache warm |'
+            echo '|---|---:|---:|---:|'
+            for row in 'pnpm:pnpm_fresh_ms:pnpm_restore_install_ms:' 'uv:uv_fresh_ms:uv_restore_install_ms:' 'nuget:nuget_fresh_ms:nuget_restore_install_ms:' 'Rust:rust_none_ms:rust_sccache_cold_ms:rust_sccache_warm_ms'; do
+              IFS=: read -r label a b c <<< "$row"
+              av=$(sed -n "s/^$a=//p" "$RUNNER_TEMP/bench-results" 2>/dev/null | tail -1); bv=$(sed -n "s/^$b=//p" "$RUNNER_TEMP/bench-results" 2>/dev/null | tail -1); cv=${c:+$(sed -n "s/^$c=//p" "$RUNNER_TEMP/bench-results" 2>/dev/null | tail -1)}
+              echo "| $label | ${av:-n/a} | ${bv:-n/a} | ${cv:-n/a} |"
+            done
+            echo
+            echo 'Blob endpoint latency:'
+            echo '```'
+            cat "$RUNNER_TEMP/blob-latency" 2>/dev/null || true
+            echo '```'
+          } >> "${GITHUB_STEP_SUMMARY:-/dev/null}"

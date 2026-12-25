@@ -1,0 +1,12 @@
+<Project>
+  <!-- Imported (before Directory.Build.props) only into redirected `tt-cache run` builds, never written into the repo.  Every project of
+       the build - the one being built AND its project references - gets its own bin/obj below one tool-owned directory, so a
+       reference that was already built there is reused. -->
+  <PropertyGroup>
+    <_TtRel>$([MSBuild]::MakeRelative('$(TtRoot)', '$(MSBuildProjectDirectory)'))</_TtRel>
+    <BaseIntermediateOutputPath>$(TtShared)/$(_TtRel)/obj/</BaseIntermediateOutputPath>
+    <BaseOutputPath>$(TtShared)/$(_TtRel)/bin/</BaseOutputPath>
+    <!-- the SDK no longer excludes the project's own (native) bin/ and obj/ once they are redirected: restate that -->
+    <DefaultItemExcludes>$(DefaultItemExcludes);bin/**;obj/**</DefaultItemExcludes>
+  </PropertyGroup>
+</Project>

@@ -1,0 +1,452 @@
+{
+  "generator": "tt-cache gen",
+  "ttVersion": "ee0e0577ba86a361",
+  "turbo": "2.11.13",
+  "projects": {
+    "dotnet-app": {
+      "lang": "dotnet",
+      "dir": "dotnet/App",
+      "cwd": "dotnet/App",
+      "file": "dotnet/App/App.csproj",
+      "package": "@tt-cache/dotnet-app",
+      "deps": [
+        "dotnet-lib"
+      ],
+      "links": [],
+      "tasks": [
+        "build"
+      ],
+      "closure": [
+        "dotnet-lib"
+      ],
+      "sharedInputs": [
+        "dotnet/Directory.Build.props"
+      ],
+      "nuget": [],
+      "excludes": [
+        "bin",
+        "obj",
+        "node_modules",
+        ".tt-cache"
+      ],
+      "declared": [],
+      "lockPaths": [
+        "dotnet/App/packages.App.lock.json",
+        "dotnet/App/packages.lock.json"
+      ],
+      "assemblies": {
+        "App": "dotnet/App/App.csproj"
+      },
+      "restores": {},
+      "unresolvedInclude": false,
+      "modes": {
+        "build": "redirect"
+      },
+      "uncached": {},
+      "outputs": {
+        "build": [
+          "dotnet/App/bin/Release/net9.0/**"
+        ]
+      }
+    },
+    "dotnet-lib": {
+      "lang": "dotnet",
+      "dir": "dotnet/Lib",
+      "cwd": "dotnet/Lib",
+      "file": "dotnet/Lib/Lib.csproj",
+      "package": "@tt-cache/dotnet-lib",
+      "deps": [],
+      "links": [],
+      "tasks": [
+        "build"
+      ],
+      "closure": [],
+      "sharedInputs": [
+        "dotnet/Directory.Build.props"
+      ],
+      "nuget": [],
+      "excludes": [
+        "bin",
+        "obj",
+        "node_modules",
+        ".tt-cache"
+      ],
+      "declared": [],
+      "lockPaths": [
+        "dotnet/Lib/packages.Lib.lock.json",
+        "dotnet/Lib/packages.lock.json"
+      ],
+      "assemblies": {
+        "Lib": "dotnet/Lib/Lib.csproj"
+      },
+      "restores": {},
+      "unresolvedInclude": false,
+      "modes": {
+        "build": "redirect"
+      },
+      "uncached": {},
+      "outputs": {
+        "build": [
+          "dotnet/Lib/bin/Release/net9.0/**"
+        ]
+      }
+    },
+    "js-mock-ui-lib": {
+      "lang": "js",
+      "dir": "packages/ui-lib",
+      "cwd": "packages/ui-lib",
+      "file": null,
+      "package": "@tt-cache/js-mock-ui-lib",
+      "deps": [
+        "js-mock-utils"
+      ],
+      "links": [],
+      "tasks": [
+        "build",
+        "test"
+      ],
+      "closure": [
+        "js-mock-utils"
+      ],
+      "sharedInputs": [
+        "pnpm-workspace.yaml",
+        "package.json"
+      ],
+      "nuget": [],
+      "excludes": [
+        "node_modules",
+        ".turbo",
+        "coverage",
+        ".tt-cache"
+      ],
+      "declared": [],
+      "restores": {
+        "build": [
+          [
+            "js-mock-utils",
+            "build"
+          ]
+        ],
+        "test": [
+          [
+            "js-mock-utils",
+            "build"
+          ],
+          [
+            "js-mock-ui-lib",
+            "build"
+          ]
+        ]
+      },
+      "unresolvedInclude": false,
+      "modes": {
+        "build": "inplace",
+        "test": "inplace"
+      },
+      "uncached": {},
+      "outputs": {
+        "build": [
+          "packages/ui-lib/dist/**"
+        ],
+        "test": []
+      }
+    },
+    "js-mock-utils": {
+      "lang": "js",
+      "dir": "packages/utils",
+      "cwd": "packages/utils",
+      "file": null,
+      "package": "@tt-cache/js-mock-utils",
+      "deps": [],
+      "links": [],
+      "tasks": [
+        "build",
+        "test"
+      ],
+      "closure": [],
+      "sharedInputs": [
+        "pnpm-workspace.yaml",
+        "package.json"
+      ],
+      "nuget": [],
+      "excludes": [
+        "node_modules",
+        ".turbo",
+        "coverage",
+        ".tt-cache"
+      ],
+      "declared": [],
+      "restores": {
+        "test": [
+          [
+            "js-mock-utils",
+            "build"
+          ]
+        ]
+      },
+      "unresolvedInclude": false,
+      "modes": {
+        "build": "inplace",
+        "test": "inplace"
+      },
+      "uncached": {},
+      "outputs": {
+        "build": [
+          "packages/utils/dist/**"
+        ],
+        "test": []
+      }
+    },
+    "js-mock-web": {
+      "lang": "js",
+      "dir": "apps/web",
+      "cwd": "apps/web",
+      "file": null,
+      "package": "@tt-cache/js-mock-web",
+      "deps": [
+        "js-mock-ui-lib",
+        "js-mock-utils"
+      ],
+      "links": [
+        "py-analytics"
+      ],
+      "tasks": [
+        "build",
+        "bundle",
+        "test"
+      ],
+      "closure": [
+        "js-mock-ui-lib",
+        "js-mock-utils"
+      ],
+      "sharedInputs": [
+        "pnpm-workspace.yaml",
+        "package.json"
+      ],
+      "nuget": [],
+      "excludes": [
+        "node_modules",
+        ".turbo",
+        "coverage",
+        ".tt-cache"
+      ],
+      "declared": [],
+      "restores": {
+        "build": [
+          [
+            "js-mock-ui-lib",
+            "build"
+          ],
+          [
+            "js-mock-utils",
+            "build"
+          ]
+        ],
+        "bundle": [
+          [
+            "js-mock-ui-lib",
+            "build"
+          ],
+          [
+            "js-mock-utils",
+            "build"
+          ],
+          [
+            "py-analytics",
+            "build"
+          ]
+        ],
+        "test": [
+          [
+            "js-mock-ui-lib",
+            "build"
+          ],
+          [
+            "js-mock-utils",
+            "build"
+          ]
+        ]
+      },
+      "unresolvedInclude": false,
+      "modes": {
+        "build": "inplace",
+        "bundle": "inplace",
+        "test": "inplace"
+      },
+      "uncached": {},
+      "outputs": {
+        "build": [],
+        "bundle": [
+          "apps/web/dist/**"
+        ],
+        "test": []
+      }
+    },
+    "py-analytics": {
+      "lang": "py",
+      "dir": "py/analytics",
+      "cwd": "py/analytics",
+      "file": null,
+      "package": "@tt-cache/py-analytics",
+      "deps": [],
+      "links": [],
+      "tasks": [
+        "build",
+        "test"
+      ],
+      "closure": [],
+      "sharedInputs": [
+        "py/analytics/uv.lock"
+      ],
+      "nuget": [],
+      "excludes": [
+        ".venv",
+        "__pycache__",
+        ".pytest_cache",
+        "*.egg-info",
+        ".mypy_cache",
+        ".ruff_cache",
+        "dist",
+        ".tt-cache"
+      ],
+      "declared": [],
+      "restores": {},
+      "unresolvedInclude": false,
+      "modes": {
+        "build": "inplace",
+        "test": "redirect"
+      },
+      "uncached": {},
+      "outputs": {
+        "build": [
+          "py/analytics/dist/**",
+          "py/analytics/schema/report.schema.json"
+        ],
+        "test": []
+      }
+    },
+    "rust-mock-cli": {
+      "lang": "rust",
+      "dir": "rust/cli",
+      "cwd": "rust",
+      "file": null,
+      "package": "@tt-cache/rust-mock-cli",
+      "deps": [
+        "rust-mock-core"
+      ],
+      "links": [],
+      "tasks": [
+        "build",
+        "test"
+      ],
+      "closure": [
+        "rust-mock-core"
+      ],
+      "sharedInputs": [
+        "rust/Cargo.lock",
+        "rust/Cargo.toml"
+      ],
+      "nuget": [],
+      "excludes": [
+        ".tt-cache"
+      ],
+      "declared": [],
+      "restores": {},
+      "unresolvedInclude": false,
+      "modes": {
+        "build": "redirect",
+        "test": "redirect"
+      },
+      "uncached": {},
+      "outputs": {
+        "build": [
+          "rust/target/debug/mock-cli"
+        ],
+        "test": []
+      }
+    },
+    "rust-mock-core": {
+      "lang": "rust",
+      "dir": "rust/core",
+      "cwd": "rust",
+      "file": null,
+      "package": "@tt-cache/rust-mock-core",
+      "deps": [],
+      "links": [],
+      "tasks": [
+        "build",
+        "test"
+      ],
+      "closure": [],
+      "sharedInputs": [
+        "rust/Cargo.lock",
+        "rust/Cargo.toml"
+      ],
+      "nuget": [],
+      "excludes": [
+        ".tt-cache"
+      ],
+      "declared": [],
+      "restores": {},
+      "unresolvedInclude": false,
+      "modes": {
+        "build": "redirect",
+        "test": "redirect"
+      },
+      "uncached": {},
+      "outputs": {
+        "build": [],
+        "test": []
+      }
+    }
+  },
+  "locks": {
+    "pnpm": [
+      "pnpm-lock.yaml"
+    ],
+    "uv": [
+      "py/analytics/uv.lock"
+    ],
+    "nuget": [
+      "dotnet/App/packages.lock.json",
+      "dotnet/Lib/packages.lock.json"
+    ]
+  },
+  "langs": [
+    "dotnet",
+    "js",
+    "py",
+    "rust"
+  ],
+  "ext": {},
+  "graph": {
+    "apps/web/package.json": "b9193d7b20672799",
+    "apps/web/tsconfig.json": "d81cab42c44416cf",
+    "dotnet/App/App.csproj": "9ce580ee1bdd7671",
+    "dotnet/App/packages.lock.json": "present",
+    "dotnet/Directory.Build.props": "a440397a330a6ffe",
+    "dotnet/Lib/Lib.csproj": "7867183c093c1714",
+    "dotnet/Lib/packages.lock.json": "present",
+    "dotnet/Mock.sln": "6d305b5c90e32725",
+    "package.json": "dbdae2ff866c039d",
+    "packages/ui-lib/package.json": "17866a811cc9f65c",
+    "packages/ui-lib/tsconfig.json": "d0c9586c9035e4ab",
+    "packages/utils/package.json": "b95ed493ecd051ee",
+    "packages/utils/tsconfig.json": "d0c9586c9035e4ab",
+    "pnpm-lock.yaml": "present",
+    "pnpm-workspace.yaml": "d2f6e5177ffa30cd",
+    "py/analytics/pyproject.toml": "6fdd4f73f687f579",
+    "py/analytics/uv.lock": "present",
+    "rust/Cargo.lock": "present",
+    "rust/Cargo.toml": "be70354e8f0d7799",
+    "rust/cli/Cargo.toml": "0acf868d7a9b9d84",
+    "rust/core/Cargo.toml": "b25e036294ae47e7",
+    "turboturbo.toml": "8bf525e50aa0f07e"
+  },
+  "notDerivable": [
+    "link js-mock-web[bundle] <- py-analytics#build: declared in turboturbo.toml (artifact py/analytics/schema/report.schema.json)"
+  ],
+  "suggestions": [],
+  "warnings": [],
+  "graphSha": "706a5e613bf29e85b0d1278731afb6bd70e6fd15e9c20a4c53d8e0f6fa61070e"
+}

@@ -1,0 +1,52 @@
+{
+  "name": "@tt-cache/js-mock-utils",
+  "version": "0.0.0",
+  "private": true,
+  "description": "generated wrapper for js project packages/utils",
+  "dependencies": {},
+  "scripts": {
+    "build": "python3 -I \"${TT_CACHE_HOME:?run through bin/tt-cache}/tt-gen/stage.py\" --gen ../.. run js-mock-utils build",
+    "test": "python3 -I \"${TT_CACHE_HOME:?run through bin/tt-cache}/tt-gen/stage.py\" --gen ../.. run js-mock-utils test"
+  },
+  "tt": {
+    "lang": "js",
+    "dir": "packages/utils",
+    "outputs": {
+      "build": [
+        "packages/utils/dist/**"
+      ],
+      "test": []
+    },
+    "modes": {
+      "build": "inplace",
+      "test": "inplace"
+    },
+    "cwd": {
+      "build": "packages/utils",
+      "test": "packages/utils"
+    },
+    "steps": {
+      "build": [
+        "pnpm run build"
+      ],
+      "test": [
+        "pnpm run test"
+      ]
+    },
+    "shared": {},
+    "restores": {
+      "build": [],
+      "test": [
+        [
+          "js-mock-utils",
+          "build"
+        ]
+      ]
+    },
+    "native": {
+      "build": "pnpm run build",
+      "test": "pnpm run test"
+    },
+    "uncached": {}
+  }
+}

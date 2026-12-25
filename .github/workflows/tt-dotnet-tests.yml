@@ -1,0 +1,39 @@
+name: tt-cache .NET tests
+
+# The .NET compile cache suite against the local mock.  It takes about 60 runner minutes, so it runs for pull requests and on main only,
+# not on every push as tt-tests.yml does.  No secrets, no live storage, and a skipped test fails the job.
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+# a newer push to a pull request replaces the run of the older one; every push to main keeps its own
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: true
+
+jobs:
+  dotnet-cache:
+    name: Mock storage (.NET compile cache ${{ matrix.part }}/4)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        part: [1, 2, 3, 4]
+    steps:
+      - uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6.0.3
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/test-setup
+      - name: Compile cache suite, dev-reuse-worker included
+        env:
+          TT_CACHE_E2E_DOTNET_PART: ${{ matrix.part }}/4
+        run: |
+          set -euo pipefail
+          tt-cache/test/e2e.sh dotnet 2>&1 | tee "$RUNNER_TEMP/dotnet.log"
+          if grep -E '^ *skip ' "$RUNNER_TEMP/dotnet.log"; then echo '::error::checks were skipped, see above'; exit 1; fi

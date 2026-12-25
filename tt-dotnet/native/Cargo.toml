@@ -1,0 +1,28 @@
+[package]
+name = "tt-dncache-native"
+version = "1.0.0"
+edition = "2021"
+rust-version = "1.89"
+publish = false
+
+[lib]
+name = "tt_dncache_native"
+crate-type = ["cdylib"]
+
+[dependencies]
+flate2 = { version = "=1.1.11", default-features = false, features = ["zlib-rs"] }
+memchr = "=2.8.4"
+ring = "=0.17.14"
+serde = "=1.0.230"
+serde_json = "=1.0.157"
+zip = { version = "=9.10.0", default-features = false, features = ["deflate-flate2"] }
+
+[profile.release]
+codegen-units = 1
+lto = true
+overflow-checks = true
+panic = "unwind"        # every entry point catches: a panic is an error code, never the end of MSBuild
+strip = true
+
+# never part of a workspace around the tt-cache checkout
+[workspace]

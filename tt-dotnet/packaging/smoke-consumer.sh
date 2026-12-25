@@ -1,0 +1,81 @@
+#!/usr/bin/env bash
+# Runs inside the consumer container that smoke.sh starts.  $1 = the package.
+set -euo pipefail
+die() { echo "smoke: FAIL: $*" >&2; exit 1; }
+
+! command -v cargo >/dev/null && ! command -v rustc >/dev/null || die "this consumer has a Rust toolchain"
+[ "$(dotnet --list-sdks | grep -vc '^10\.')" = 0 ] || die "this consumer has an SDK other than .NET 10"
+echo "smoke: $(. /etc/os-release && echo "$PRETTY_NAME"), $(ldd --version | head -n 1), SDK $(dotnet --version), $(python3 --version)"
+
+(cd /pkg && sha256sum -c --quiet "$1.sha256") || die "checksum"
+mkdir /tmp/install && tar -xzf "$1" -C /tmp/install
+tt=$(echo /tmp/install/turboturbo-*)
+chmod -R a-w "$tt"                                        # tt-cache never writes into its install
+bundle=$tt/tt-dotnet/prebuilt/x86_64-linux
+[ -f "$bundle/libtt_dncache_native.so" ] && [ -f "$bundle/tt-dncache-native.json" ] || die "the package has no bundled library"
+grep -q '^  ring ' "$tt/THIRD-PARTY-NOTICES.txt" && [ -s "$tt/THIRD-PARTY-LICENSES/rust-std/COPYRIGHT-library.html" ] \
+  || die "the package has no third-party notices"
+# tt-cache has to find the bundled library by itself
+unset TT_CACHE_DNCACHE_NATIVE_DIR TT_CACHE_DNCACHE_NATIVE XDG_CACHE_HOME
+export CI=true DOTNET_CLI_TELEMETRY_OPTOUT=1 DOTNET_NOLOGO=1 TT_CACHE_AZURE_SAS_FILE=/nonexistent
+
+mkdir -p /tmp/repo/Lib /tmp/repo/App && cd /tmp/repo
+project='<Project Sdk="Microsoft.NET.Sdk"><PropertyGroup><TargetFramework>net10.0</TargetFramework></PropertyGroup>'
+echo "$project</Project>" > Lib/Lib.csproj
+echo 'namespace Lib; public static class Greeting { public static string Text => "from the packaged tt-cache"; }' > Lib/Greeting.cs
+cat > App/App.csproj <<EOF
+${project/<\/PropertyGroup>/<OutputType>Exe<\/OutputType><\/PropertyGroup>}
+  <ItemGroup><ProjectReference Include="../Lib/Lib.csproj" /></ItemGroup></Project>
+EOF
+echo 'System.Console.WriteLine(Lib.Greeting.Text);' > App/Program.cs
+echo '<Solution><Project Path="Lib/Lib.csproj" /><Project Path="App/App.csproj" /></Solution>' > All.slnx
+printf '[dotnet]\nsolution = "All.slnx"\n' > turboturbo.toml
+echo '{"name":"smoke","private":true}' > package.json
+printf 'bin/\nobj/\n' > .gitignore
+# MSBuild's own log says whether the task loaded the library (tt-cache's output only says that it handed one over)
+echo '-flp:logfile=/tmp/msbuild.log;verbosity=normal' > Directory.Build.rsp
+export GIT_AUTHOR_NAME=smoke GIT_AUTHOR_EMAIL=smoke@example.invalid GIT_COMMITTER_NAME=smoke GIT_COMMITTER_EMAIL=smoke@example.invalid
+git init -q -b main && git add -A && git commit -qm fixture
+"$tt/bin/tt-cache" gen > /tmp/gen.log 2>&1 || { cat /tmp/gen.log >&2; die "tt-cache gen"; }
+git add -A && git commit -qm generated
+
+stats() { python3 -I "$tt/tt-gen/dncache.py" stats --gen .turboturbo; }
+run() {                                                    # <name> [turbo args]
+  local name=$1; shift
+  rm -rf /tmp/msbuild.log Lib/bin Lib/obj App/bin App/obj      # as on a fresh agent; tt-cache's entries stay
+  "$tt/bin/tt-cache" run build "$@" > "/tmp/$name.log" 2>&1 || { cat "/tmp/$name.log" >&2; die "$name: tt-cache run"; }
+  echo "smoke: $name: $(stats)"
+}
+expect() {                                                 # <name> <python condition over the stats s>
+  stats | python3 -I -c 'import json,sys; s=json.load(sys.stdin); sys.exit(0 if ('"$2"') else 1)' \
+    || { cat "/tmp/$1.log" >&2; die "$1: expected $2"; }
+}
+loaded() { grep -q 'tt-cache compile cache: native code loaded' /tmp/msbuild.log; }
+app() { [ "$(dotnet "$(find App/bin -name App.dll | head -n 1)")" = 'from the packaged tt-cache' ] || die "$1: the built app"; }
+
+run first
+grep -q 'native code)' /tmp/first.log && loaded || { cat /tmp/first.log >&2; die "first: the native library was not used"; }
+expect first 's["misses"] == 2 and s["saved"] == 2 and not s["errors"]'
+app first
+
+# --force: turbo runs the solution build again instead of restoring the whole task
+run second --force
+loaded || die "second: the native library was not loaded"
+expect second 's["hits"] == 2 and s["compiles"] == 0 and not s["errors"]'
+app second
+
+built=$HOME/.cache/turboturbo/dnnative
+[ ! -e "$built" ] || die "a library was built on this consumer ($built)"
+
+# an explicit directory replaces the bundled library, also one that holds none
+TT_CACHE_DNCACHE_NATIVE_DIR=/nonexistent run override --force
+! loaded || die "override: the bundled library was loaded although TT_CACHE_DNCACHE_NATIVE_DIR names another directory"
+expect override 's["hits"] == 2 and s["compiles"] == 0 and not s["errors"]'
+app override
+
+# the control: the managed code reads the entries the library wrote
+TT_CACHE_DNCACHE_NATIVE=0 run managed --force
+! loaded || die "managed: the library was loaded with TT_CACHE_DNCACHE_NATIVE=0"
+expect managed 's["hits"] == 2 and s["compiles"] == 0 and not s["errors"]'
+app managed
+echo "smoke: PASS"

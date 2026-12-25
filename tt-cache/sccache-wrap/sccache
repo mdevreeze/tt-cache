@@ -1,0 +1,139 @@
+#!/usr/bin/env bash
+# Stands in front of the pinned sccache (sccache.env.sh puts this dir first in PATH; TT_CACHE_SCCACHE_BIN is the real one) and decides, per
+# rustc call, whether the compile may share its cache entry with a checkout and a cargo home in other folders.  Everything else
+# (C compilers, --show-stats ...) goes through untouched.  The name stays `sccache`: the cc crate looks for it in RUSTC_WRAPPER.
+#
+# Sharing = SCCACHE_BASEDIRS, which takes both folders out of the key.  It is safe only if the compiler's output cannot depend on them:
+#   1. the command line remaps both folders (--remap-path-prefix), so debug information and panic messages do not name them;
+#   2. every variable the crate reads with env!/option_env! stays in the key as it is, except OUT_DIR, and that only if each use of
+#      it in the crate's sources is inside include!/include_str!/include_bytes!: such a file is an input by content;
+#   3. no procedural macro that the crate can load asks for the environment, the working directory, a real path or another process.
+#      sccache cannot see what a macro read.  Judged when the macro is compiled, see clean_macro.
+# TT_CACHE_SCCACHE_LOG=<file> records each decision (a crate that keeps a variable in its key by rule 2 still says any-folder).
+# Whatever does not pass, or cannot be told, keeps the real paths in its key and is shared at the same path only.
+real=${TT_CACHE_SCCACHE_BIN:-}
+[ -n "$real" ] || { echo "tt-cache: sccache wrapper called without TT_CACHE_SCCACHE_BIN" >&2; exit 127; }
+case ${1:-} in rustc|*/rustc) ;; *) exec "$real" "$@" ;; esac
+
+WHY='' # the crate's own sources and what its build script generated, NUL-separated: without the build script itself, which runs elsewhere
+sources() {
+  find "$CARGO_MANIFEST_DIR" ${OUT_DIR:+"$OUT_DIR"} \( -name target -o -name node_modules -o -name .git -o -name .turboturbo \) ! -path "${OUT_DIR:-.}" -prune \
+    -o -type f \( -name '*.rs' -o -name '*.inc' -o -name '*.in' \) ! -path "$CARGO_MANIFEST_DIR/build.rs" -print0
+}
+
+dirs=() externs=() bad=() MACRO='' OUT='' NAME='' EXTRA=''
+shareable() {
+  local root=${TT_CACHE_CHECKOUT:-} home=${CARGO_HOME:-${HOME:-}/.cargo} a prev='' r='' h='' kv name dir f
+  for a in "$@"; do
+    case $prev in
+      -L) dirs+=("${a#*=}") ;;
+      --extern) externs+=("${a#*=}") ;;
+      --out-dir) OUT=$a ;;
+      --crate-type) [ "$a" != proc-macro ] || MACRO=1 ;;
+      --crate-name) NAME=$a ;;
+      -C) case $a in extra-filename=*) EXTRA=${a#*=} ;; esac ;;
+    esac
+    case $a in
+      "--remap-path-prefix=$root=/tt") r=1 ;;
+      "--remap-path-prefix=$home=/cargo") h=1 ;;
+      -L?*) a=${a#-L}; dirs+=("${a#*=}") ;;
+      --extern=*) a=${a#--extern=}; externs+=("${a#*=}") ;;
+      @*) WHY='response file'; return 1 ;;                                       # a response file: not looked into
+    esac
+    prev=$a
+  done
+  [ "${#root}" -gt 1 ] && [ "${#home}" -gt 1 ] && [ -r /proc/self/environ ] || { WHY='no checkout folder, cargo home or /proc'; return 1; }
+  case $root$home in *[:=,]*) WHY='a character in a folder name'; return 1 ;; esac
+  case $root/ in "$home"/*) WHY='checkout inside the cargo home'; return 1 ;; esac             # the remap of the cargo home would win over the checkout's
+  [ -z "$MACRO" ] && [ "$r$h" = 11 ] || { WHY='the folders are not remapped'; return 1; }
+
+  VERBATIM=
+  while IFS= read -r -d '' kv; do
+    name=${kv%%=*}
+    [ "$name" != OUT_DIR ] || continue
+    case $name in *[,[:space:]]*|'') WHY='a variable name'; return 1 ;; esac       # the list cannot hold it
+    VERBATIM+=$name,
+  done </proc/self/environ
+  [ -d "${CARGO_MANIFEST_DIR:-}" ] || { WHY='no sources to look at'; return 1; }
+  if [ -n "${OUT_DIR:-}" ]; then
+    # all uses, less those in an include: anything left keeps the variable in the key
+    if sources | xargs -0 -r grep -lZF OUT_DIR -- | xargs -0 -r cat \
+        | tr -s ' \t\r\n' ' ' | sed -E 's/include(_str|_bytes)? ?! ?[({[] ?concat ?! ?[({[] ?env ?! ?[({[] ?"OUT_DIR" ?[])}]//g' | grep -qF OUT_DIR; then
+      VERBATIM+=OUT_DIR,
+    fi
+  fi
+
+  # the macro libraries next to the dependencies: a crate gets macros through its dependencies too, and only direct ones are on the command line
+  for dir in "${dirs[@]}"; do for f in "$dir"/*.so; do [ ! -f "$f" ] || judged "$f" || bad+=("$f"); done; done
+  for f in "${externs[@]}"; do case $f in *.so) judged "$f" || bad+=("$f") ;; esac; done
+  WHY='a procedural macro that can see real paths'
+  if reaches; then return 1; fi
+  # cargo sets this for the packages named on its command line, so the same crate has two keys: as a task's own and as a dependency.
+  # rustc does not read it, and no macro here can; a crate that names it keeps it
+  if [ -n "${CARGO_PRIMARY_PACKAGE+x}" ] && ! sources | xargs -0 -r cat | grep -qF CARGO_PRIMARY_PACKAGE; then unset CARGO_PRIMARY_PACKAGE; fi
+}
+
+# The verdict on a macro library is made when it is compiled (never from the cache: sccache does not store linked output) and kept
+# next to it, for this very file.  No verdict = not trusted.
+verdict() { printf '%s/.tt-macros/%s' "$(dirname -- "$1")" "${1##*/}"; }
+judged() { local v; v=$(cat -- "$(verdict "$1")" 2>/dev/null) && [ -n "$v" ] && [ "$v" = "$(stat -c '%s %Y %i' -- "$1" 2>/dev/null)" ]; }
+
+# Does a crate with these `externs` get to one of the `bad` libraries?  Directly, or because the metadata of a direct dependency, which
+# lists the dependencies of its dependencies too, has the hash that cargo puts into the library's name.
+reaches() {
+  local f a
+  local -a hashes=() files=()
+  [ ${#bad[@]} -gt 0 ] || return 1
+  for a in "${externs[@]}"; do case $a in */*) files+=("$a") ;; esac; done
+  [ ${#files[@]} -gt 0 ] || return 1
+  for f in "${bad[@]}"; do
+    a=${f##*/}; a=${a%.*}
+    case $a in *-????????????????) hashes+=(-e "-${a##*-}") ;; *) return 0 ;; esac
+    for f in "${files[@]}"; do case ${f##*/} in "$a".*) return 0 ;; esac; done
+  done
+  grep -qaF "${hashes[@]}" -- "${files[@]}"
+  [ $? != 1 ]
+}
+
+# Can the macro that this call compiles find out where it runs?  Its own sources are searched for the names of the functions, and the
+# libraries it links for the symbols (in an .rlib those are the ones that it calls).  Names in a comment count: that only costs hits.
+OWN='(^|[^A-Za-z0-9_])env($|[^A-Za-z0-9_!])|current_dir|current_exe|canonicalize|read_link|path::absolute|process *::|:: *process|Command'
+OWN+='|local_file|source_file|\.file\(\)|getcwd|getenv|realpath|readlink|libc|tracked_|asm!'
+CALLS=(-e 3std3env -e current_dir -e canonicalize -e read_link -e 4path8absolute -e 3std7process7Command -e 7process7Command
+       -e getcwd -e getenv -e realpath -e readlink)
+clean_macro() {
+  local dir f
+  local -a bad=()
+  [ -d "${CARGO_MANIFEST_DIR:-}" ] || return 1
+  f=$(sources | xargs -0 -r cat | grep -cE "$OWN")
+  [ "$f" = 0 ] || return 1
+  for dir in "${dirs[@]}"; do
+    for f in "$dir"/*.rlib; do
+      [ -f "$f" ] || continue
+      # proc_macro2 passes the Span functions on: what counts is who calls them
+      case ${f##*/} in libproc_macro2-*) grep -qaF "${CALLS[@]}" -- "$f" ;; *) grep -qaF "${CALLS[@]}" -e 4Span10local_file -e 4Span4file -e 4Span11source_file -- "$f" ;; esac
+      [ $? = 1 ] || bad+=("$f")
+    done
+  done
+  ! reaches
+}
+
+lc=${LC_ALL-unset}; LC_ALL=C                               # bytes, for the searches; not what the compiler gets
+share=0; shareable "$@" && share=1
+if [ "$MACRO" = 1 ] && [ -n "$OUT$NAME" ] && clean_macro 2>/dev/null; then
+  so=$OUT/lib$NAME$EXTRA.so
+  if [ "$lc" = unset ]; then unset LC_ALL; else LC_ALL=$lc; fi
+  "$real" "$@"; rc=$?
+  if [ $rc = 0 ] && [ -f "$so" ]; then mkdir -p "$OUT/.tt-macros" && stat -c '%s %Y %i' -- "$so" >"$(verdict "$so")"; fi 2>/dev/null
+  exit $rc
+fi
+if [ "$lc" = unset ]; then unset LC_ALL; else LC_ALL=$lc; fi
+if [ -n "${TT_CACHE_SCCACHE_LOG:-}" ] && [ -n "$NAME" ]; then       # one line per compile: what was decided and why
+  if [ $share = 1 ]; then echo "$NAME any-folder"; else echo "$NAME this-folder: $WHY"; fi >>"$TT_CACHE_SCCACHE_LOG" 2>/dev/null
+fi
+if [ $share = 1 ]; then
+  export SCCACHE_BASEDIRS=$TT_CACHE_CHECKOUT:${CARGO_HOME:-$HOME/.cargo} SCCACHE_BASEDIRS_VERBATIM_ENV_DEPS=$VERBATIM
+else
+  export SCCACHE_BASEDIRS= SCCACHE_BASEDIRS_VERBATIM_ENV_DEPS=
+fi
+exec "$real" "$@"

@@ -1,0 +1,279 @@
+#!/usr/bin/env bash
+# tt-cache - thin cache-first layer over Turborepo.   Run at a repo root.
+#   tt-cache gen [--check]            generate .turboturbo/ (turbo.json + wrappers) from project metadata; --check = drift gate (CI)
+#   tt-cache run [--materialize] <task> [turbo args]
+#                               start caches, restore stores, run turbo, background saves, print cache summary.  Keys come from
+#                               declared inputs only.  Builds redirect their products into tool-owned dirs, or (js, link commands)
+#                               run in place and write only their declared, ignored outputs; tt-cache never writes a file you own.
+#                               --materialize publishes the cached outputs to their real paths and never overwrites anything
+#                               tasks: build | test | bundle | lint | all (build+test+bundle) | a,b (several, one run) | any turbo task
+#   tt-cache verify [--sample N] [--seed S] [--keep]
+#                               rebuild N random cacheable tasks from scratch, cache off, in a temp copy, and compare with the
+#                               cache-restored outputs: a mismatch = an undeclared input (exit 1). Run by hand when onboarding a repo
+#   tt-cache summary                  print the summary of the last run
+# Env: TT_CACHE_BACKEND=azure (default) | s3 (TT_CACHE_S3_BUCKET, TT_CACHE_S3_REGION, TT_CACHE_S3_CREDENTIALS_FILE, ...: tt-cache/README.md)
+#      TT_CACHE_AZURE_SAS_FILE (default ~/.config/turboturbo/dev.sas), TT_CACHE_WRITE=1 (needs a SAS with 'w'), TT_CACHE_OFF=1 (local only)
+#      TT_CACHE_SAS_RO[_FILE]: the read-only SAS - CI needs it next to the write SAS (a run whose writes are disabled reads with it)
+#      TT_CACHE_BUDGET (10 s: sidecar + sccache start-up, shared), TT_CACHE_STORE_RESTORE_BUDGET (30 s, hard cap 30, 0 = skip the restores: ONE deadline for
+#      all store restores, run in parallel), TT_CACHE_BACKGROUND_SAVE_BUDGET (30 s; saves
+#      never change the exit code), TT_CACHE_AUTO_GEN=1 (regenerate .turboturbo/ when it is stale instead of refusing)
+#      TT_CACHE_DEV=0 (locally: build a .NET solution from clean outputs, as CI does, instead of keeping the existing bin/ and obj/),
+#      TT_CACHE_DNCACHE=0 (no per-project .NET compile cache in a solution build; [dotnet] compile_cache = false in turboturbo.toml),
+#      TT_CACHE_DNCACHE_TIMEOUT (15 s per remote compile-cache read)
+#      A local .NET solution build fails (TT1001) instead of letting the compiler overwrite a git-tracked file
+set -uo pipefail
+TT_CACHE_HOME=$(cd "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")/.." && pwd)
+export TT_CACHE_HOME        # the wrappers run the staging code from the tt-cache install ($TT_CACHE_HOME/tt-gen/stage.py), never from the repo
+# shellcheck source=../tt-cache/old-names.sh
+. "$TT_CACHE_HOME/tt-cache/old-names.sh"
+ROOT=$PWD
+GEN=$ROOT/.turboturbo
+# ONE checkout-wide lock for everything that writes .turboturbo/ (gen, run, verify): flock on the inode of .turboturbo itself, held
+# by a small parent process through a descriptor no child inherits (stage.py hold)
+locked() { [ "${TT_CACHE_LOCKED:-}" = "$(cd "$ROOT" && pwd -P)/.turboturbo" ] || exec python3 -I "$TT_CACHE_HOME/tt-gen/stage.py" --gen "$GEN" hold -- "${BASH_SOURCE[0]}" "$@"; }
+case ${1:-} in
+  gen) [ "${2:-}" = --check ] || locked "$@"; shift; exec python3 -I "$TT_CACHE_HOME/tt-gen/gen.py" --root "$ROOT" "$@" ;;
+  verify) locked "$@"; shift; exec python3 -I "$TT_CACHE_HOME/tt-gen/verify.py" --root "$ROOT" "$@" ;;
+  summary) exec python3 -I "$TT_CACHE_HOME/tt-gen/summary.py" "$ROOT" ;;
+  run) locked "$@"; shift ;;
+  *) sed -n '2,23p' "${BASH_SOURCE[0]}" >&2; exit 2 ;;
+esac
+
+MATERIALIZE=
+[ "${1:-}" = --materialize ] && { MATERIALIZE=--materialize; shift; }
+[ $# -ge 1 ] || { echo "usage: tt-cache run [--materialize] <task> [turbo args]" >&2; exit 2; }
+[ -f "$GEN/turbo.json" ] || { echo "tt-cache run: $GEN missing - run 'tt-cache gen' first" >&2; exit 2; }
+task=$1; shift
+IFS=, read -ra tasks <<< "$task"; [ "$task" = all ] && tasks=(build test bundle)   # build,test: one turbo run, one start-up
+export TURBO_TELEMETRY_DISABLED=1 DO_NOT_TRACK=1 TURBO_NO_UPDATE_NOTIFIER=1
+export TURBO_CACHE_DIR=$GEN/.turbo/cache TT_CACHE_TIMINGS_DIR=$GEN/state/timings
+export CARGO_INCREMENTAL=0           # hashed by the rust tasks; sccache cannot cache incremental builds anyway
+# tool-owned dirs are never followed when tt-cache cleans up: a symlinked state/ is refused, not emptied through
+for d in "$GEN" "$GEN/state" "$GEN/state/timings" "$GEN/state/refused"; do
+  [ ! -L "$d" ] || { echo "tt-cache run: $d is a symlink: refusing to clean up through it" >&2; exit 2; }
+done
+mkdir -p "$TT_CACHE_TIMINGS_DIR"; rm -f "$TT_CACHE_TIMINGS_DIR"/*.json
+T0=$(date +%s.%N)
+# the run profile: phase boundaries (stage.py / dncache.py add theirs), printed by the summary with TT_CACHE_PROFILE=1
+mark() { printf '%s\t%s\n' "$1" "$(date +%s.%3N)" >> "$GEN/state/profile.tsv" 2>/dev/null; return 0; }
+rm -f "$GEN/state/profile.tsv"; mark "tt-cache: graph check"
+: "${TT_CACHE_AZURE_SAS_FILE:=$HOME/.config/turboturbo/dev.sas}"; export TT_CACHE_AZURE_SAS_FILE
+[ "${TT_CACHE_BACKEND:-azure}" != azure ] || [ -n "${TT_CACHE_AZURE_SAS:-}" ] || [ -r "$TT_CACHE_AZURE_SAS_FILE" ] || echo "tt-cache run: no SAS ($TT_CACHE_AZURE_SAS_FILE) -> local caches only" >&2
+
+# 0. the generated graph must match the sources and this tt-cache version BEFORE anything else (a stale graph = dishonest keys)
+rm -rf "${GEN:?}/state/refused" "$GEN/state/recalled.json" "$GEN/state/clean.json" "$GEN/state/dev.json" "$GEN/state/cache-mode-start" "$GEN/state/uncached.json" "$GEN/state/run.turbo.json" "$GEN/state/sccache-stats.json" "$GEN/state/dncache"
+python3 -I "$TT_CACHE_HOME/tt-gen/gen.py" --root "$ROOT" prerun || exit 2
+
+# 0a. Overlap a reader's startup with store restore, install and checks. A possible writer waits for clean-check.
+# Keep the token and shell exports in a pipe, never in a checkout file that an install script could replace.
+STARTED_SERVER=0 SIDECAR_PID=
+unset TT_CACHE_DNCACHE_PRIVATE TT_CACHE_DNCACHE_SAS_FILE  # cleanup owns only paths created by this run
+sidecar_start() {
+  local budget=${TT_CACHE_BUDGET:-10}
+  SIDECAR_DEADLINE=$(( $(date +%s) + budget ))
+  exec {SIDECAR_FD}< <(TT_CACHE_OWNER_PID=$$ TT_CACHE_DEADLINE=$SIDECAR_DEADLINE timeout "$((budget + 2))" \
+    "$TT_CACHE_HOME/tt-cache/turbo-server.sh" start 2>"$GEN/state/turbo-server.log")
+  SIDECAR_PID=$!
+}
+sidecar_collect() {
+  [ -n "$SIDECAR_PID" ] || return 0
+  local out
+  out=$(cat <&"$SIDECAR_FD")
+  exec {SIDECAR_FD}<&-
+  if wait "$SIDECAR_PID" && [ -n "$out" ]; then eval "$out"; STARTED_SERVER=1; fi
+  SIDECAR_PID=
+}
+cleanup() {
+  sidecar_collect
+  [ "$STARTED_SERVER" = 1 ] && TT_CACHE_SIDECAR_LOG="$GEN/state/turbo-server-errors.log" "$TT_CACHE_HOME/tt-cache/turbo-server.sh" stop >/dev/null 2>&1
+  [ -n "${TT_CACHE_DNCACHE_SAS_FILE:-}" ] && rm -f -- "$TT_CACHE_DNCACHE_SAS_FILE"
+  [ -n "${TT_CACHE_DNCACHE_PRIVATE:-}" ] && rm -rf -- "$TT_CACHE_DNCACHE_PRIVATE"
+  return 0
+}
+trap cleanup EXIT
+if [ "${TT_CACHE_OFF:-0}" != 1 ] && [ "${TT_CACHE_WRITE:-0}" != 1 ]; then
+  sidecar_start
+fi
+decide() {
+  TURBO_JSON=()
+  if [ -f "$GEN/state/run.turbo.json" ]; then TURBO_JSON=(--root-turbo-json state/run.turbo.json); fi
+}
+
+mark "tt-cache: turbo install check"
+# 1. turbo itself (generated root is its own pnpm workspace, frozen lockfile). Always run as turbo/bin/turbo: pnpm's shim in .bin
+#    adds the checkout's absolute path to NODE_PATH, which is in the key of every JS task, so no JS task would hit in another folder
+if [ ! -x "$GEN/node_modules/turbo/bin/turbo" ]; then
+  echo "tt-cache: installing turbo into .turboturbo/ ..." >&2
+  [ -f "$GEN/pnpm-lock.yaml" ] || { echo "tt-cache run: $GEN/pnpm-lock.yaml missing - run 'tt-cache gen'" >&2; exit 2; }
+  (cd "$GEN" && timeout 300 pnpm install --frozen-lockfile --prefer-offline >&2) || { echo "tt-cache run: turbo install failed" >&2; exit 1; }
+fi
+mkdir -p "$GEN/state"
+
+# 2. package stores: one shared deadline (<= 30 s) for ALL store restores, which run in parallel; a slow/dead store never stalls the build longer
+# than that, and each restore only ever exports its env on success
+SAVES=()
+mark "tt-cache: package store restores"
+if [ "${TT_CACHE_OFF:-0}" != 1 ]; then
+  envs=$("$TT_CACHE_HOME/tt-cache/restore-stores.sh" "$ROOT" "$GEN") && eval "$envs"
+fi
+# toolchain fingerprints / lock slices, in the background while pnpm installs - AFTER the store restores (the toolchain probes
+# see the environment the build will use)
+python3 -I "$TT_CACHE_HOME/tt-gen/gen.py" --root "$ROOT" fingerprint 2>"$GEN/state/fingerprint.log" & FP=$!
+for tool in pnpm uv nuget; do
+  read -r -a locks <<<"$(python3 -I -c 'import json,sys;m=json.load(open(sys.argv[1]));print(*m["locks"][sys.argv[2]])' "$GEN/manifest.json" "$tool")"
+  [ ${#locks[@]} -gt 0 ] && SAVES+=("$tool:${locks[*]}")
+done
+
+mark "tt-cache: js install"
+# 3. JS install (the repo's own pnpm workspace; frozen -> never rewrites the lockfile)
+if [ -f "$ROOT/pnpm-lock.yaml" ]; then
+  TI=$(date +%s.%N)
+  (cd "$ROOT" && pnpm install --frozen-lockfile >"$GEN/state/pnpm-install.log" 2>&1) || { cat "$GEN/state/pnpm-install.log" >&2; exit 1; }
+  printf '%s' "$(awk -v a="$TI" -v b="$(date +%s.%N)" 'BEGIN{printf "%.2f", b-a}')" > "$GEN/state/pnpm-install.sec"
+fi
+
+# 3a. the decisive checks run AFTER the workspace install (a postinstall script may drop an ignored .env) and BEFORE any turbo
+#     cache lookup or writer start-up.  Secret policy: tasks whose input tree holds local config / secret-policy files run
+#     uncached this run.  Clean-checkout write boundary: an untracked / git-ignored file outside tt-cache's dirs and the declared
+#     outputs disables cache writes for this run (reads stay on); without TT_CACHE_WRITE=1 only a warning (state/clean.json)
+mark "tt-cache: taint + clean-checkout checks"
+python3 -I "$TT_CACHE_HOME/tt-gen/gen.py" --root "$ROOT" taint || exit 2
+decide
+python3 -I "$TT_CACHE_HOME/tt-gen/gen.py" --root "$ROOT" clean-check; case $? in 0) ;; 10) export TT_CACHE_WRITE=0 ;; *) exit 2 ;; esac
+
+# 3b. caches: turbo remote sidecar (started in 0a, used only now), sccache (ONE short shared budget) - after the decisive checks
+mark "tt-cache: cache start-up"
+if [ "${TT_CACHE_OFF:-0}" != 1 ]; then
+  [ -n "$SIDECAR_PID" ] || sidecar_start
+  sidecar_collect
+  export TT_CACHE_DEADLINE=$SIDECAR_DEADLINE
+  eval "$("$TT_CACHE_HOME/tt-cache/turbo-server.sh" env 2>/dev/null)"
+  TT_CACHE_CHECKOUT=$(pwd -P); export TT_CACHE_CHECKOUT    # what the rust tasks remap to /tt
+  # shellcheck disable=SC1091
+  . "$TT_CACHE_HOME/tt-cache/sccache.env.sh"
+  # the .NET per-project compile cache of a solution build: local entries, read-only remote, writer flag (no network here)
+  # shellcheck disable=SC1091
+  TT_CACHE_GEN=$GEN . "$TT_CACHE_HOME/tt-cache/dncache.env.sh"
+  unset TT_CACHE_DEADLINE
+else
+  export TURBO_CACHE=local:rw
+fi
+
+
+mark "tt-cache: fingerprint wait"
+wait "$FP" || { cat "$GEN/state/fingerprint.log" >&2; echo "tt-cache run: fingerprinting failed" >&2; exit 1; }
+cat "$GEN/state/fingerprint.log" >&2
+
+# remembered refusals: Turbo's own per-task input hashes (dry run, base turbo.json; only when something is remembered) decide which
+# tasks run uncached up front, so a known refusal costs no second pass
+mark "tt-cache: dry runs (refusals, remote sizes)"
+rm -f "$GEN/state/dry.json"
+dry_run() { (cd "$GEN" && timeout 120 ./node_modules/turbo/bin/turbo run "${tasks[@]}" "$@" --dry=json >"$GEN/state/dry.json" 2>/dev/null); }
+if [ -s "$GEN/state/refusals.json" ] && [ "$(cat "$GEN/state/refusals.json")" != "{}" ]; then
+  if dry_run "$@"; then
+    python3 -I "$TT_CACHE_HOME/tt-gen/gen.py" --root "$ROOT" recall "$GEN/state/dry.json" || { echo "tt-cache run: refusal check failed" >&2; exit 1; }
+    decide
+  else
+    echo "tt-cache: turbo --dry failed: remembered refusals not applied (a refusal costs a retry)" >&2
+  fi
+fi
+
+# size-aware remote timeouts: a lookup / small artifact keeps a short request timeout (fail-soft fast); a planned hit of a large
+# artifact (a large solution build: ~670 MB) gets 3 s + size / 4 MiB/s. Turbo has one request timeout per run, so it is
+# sized from the largest artifact this run will fetch (HEAD of its planned hashes). ONE wall-clock deadline (TT_CACHE_SIZE_BUDGET,
+# default 8 s) covers the whole step - the dry run and every HEAD; when it expires the defaults stay. Failure => defaults.
+if [ "$STARTED_SERVER" = 1 ] && [ "${TURBO_CACHE:-}" != local:rw ]; then
+  TS=$(date +%s.%N)
+  SB=${TT_CACHE_SIZE_BUDGET:-8}; case $SB in ''|*[!0-9]*|0) SB=8 ;; esac
+  export TT_CACHE_SIZE_DEADLINE_MS=$(( $(date +%s%3N) + SB * 1000 ))
+  size_dry() { (cd "$GEN" && timeout "$SB" ./node_modules/turbo/bin/turbo run "${tasks[@]}" "$@" --dry=json >"$GEN/state/dry.json" 2>/dev/null) || { rm -f "$GEN/state/dry.json"; false; }; }
+  if [ -s "$GEN/state/dry.json" ] || size_dry "$@"; then
+    python3 -I -c 'import json,sys;[print(t["hash"]) for t in json.load(open(sys.argv[1])).get("tasks",[]) if t.get("hash")]' \
+      "$GEN/state/dry.json" > "$GEN/state/planned-hashes.txt" 2>/dev/null || : > "$GEN/state/planned-hashes.txt"
+    eval "$("$TT_CACHE_HOME/tt-cache/turbo-server.sh" sizes "$GEN/state/planned-hashes.txt" 2>>"$GEN/state/turbo-server.log")"
+  fi
+  unset TT_CACHE_SIZE_DEADLINE_MS
+  echo "tt-cache: remote request timeout ${TURBO_REMOTE_CACHE_TIMEOUT:-?}s, upload ${TURBO_REMOTE_CACHE_UPLOAD_TIMEOUT:-?}s (sized in $(awk -v a="$TS" -v b="$(date +%s.%N)" 'BEGIN{printf "%.1f", b-a}')s)" >&2
+fi
+
+# 4. turbo, then restore the artifacts of the tasks that SUCCEEDED in this run (cache hits only restored the staged copies).
+#    An invalid/missing staged artifact (corrupt or poisoned cache entry) is rebuilt once with --force before giving up.
+rm -rf "$GEN/.turbo/runs"
+run_turbo() { (cd "$GEN" && ./node_modules/turbo/bin/turbo run "$@" "${TURBO_JSON[@]}" --summarize --output-logs=new-only); }
+last_summary() { ls -t "$GEN"/.turbo/runs/*.json 2>/dev/null | head -1; }
+# validate the artifacts of the tasks that SUCCEEDED in this run (a cache hit only restored tool-owned dirs); optional no-overwrite publish
+finish_check() {
+  local sm; sm=$(last_summary)
+  [ -n "$sm" ] || { echo "tt-cache: no turbo run summary: outputs not checked" >&2; return 1; }
+  python3 -I "$TT_CACHE_HOME/tt-gen/stage.py" --gen "$GEN" check --run "$sm" $MATERIALIZE
+}
+# a build whose outputs were refused at capture (secret, symlink) cached nothing: run it (and its consumers) uncached, once
+# refusals of tasks that were NOT already uncached in this pass (an uncached task hands off run-locally and needs no retry)
+# (neither at run time - state/uncached.json - nor statically by `tt-cache gen`: manifest `uncached`)
+new_refusals() { python3 -I "$TT_CACHE_HOME/tt-gen/gen.py" --root "$ROOT" new-refusals; }
+run_all() {
+  run_turbo "${tasks[@]}" --continue=dependencies-successful "$@"; RC=$?
+  NEW_REFUSED=$(new_refusals)
+  if [ -n "$NEW_REFUSED" ]; then
+    echo "tt-cache: re-running refused tasks uncached" >&2
+    python3 -I "$TT_CACHE_HOME/tt-gen/gen.py" --root "$ROOT" taint || { echo "tt-cache run: refusal check failed" >&2; exit 1; }
+    decide
+    run_turbo "${tasks[@]}" --continue=dependencies-successful "$@"; RC=$?
+  fi
+}
+# the cache mode turbo STARTS with (the summary reports it; a breaker trip later in the run is reported separately)
+if [ "${TT_CACHE_OFF:-0}" = 1 ]; then echo off; else echo "${TURBO_CACHE:-local:rw}"; fi > "$GEN/state/cache-mode-start"
+mark "tt-cache: turbo run"
+run_all "$@"
+mark "tt-cache: artifact check"
+# remember this run's refusals (keyed by each task's own input hash) for the next run
+if [ -n "$NEW_REFUSED" ] && dry_run "$@"; then
+  python3 -I "$TT_CACHE_HOME/tt-gen/gen.py" --root "$ROOT" memorize "$GEN/state/dry.json" || echo "tt-cache: could not record the refusals" >&2
+fi
+finish_check; SRC=$?
+if [ "$SRC" = 3 ]; then
+  echo "tt-cache: rebuilding invalid artifact(s) once with --force (prerequisites first)" >&2
+  while read -r id; do         # invalid.txt is written in dependency order by stage.py: a consumer's copy reads its producers
+    [ -n "$id" ] || continue
+    run_turbo "${id#*#}" --filter="${id%%#*}" --only --force >&2
+  done < "$GEN/state/invalid.txt"
+  [ -z "$(ls -A "$GEN/state/refused" 2>/dev/null)" ] || { python3 -I "$TT_CACHE_HOME/tt-gen/gen.py" --root "$ROOT" taint; decide; }
+  run_all "$@"
+  finish_check; SRC=$?
+fi
+[ "$SRC" = 0 ] || { echo "tt-cache: artifact check failed (rc=$SRC): the run is NOT successful" >&2; [ "$RC" = 0 ] && RC=1; }
+
+# 4b. what sccache did in this run, for the summary (also `tt-cache summary` in a later CI step, when the job's server is gone): asked from
+#     the job's own server (a fresh one per run, so the counts are this run's); fail-soft, never changes the exit code
+#     (TT_CACHE_OFF=1 starts none: a server the caller brought may hold earlier runs' counts)
+if [ "${TT_CACHE_OFF:-0}" != 1 ] && [ "${RUSTC_WRAPPER:-}" = sccache ] && [ -n "${TT_CACHE_SCCACHE_DIR:-}" ] && [ -n "${SCCACHE_SERVER_UDS:-}" ]; then
+  if timeout -k 1 5 sccache --show-stats --stats-format=json >"$GEN/state/sccache-stats.json.tmp" 2>/dev/null; then
+    mv -f "$GEN/state/sccache-stats.json.tmp" "$GEN/state/sccache-stats.json"
+  else
+    rm -f "$GEN/state/sccache-stats.json.tmp"
+  fi
+fi
+
+mark "tt-cache: saves (start)"
+# 5. saves off the critical path (CI/writers only; store.sh refuses without TT_CACHE_WRITE=1 + 'w' SAS). They never change the exit code.
+PIDS=()
+if [ "${TT_CACHE_WRITE:-0}" = 1 ] && [ "${TT_CACHE_OFF:-0}" != 1 ]; then
+  for s in "${SAVES[@]}"; do
+    tool=${s%%:*}; read -r -a locks <<<"${s#*:}"
+    timeout "${TT_CACHE_BACKGROUND_SAVE_BUDGET:-30}" "$TT_CACHE_HOME/tt-cache/store.sh" save "$tool" "${locks[@]}" >>"$GEN/state/store-$tool.log" 2>&1 & PIDS+=($!)
+  done
+  # new .NET compile-cache entries of this run (the spool lists only those of a cacheable solution build)
+  if [ "${TT_CACHE_DNCACHE_WRITER:-0}" = 1 ] && [ -n "$(ls -A "$GEN/state/dncache/spool" 2>/dev/null)" ]; then
+    timeout -k 2 "${TT_CACHE_BACKGROUND_SAVE_BUDGET:-30}" "$TT_CACHE_HOME/tt-cache/dncache-save.sh" "$GEN" "$TT_CACHE_DNCACHE_DIR" >>"$GEN/state/dncache-save.log" 2>&1 & PIDS+=($!)
+  fi
+fi
+T1=$(date +%s.%N)
+export TT_CACHE_WALL_SEC
+TT_CACHE_WALL_SEC=$(awk -v a="$T0" -v b="$T1" 'BEGIN{printf "%.2f", b-a}')
+# the EFFECTIVE cache mode (what turbo really ran with; a tripped breaker shows as local only), for the summary
+if [ "${TT_CACHE_OFF:-0}" = 1 ]; then echo off; else eval "$("$TT_CACHE_HOME/tt-cache/turbo-server.sh" env 2>/dev/null)"; echo "${TURBO_CACHE:-local:rw}"; fi \
+  > "$GEN/state/cache-mode"
+mark "tt-cache: summary"
+python3 -I "$TT_CACHE_HOME/tt-gen/summary.py" "$ROOT"
+[ ${#PIDS[@]} -gt 0 ] && { echo "tt-cache: waiting (<= ${TT_CACHE_BACKGROUND_SAVE_BUDGET:-30}s) for ${#PIDS[@]} background store save(s) ..." >&2; wait "${PIDS[@]}" 2>/dev/null; }
+exit $RC

@@ -1,0 +1,106 @@
+name: tt-cache tests
+
+# The generator, Rust and mock-storage suites, on every push to every branch.  Dummy tokens and a local Azure Blob and S3 mock only: no secrets,
+# no live storage.  The long .NET compile cache suite has its own workflow, tt-dotnet-tests.yml.
+# A test that a suite skips because something is missing fails the job: a skip must not look like a pass.
+on:
+  push:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+# no concurrency group: a newer push must not cancel the tests of an older one
+
+jobs:
+  rust:
+    name: Rust
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6.0.3: v4 cannot check out a SHA-256 repository
+        with:
+          persist-credentials: false
+      - run: cargo test --release --locked
+        working-directory: tt-dotnet/native
+
+  generator:
+    name: Generator (${{ matrix.part }}/4)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        part: [1, 2, 3, 4]
+    steps:
+      - uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6.0.3
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/test-setup
+      - name: Check compile cache targets on Python 3.11
+        if: matrix.part == 1
+        run: uv run --no-project --python 3.11 tt-gen/test/run.sh -k P5_CompileCacheTargets
+      - name: Provide what single tests need
+        env:
+          TURBO_VERSION: 2.11.13     # TURBO_VERSION in tt-gen/gen.py
+        run: |
+          set -euo pipefail
+          grep -q "^TURBO_VERSION = \"$TURBO_VERSION\"" tt-gen/gen.py
+          npm install --prefix "$RUNNER_TEMP/turbo" --no-fund --no-audit "turbo@$TURBO_VERSION"
+          echo "TT_CACHE_TEST_TURBO=$RUNNER_TEMP/turbo/node_modules/turbo/bin/turbo" >> "$GITHUB_ENV"
+          # the package whose empty.7z is allowlisted
+          curl -fsSL --retry 3 -o "$RUNNER_TEMP/emptyfiles.zip" https://api.nuget.org/v3-flatcontainer/emptyfiles/4.4.0/emptyfiles.4.4.0.nupkg
+          mkdir -p "$HOME/.nuget/packages/emptyfiles/4.4.0"
+          unzip -q "$RUNNER_TEMP/emptyfiles.zip" 'EmptyFiles/*' -d "$HOME/.nuget/packages/emptyfiles/4.4.0"
+          # reflinks: the runner's ext4 has none
+          command -v mkfs.btrfs >/dev/null || { sudo apt-get update -qq; sudo apt-get install -y -qq btrfs-progs; }
+          truncate -s 1G "$RUNNER_TEMP/btrfs.img"
+          mkfs.btrfs -q "$RUNNER_TEMP/btrfs.img"
+          mkdir "$RUNNER_TEMP/btrfs"
+          sudo mount -o loop "$RUNNER_TEMP/btrfs.img" "$RUNNER_TEMP/btrfs"
+          sudo chown "$(id -u):$(id -g)" "$RUNNER_TEMP/btrfs"
+          echo "TT_CACHE_TEST_REFLINK_DIR=$RUNNER_TEMP/btrfs" >> "$GITHUB_ENV"
+          # unprivileged user namespaces, for `tt-cache verify`
+          sudo sysctl -q -w kernel.apparmor_restrict_unprivileged_userns=0
+      - name: Generator and staging suite
+        env:
+          TT_CACHE_TEST_PART: ${{ matrix.part }}/4
+        run: |
+          set -euo pipefail
+          tt-gen/test/run.sh 2>&1 | tee "$RUNNER_TEMP/generator.log"
+          if grep -E "\.\.\. skipped '" "$RUNNER_TEMP/generator.log"; then echo '::error::tests were skipped, see above'; exit 1; fi
+
+  mock-storage:
+    name: Mock storage (${{ matrix.backend }})
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { backend: azure, dotnet: '' }          # its dotnet scope: tt-dotnet-tests.yml
+          - { backend: s3, dotnet: dotnet }         # only the part that touches storage
+          - { backend: r2, dotnet: dotnet }         # S3 with the limits of Cloudflare R2
+    steps:
+      - uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6.0.3
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/test-setup
+      - name: Pull the pinned sidecar image
+        run: |
+          set -euo pipefail
+          image=$(sed -n 's/^IMAGE=${TT_CACHE_TURBO_IMAGE:-\(.*\)}$/\1/p' tt-cache/turbo-server.sh)
+          docker pull -q "$image"
+          docker tag "$image" "${image%@*}"     # the suite looks the image up by its tag
+      - name: Every scope on this backend
+        env:
+          TT_CACHE_E2E_BACKEND: ${{ matrix.backend }}
+          DOTNET_SCOPE: ${{ matrix.dotnet }}
+        run: |
+          set -uo pipefail
+          failed=0
+          for scope in store nuget buildkit timeouts reader sccache infra sidecar $DOTNET_SCOPE; do      # one after another: some checks measure time
+            tt-cache/test/e2e.sh "$scope" 2>&1 | tee "$RUNNER_TEMP/$scope.log" || { echo "::error::$scope failed"; failed=1; }
+            if grep -E '^ *skip ' "$RUNNER_TEMP/$scope.log"; then echo "::error::$scope skipped checks, see above"; failed=1; fi
+          done
+          exit "$failed"

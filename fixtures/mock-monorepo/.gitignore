@@ -1,0 +1,10 @@
+node_modules/
+dist/
+target/
+bin/
+obj/
+.venv/
+__pycache__/
+.pytest_cache/
+*.egg-info/
+py/analytics/schema/

@@ -1,0 +1,12 @@
+# turboturbo.toml - OURS (tt-cache reads it; no project's own build file is ever edited).
+# Cross-project data dependencies that package metadata cannot express.
+# `tt-cache gen` only *suggests* links it finds heuristically; a link exists only when it is declared here.
+
+# apps/web's bundle bakes in a JSON schema that py/analytics generates (see apps/web/build.mjs).
+[[link]]
+producer      = "py/analytics"
+producer_task = "build"
+command       = "uv run --locked analytics-schema"
+consumer      = "apps/web"
+consumer_tasks = ["bundle"]
+artifact      = "py/analytics/schema/report.schema.json"

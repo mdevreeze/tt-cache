@@ -1,0 +1,124 @@
+#!/usr/bin/env python3
+"""notices.py <Cargo.toml> <package root>
+
+Write the third-party license notices of the native library into a package.  build.sh runs it with the toolchain that built
+the library, so the same commit gives the same bytes.  It copies what upstream ships and judges nothing; see README.md.
+
+  THIRD-PARTY-NOTICES.txt           every crate that Cargo.lock links into this platform's library: license expression,
+                                    license and notice files, copyright lines of source file headers
+  THIRD-PARTY-LICENSES/rust-std/    the toolchain's notices for the Rust standard library, which is linked in too
+
+It fails, instead of writing an incomplete file, on a crate without a license file or with a license expression nobody has
+looked at yet."""
+import json
+import re
+import shutil
+import subprocess
+import sys
+from pathlib import Path
+
+# the expressions of the crates linked today.  A new one stops the build: read it, then list it here and in README.md
+REVIEWED = {
+    "Apache-2.0 AND ISC",
+    "Apache-2.0 OR MIT",
+    "CC0-1.0 OR MIT-0 OR Apache-2.0",
+    "ISC",
+    "MIT",
+    "MIT OR Apache-2.0",
+    "Unlicense OR MIT",
+    "Zlib",
+}
+NOTICE = re.compile(r"(un)?licen[cs]e|copying|copyright|notice|authors", re.I)
+NOT_NOTICE = {".rs", ".c", ".h", ".py", ".sh"}
+SOURCE = {".rs", ".c", ".h", ".s", ".asm", ".inl", ".pl"}
+# "// Copyright 2015 ..." and the like, not prose that mentions copyright
+HEADER = re.compile(r"^\s*(?://[/!]?|/\*|\*|#|;|@)\s*(Copyright\s+(?:\([Cc]\)|©|\d{4}).*?)\s*(?:\*/)?\s*$")
+STD_TEXTS = ["Apache-2.0", "BSD-2-Clause", "LLVM-exception", "MIT", "Unicode-3.0"]
+
+
+def die(why: str):
+    sys.exit(f"notices.py: {why}")
+
+
+def run(*cmd: str) -> str:
+    return subprocess.run(cmd, check=True, capture_output=True, text=True).stdout
+
+
+def linked(manifest: Path) -> list[dict]:
+    """the packages of the normal (not build, not dev) dependencies for this host, without proc macros and what only they use"""
+    host = re.search(r"^host: (\S+)$", run("rustc", "-vV"), re.M).group(1)
+    meta = json.loads(run("cargo", "metadata", "--format-version", "1", "--locked", "--offline",
+                          "--filter-platform", host, "--manifest-path", str(manifest)))
+    packages = {p["id"]: p for p in meta["packages"]}
+    nodes = {n["id"]: n for n in meta["resolve"]["nodes"]}
+    root = meta["resolve"]["root"]
+    seen, todo = set(), [root]
+    while todo:
+        ident = todo.pop()
+        if ident in seen or any("proc-macro" in t["kind"] for t in packages[ident]["targets"]):
+            continue
+        seen.add(ident)
+        todo += [d["pkg"] for d in nodes[ident]["deps"] if any(k["kind"] is None for k in d["dep_kinds"])]
+    return sorted((packages[i] for i in seen - {root}), key=lambda p: (p["name"], p["version"]))
+
+
+def text(path: Path) -> str:
+    return path.read_bytes().decode("utf-8", "replace").replace("\r\n", "\n").rstrip() + "\n"
+
+
+def crate(p: dict) -> tuple[str, str]:
+    """(its line in the list, its section)"""
+    label = f'{p["name"]} {p["version"]}'
+    expression = (p["license"] or "").replace("/", " OR ")          # the old spelling of OR
+    if expression not in REVIEWED:
+        die(f"{label}: license {expression or p['license_file']!r} has not been reviewed")
+    home = Path(p["manifest_path"]).parent
+    files = sorted((f for f in home.rglob("*") if f.is_file()), key=lambda f: f.relative_to(home).as_posix())
+    notices = [f for f in files if NOTICE.match(f.name) and f.suffix.lower() not in NOT_NOTICE]
+    if not any(f.parent == home and f.name.lower() != "authors" for f in notices):
+        die(f"{label}: no license file")
+    copyrights = set()
+    for f in files:
+        if f.suffix.lower() in SOURCE:
+            copyrights.update(m.group(1) for line in f.read_bytes().decode("utf-8", "replace").splitlines()
+                              if (m := HEADER.match(line)))
+    section = [f'{"=" * 100}\n{label}\nLicense: {expression}\nSource: https://crates.io/crates/{p["name"]}/{p["version"]}\n']
+    section += [f'\n---- {f.relative_to(home).as_posix()} ----\n\n{text(f)}' for f in notices]
+    if copyrights:
+        section.append("\n---- copyright lines in its source files ----\n\n" + "".join(f"{c}\n" for c in sorted(copyrights)))
+    return f"  {label:32} {expression}\n", "".join(section)
+
+
+def main():
+    if len(sys.argv) != 3:
+        die("usage: notices.py <Cargo.toml> <package root>")
+    manifest, root = Path(sys.argv[1]), Path(sys.argv[2])
+    crates = [crate(p) for p in linked(manifest)]
+    if not crates:
+        die("cargo metadata names no linked crate")
+
+    doc = Path(run("rustc", "--print", "sysroot").strip()) / "share" / "doc" / "rust"
+    std = root / "THIRD-PARTY-LICENSES" / "rust-std"
+    std.mkdir(parents=True)
+    for f in [doc / "COPYRIGHT-library.html", *(doc / "licenses" / f"{n}.txt" for n in STD_TEXTS)]:
+        if not f.is_file():
+            die(f"the toolchain has no {f.relative_to(doc)}")
+        shutil.copyfile(f, std / f.name)
+    rust = run("rustc", "--version").split()[1]
+
+    head = f"""Third-party notices of libtt_dncache_native.so
+
+tt-cache itself is under the license in LICENSE.  The library also contains the third-party code below.  The texts are copies of
+what each crate's published source holds; where a license offers a choice, none is made here.
+
+The Rust standard library ({rust}) is linked into the library as well: see THIRD-PARTY-LICENSES/rust-std/.  That document is
+the Rust project's own and covers all targets, so it lists more than this library contains.
+
+Crates from Cargo.lock ({len(crates)}):
+"""
+    (root / "THIRD-PARTY-NOTICES.txt").write_text(head + "".join(c[0] for c in crates) + "\n" + "\n".join(c[1] for c in crates))
+    print(f"notices.py: {len(crates)} crates and the Rust {rust} standard library", file=sys.stderr)
+
+
+if __name__ == "__main__":
+    main()

@@ -1,0 +1,41 @@
+<Project>
+  <UsingTask TaskName="SpikeCache.RestoreCompile" AssemblyFile="$(MSBuildThisFileDirectory)SpikeCache.dll" />
+  <UsingTask TaskName="SpikeCache.SaveCompile" AssemblyFile="$(MSBuildThisFileDirectory)SpikeCache.dll" />
+
+  <Target Name="_SpikeRestoreCompile" BeforeTargets="CoreCompile">
+    <Message Importance="High" Text="SpikeCompileNode $(MSBuildProjectName)[$(TargetFramework)]" />
+    <ItemGroup Condition="'$(TT_CACHE_LOCATION)' != ''">
+      <_SpikeImports Include="$(MSBuildAllProjects);$(MSBuildProjectFullPath);$(MSBuildProjectDirectory)/packages.lock.json" />
+      <!-- MSBuildAllProjects can contain just the most recently written NuGet
+           import. Include both explicitly so restore write order cannot change a key. -->
+      <_SpikeImportedFiles Include="@(_SpikeImports)"
+          Condition="Exists('%(_SpikeImports.Identity)') and !$([System.String]::Copy('%(_SpikeImports.Filename)').EndsWith('.nuget.g'))" />
+      <_SpikeRestoreImports Include="$(MSBuildProjectExtensionsPath)$(MSBuildProjectFile).nuget.g.props;$(MSBuildProjectExtensionsPath)$(MSBuildProjectFile).nuget.g.targets" />
+      <_SpikeImportedFiles Include="@(_SpikeRestoreImports)" Condition="Exists('%(_SpikeRestoreImports.Identity)')" />
+      <_SpikeCompilerInputs Include="@(Compile);@(AdditionalFiles);@(EmbeddedFiles);@(_CoreCompileResourceInputs);@(Analyzer);@(ReferencePathWithRefAssemblies)" />
+      <_SpikeCompilerInputs Include="$(ApplicationIcon);$(KeyOriginatorFile);@(LinkResource);$(Win32Resource);$(Win32Manifest);$(ResolvedCodeAnalysisRuleSet);$(CompilerResponseFile);$(SourceLink)" />
+      <_SpikeCompilerOutputs Include="@(IntermediateAssembly);@(IntermediateRefAssembly);@(_DebugSymbolsIntermediatePath);@(DocFileItem)" />
+    </ItemGroup>
+    <RestoreCompile Condition="'$(TT_CACHE_LOCATION)' != ''"
+        Location="$(TT_CACHE_LOCATION)"
+        Root="$(SpikeFixtureRoot)"
+        ProjectDirectory="$(MSBuildProjectDirectory)"
+        NuGetRoot="$(NuGetPackageRoot)"
+        SdkRoot="$(MSBuildBinPath)"
+        Flavor="$(MSBuildProjectName)|$(NETCoreSdkVersion)|$(MSBuildVersion)|$(Configuration)|$(TargetFramework)|$(RuntimeIdentifier)|$(Platform)|$(PlatformTarget)"
+        CompilerOptions="$(DefineConstants)|$(LangVersion)|$(Nullable)|$(Optimize)|$(DebugType)|$(WarningLevel)|$(NoWarn)|$(TreatWarningsAsErrors)|$(OutputType)|$(OutputAssembly)|$(PathMap)"
+        Inputs="@(_SpikeCompilerInputs)"
+        Imports="@(_SpikeImportedFiles)"
+        EditorConfigs="@(EditorConfigFiles)"
+        Outputs="@(_SpikeCompilerOutputs)">
+      <Output TaskParameter="Key" PropertyName="_SpikeKey" />
+      <Output TaskParameter="Hit" PropertyName="_SpikeHit" />
+    </RestoreCompile>
+    <!-- Let MSBuild infer CoreCompile's outputs and run the normal copy-local targets. -->
+  </Target>
+
+  <Target Name="_SpikeSaveCompile" AfterTargets="CoreCompile"
+      Condition="'$(TT_CACHE_WRITE)' == '1' and '$(_SpikeKey)' != '' and '$(_SpikeHit)' != 'True'">
+    <SaveCompile Location="$(TT_CACHE_LOCATION)" Key="$(_SpikeKey)" Outputs="@(_SpikeCompilerOutputs)" />
+  </Target>
+</Project>

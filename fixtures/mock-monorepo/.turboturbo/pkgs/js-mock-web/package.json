@@ -1,0 +1,90 @@
+{
+  "name": "@tt-cache/js-mock-web",
+  "version": "0.0.0",
+  "private": true,
+  "description": "generated wrapper for js project apps/web",
+  "dependencies": {
+    "@tt-cache/js-mock-ui-lib": "workspace:*",
+    "@tt-cache/js-mock-utils": "workspace:*"
+  },
+  "scripts": {
+    "build": "python3 -I \"${TT_CACHE_HOME:?run through bin/tt-cache}/tt-gen/stage.py\" --gen ../.. run js-mock-web build",
+    "bundle": "python3 -I \"${TT_CACHE_HOME:?run through bin/tt-cache}/tt-gen/stage.py\" --gen ../.. run js-mock-web bundle",
+    "test": "python3 -I \"${TT_CACHE_HOME:?run through bin/tt-cache}/tt-gen/stage.py\" --gen ../.. run js-mock-web test"
+  },
+  "tt": {
+    "lang": "js",
+    "dir": "apps/web",
+    "outputs": {
+      "build": [],
+      "bundle": [
+        "apps/web/dist/**"
+      ],
+      "test": []
+    },
+    "modes": {
+      "build": "inplace",
+      "bundle": "inplace",
+      "test": "inplace"
+    },
+    "cwd": {
+      "build": "apps/web",
+      "bundle": "apps/web",
+      "test": "apps/web"
+    },
+    "steps": {
+      "build": [
+        "pnpm run build"
+      ],
+      "bundle": [
+        "pnpm run bundle"
+      ],
+      "test": [
+        "pnpm run test"
+      ]
+    },
+    "shared": {},
+    "restores": {
+      "build": [
+        [
+          "js-mock-ui-lib",
+          "build"
+        ],
+        [
+          "js-mock-utils",
+          "build"
+        ]
+      ],
+      "bundle": [
+        [
+          "js-mock-ui-lib",
+          "build"
+        ],
+        [
+          "js-mock-utils",
+          "build"
+        ],
+        [
+          "py-analytics",
+          "build"
+        ]
+      ],
+      "test": [
+        [
+          "js-mock-ui-lib",
+          "build"
+        ],
+        [
+          "js-mock-utils",
+          "build"
+        ]
+      ]
+    },
+    "native": {
+      "build": "pnpm run build",
+      "bundle": "pnpm run bundle",
+      "test": "pnpm run test"
+    },
+    "uncached": {}
+  }
+}

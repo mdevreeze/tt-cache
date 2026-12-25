@@ -1,0 +1,27 @@
+name: Set up the test toolchain
+description: The pinned tools that the generator and mock-storage suites need. Everything they would skip for is here, because CI fails on a skip.
+runs:
+  using: composite
+  steps:
+    - name: Node tools, uv and the .NET SDK
+      shell: bash
+      env:
+        MISE_VERSION: 2026.12.15
+        PNPM_VERSION: 12.26.0      # packageManager of fixtures/mock-monorepo
+        UV_VERSION: 0.9.9
+        DOTNET_SDK: 10.0.405       # the suites choose SDK 10 through mise; this one reuses MSBuild worker nodes, see docs/reference.md
+      run: |
+        set -euo pipefail
+        npm install --global --no-fund --no-audit "pnpm@$PNPM_VERSION" "@jdxcode/mise@$MISE_VERSION"
+        pipx install "uv==$UV_VERSION"
+        mise install "dotnet@$DOTNET_SDK"
+        sdk=$(mise where dotnet@10)
+        test -x "$sdk/dotnet"
+        # MISE_OFFLINE: `mise exec dotnet@10` keeps to the SDK installed here
+        { echo "DOTNET_ROOT=$sdk"; echo MISE_OFFLINE=1; echo DOTNET_CLI_TELEMETRY_OPTOUT=1; echo DOTNET_NOLOGO=1; } >> "$GITHUB_ENV"
+        echo "$sdk" >> "$GITHUB_PATH"
+    - name: Show versions
+      shell: bash
+      run: |
+        set -euo pipefail
+        dotnet --version; mise exec dotnet@10 -- dotnet --version; pnpm --version; uv --version; cargo --version; python3 --version

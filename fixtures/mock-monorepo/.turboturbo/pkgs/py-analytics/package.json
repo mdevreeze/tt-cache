@@ -1,0 +1,53 @@
+{
+  "name": "@tt-cache/py-analytics",
+  "version": "0.0.0",
+  "private": true,
+  "description": "generated wrapper for py project py/analytics",
+  "dependencies": {},
+  "scripts": {
+    "build": "python3 -I \"${TT_CACHE_HOME:?run through bin/tt-cache}/tt-gen/stage.py\" --gen ../.. run py-analytics build",
+    "test": "python3 -I \"${TT_CACHE_HOME:?run through bin/tt-cache}/tt-gen/stage.py\" --gen ../.. run py-analytics test"
+  },
+  "tt": {
+    "lang": "py",
+    "dir": "py/analytics",
+    "outputs": {
+      "build": [
+        "py/analytics/dist/**",
+        "py/analytics/schema/report.schema.json"
+      ],
+      "test": []
+    },
+    "modes": {
+      "build": "inplace",
+      "test": "redirect"
+    },
+    "cwd": {
+      "build": "py/analytics",
+      "test": "py/analytics"
+    },
+    "steps": {
+      "build": [
+        "export UV_PROJECT_ENVIRONMENT=\"$W/venv\"",
+        "uv lock --check",
+        "uv build",
+        "uv run --locked analytics-schema"
+      ],
+      "test": [
+        "export UV_PROJECT_ENVIRONMENT=\"$W/venv\"",
+        "export PYTHONDONTWRITEBYTECODE=1",
+        "uv run --locked pytest -q -p no:cacheprovider"
+      ]
+    },
+    "shared": {},
+    "restores": {
+      "build": [],
+      "test": []
+    },
+    "native": {
+      "build": "uv sync --locked && uv build && uv run --locked analytics-schema",
+      "test": "uv run --locked pytest -q"
+    },
+    "uncached": {}
+  }
+}

@@ -1,0 +1,213 @@
+# Decision log
+
+One entry per decision, newest first. Each entry says what was decided, why, and what it changes. Superseded entries stay, marked as such.
+
+## 2026-12-25 · Work continues in a public repository, without the old history
+
+Michael asked for a new public repository called `tt-cache` that starts from the current files. The earlier commits refer to private codebases,
+so they stay in the old private repository. Commit hashes and branch names in the entries below refer to it.
+
+## 2026-12-25 · Plan documents are removed
+
+Michael asked to remove the finished phase documents and keep the important decisions here. What still applies to using tt-cache is in
+[reference.md](reference.md), including the known issues. The entries dated 2026-12-08, 2026-12-18 (tracked outputs), 2026-12-21 (input check) and
+2026-12-23 (other folders, build processes) were added from those documents. The full texts and raw timings are only in the Git history of the earlier private repository.
+
+## 2026-12-23 · The command is called `tt-cache`
+
+Michael: `tt` may conflict with other people's aliases. It is also a package on Homebrew, npm, crates.io and PyPI, and a command in Ubuntu's
+`treetop`. The command is now `tt-cache`, every setting starts with `TT_CACHE_` (`TT_NO_CACHE` is `TT_CACHE_OFF`, `TT_SAVE_BUDGET` is
+`TT_CACHE_BACKGROUND_SAVE_BUDGET`) and generated packages are `@tt-cache/...`. There is no `tt` alias. The project, `.turboturbo/` and
+`turboturbo.toml` keep their names. Old settings still work for now, with a warning ([old-names.sh](../tt-cache/old-names.sh)). A repository
+runs `tt-cache gen` once and rebuilds everything once. crates.io has an unrelated library called `tt-cache`, so the program cannot be
+published there under that name. Entries below use the names of their time.
+
+## 2026-12-23 · A Rust program with one cache service
+
+Michael approved replacing the scripts, step by step, with one Rust program: Plan, Run and a local cache service that alone holds the storage
+key and serves every tool. Turborepo stays. Each script is deleted once its replacement passes the same tests. The cache service with its
+Turborepo connection comes first, the generator last, because a mistake there can cause wrong cache hits.
+
+## 2026-12-23 · Share results between folders only when the output cannot depend on the folder
+
+AI agents work in fresh folders, often without Docker, and should reuse what CI built. An artifact that contains its folder's path is refused
+in another folder. A Rust crate or C# project shares its entry only if tt-cache can show that the path does not matter; when it cannot
+tell, the entry stays tied to its folder. The list of trusted analyzers was not extended, so OrchardCore and Umbraco share nothing between
+folders in solution mode. Without Docker, a read-only reader serves Turborepo.
+
+## 2026-12-23 · Settings for short-lived MSBuild processes
+
+MSBuild processes that end with the build run with `DOTNET_TieredPGO=0`, which took about a fifth off a cached OrchardCore build. Not
+used: `RestoreUseStaticGraphEvaluation`, which skips targets that a project adds to restore and can resolve other packages, and `-graph` and garbage collector
+settings, which gave no gain.
+
+## 2026-12-23 · Share external assembly digests within one graph build
+
+Michael approved sharing immutable assembly digests between the MSBuild project plugin and compile workers.
+Use the same path, length and modification time checks for external SDK and NuGet DLLs in the project
+key, compile key and lookup fingerprint. Keep repository inputs out of the shared memo. Start a fresh
+digest directory for each graph preparation, since files can change between builds without a timestamp change.
+
+## 2026-12-23 · Reuse the Rust hasher in the project cache
+
+Michael approved using the existing compile-cache hash implementation in the project plugin and measuring
+duplicate work between the layers. Keep the native library optional and allow either implementation to
+read entries written by the other. Keep all digest reuse scoped to a build.
+
+## 2026-12-23 · Extend the local project cache experiment
+
+Michael requested support for multi-targeting, shared MSBuild properties, packages and project references, followed
+by another benchmark. Cache supported inner builds independently. Use completed dependency snapshots to invalidate
+consumers and let MSBuild handle projects that copy content or run custom targets. Keep the experiment opt-in.
+**Result:** the median OrchardCore build improved by 0.3 s of 26 s; 20 small independent libraries went from 3.2 s to 1.4 s. 85 Razor projects are
+the largest excluded group. Measure their metadata queries before supporting them.
+
+## 2026-12-23 · Experiment with an MSBuild project cache alongside the compile cache
+
+Michael requested a plugin implementation integrated with Turbo Turbo on a separate branch. The first implementation
+is opt-in and local. It replays target results for simple SDK libraries and leaves consumers to MSBuild. In the
+prototype, a consumer hit could restore stale copied content, and relative reference and static web asset paths broke
+an OrchardCore graph build. See [how to try it](reference.md#project-cache-experiment).
+
+## 2026-12-23 · Remove private repository references before publication
+
+Remove internal pilot reports and use explicit configuration for Azure storage and publishing destinations. Use a fresh Git history for the public copy because earlier commits contain the removed references.
+
+## 2026-12-23 · Cloudflare R2 is the S3 server that must work
+
+Michael: "r2 compatibility is key". The S3 backend was written against AWS. Where the two differ, tt now follows R2's documentation, and AWS
+keeps working: region `auto`, POST requests signed in headers, no CRC32 with the Turbo server's uploads, and a 429 on an upload is no
+outage. The storage tests have an `r2` mode (`TT_E2E_BACKEND=r2`) with these limits, and `tt-cache/s3-check.sh` checks a real bucket.
+Azure stays the default.
+
+## 2026-12-21 · Heavy .NET compile-cache work moves to Rust
+
+Michael asked for all heavy work of the .NET compile cache to be Rust, called from a small C# MSBuild layer. C# keeps the task
+registration, parameters, items, lifecycle and every decision that needs MSBuild or SDK state. This is staged:
+
+- Stage 1 (now): the SHA-256 work of a lookup (file digests, the key's framing and the late-change fingerprint) and the
+  verification and writing of an entry's outputs run in [tt-dotnet/native](../tt-dotnet/native/src/lib.rs). Keys, entries,
+  checks and writer rules are unchanged, apart from the one-time miss that any change to the task causes.
+- The native library is optional. A consuming repository needs no Rust toolchain: without a library that is stamped for tt's
+  current sources, or when it cannot be loaded, the same work runs in C#. No binary is committed. `dncache.py native-build`
+  produces the artifact to review and distribute, and `TT_DNCACHE_NATIVE_DIR` names it.
+- Stage 2 (done the same day): the snapshot of a compile's outputs and the writing of entries, from `Save` and from
+  `dncache.py flush`, with the same managed fallback.
+- Stage 3 (done the same day): the file reading and searching of the path analysis, in one batch per project. Its decisions,
+  assembly metadata and the checks of compiled outputs stay in C#; the latter need .NET's portable PDB reader.
+- Stage 4 (done the same day): the remaining bulk I/O of local entries. The library reads a local entry itself, renews its time
+  and restores from it, and keeps the local copy of a downloaded one. The download stays in C#, with its deadline, SAS and
+  breaker. Lookup order, events, the entry format, SHA-256 verification and the managed fallback are unchanged (ABI 4).
+- Later: removing the managed copies once every runner gets the library.
+
+This changes no runner and no deployment. See [the settings](reference.md#native-library).
+**Result:** the library cut summed lookup time by 17%, but build time did not change measurably, because .NET already hashes in native code.
+
+## 2026-12-23 · Act on the open source spike
+
+Michael asked for changes besides the write-up of a test on pants, nx, m3, OrchardCore and Umbraco. A tracked `.env` still makes projects uncached by default; `[[public_env]]` declares one that holds settings only. `tt gen` refuses when the .NET SDK is missing. JS dev-dependency cycles are cut. Go stays unsupported.
+
+## 2026-12-22 · Land the current work directly on main
+
+Michael asked to merge the server fix, the Rust compile cache and `phase2/cache-infra`, and to continue directly on `main` without pull requests. `phase2/cache-infra` was merged for its history only: phase 3 had replaced its files. The rule in `AGENTS.md` stays for other work.
+
+## 2026-12-21 · Keep the input check on every .NET cache lookup
+
+Each lookup also fingerprints the compiler's inputs, which only a later save needs. Skipping that on hits made a warm OrchardCore build 1.5 s
+(4%) faster and a cold one 0.6 s slower, and its correctness review was not finished. Not adopted.
+
+## 2026-12-21 · Keep NuGet archive caching opt-in
+
+Archive restore plus installation was slower than a fresh install in six warm comparisons. Keep the automatic setting, which requires an enabling benchmark record, and measure on the target project and storage before opting in.
+
+## 2026-12-21 · One NuGet folder path for every CI job
+
+Michael asked for the restored NuGet package store to sit at the same path in every CI job. A .NET project with an analyzer that does not come with .NET has the real NuGet folder in its compile key, and `store.sh` used a new random folder per job, so those projects missed in every CI job. `store.sh restore nuget` now uses `<job dir>/store-nuget/store`, on a hit and on a miss. It claims that folder only by creating it, so the store is still new and private to the job. If anything is already there, from an earlier run in the same job dir or another job, tt leaves it as it is, uses a random folder as before and says why. Keys, saves and the CI-only write rules are unchanged. On agents that keep `/tmp` between jobs, set `TT_CACHE_JOB_DIR` to the agent's per-job temp folder, or every job after the first falls back.
+
+## 2026-12-21 · Focus .NET work on SDK 10
+
+Michael chose .NET 10 as the sole target for current development, review and verification to reduce time spent testing other SDKs. Run the .NET checks on SDK 10 only. This decision leaves existing compatibility code and historical measurements intact.
+
+## 2026-12-19 · Merge completed Turbo Turbo work into main
+
+Michael requested that all completed work land on `main` while path-independent .NET caching continues separately.
+The integration includes the phase branches through `356b03d`, the hosted benchmark workflow and the two .NET
+research branches. The prototype remains under `spikes/`. This decision applies only to Turbo Turbo.
+
+## 2026-12-18 · A local build never overwrites a tracked compiler output
+
+If a compiler output is tracked by Git, a local `tt-cache run` fails that project with error `TT1001` before writing anything, with or without the
+cache. CI is unchanged, because its checkout is disposable. See [local builds](reference.md#local-builds).
+
+## 2026-12-16 · Return implementation to Claude Opus 5.5 at medium effort
+
+Michael requested the switch back to Opus for implementation, starting with the three Phase 5.1c generator fixes. This supersedes the Astra assignment. Review and testing assignments stay unchanged.
+
+## 2026-12-16 · Use GPT-6.3 Astra for implementation (superseded)
+
+Michael chose GPT-6.3 Astra to resume implementation after the Claude run reached its usage limit. This replaces the original Claude Sonnet assignment. The reviewer and tester roles stay unchanged.
+
+## 2026-12-16 · Local developer mode for .NET
+**Decision:** tt gets a developer mode (default when tt is not the CI writer). It keeps existing `bin/obj`; per project, if MSBuild considers the outputs up to date tt leaves them alone, and only where MSBuild would compile does tt try the compile cache. Git-tracked files are never overwritten; incremental output is never uploaded or stored as a solution task entry. CI is unchanged (clean state, only writer). Path-independent keys (`PathMap`) follow, so developers can hit CI's entries.
+**Why:** tt deletes the outputs it created last run (`clean_previous`) so every run behaves like clean CI. Locally that kills MSBuild's incremental build and made tt slower than plain `dotnet build`.
+**Order:** after the Phase 5.1c fixes and the seven review blockers of 2026-12-16.
+**Implemented:** 2026-12-18, without `PathMap`. It applies outside CI when an earlier build is on disk; `TT_DEV=0` turns it off. See [local builds](reference.md#local-builds).
+**Extended:** 2026-12-18, developer builds use the same long-lived MSBuild processes as a plain `dotnet build`. CI and clean local builds still start their own.
+**Path-independent entries implemented:** 2026-12-19. tt passes `Csc` its own path map, and an entry works at any checkout path only if tt can show that the output does not depend on the path. Other projects keep path-bound entries, and the summary names the reason. `<TtPathMap>false</TtPathMap>` opts a project out. See [other checkout folders](reference.md#other-checkout-folders).
+**Corrected:** 2026-12-20, after review. A project with an analyzer or generator that does not come with .NET is now tied to its checkout and NuGet folder, because tt cannot show that it ignores paths. Umbraco and OrchardCore have one in every project, so the cross-path gains measured there no longer apply.
+**Corrected again:** 2026-12-20. A source whose `#line` or `#pragma checksum` path can leave the checkout ties its project to the path. This is decided before the lookup, because the writer's output cannot show it. All keys change, and the timings from before are superseded.
+**Corrected again:** 2026-12-20. The compiler reads the XML files of `<include>` documentation comments, and no key had them: such a project is not cached. Sources are now decoded as the compiler does, so that the files that `#line` puts into the pdb are the right ones. If tt cannot tell which they are, the project is not cached.
+**Corrected again:** 2026-12-20. A source generator picks the encoding of its source and the pdb does not name it, so UTF-16 without a byte order mark hid an `<include>`. tt now stores a compile only if every generated source is in an encoding that can be nothing else.
+**Corrected again:** 2026-12-20. The key of a whole .NET task did not have the files of `<include>` comments outside the project folders either. `tt run` now finds them in the sources before each lookup, and a task with one that no key can cover runs uncached. Nobody has to add `<None Include>` for them.
+**Corrected again:** 2026-12-20. Two cases of that still gave old documentation: an assembly that a target names during the build was not checked for generated includes, and a file name in Windows-1252 was read as UTF-8, which can name another file. tt now checks every assembly that is no copy, and does not guess a file name: such a task runs uncached.
+**Corrected again:** 2026-12-21. Three more cases gave old documentation on a clean CI agent: a git-tracked copy of the built DLL, or a package file equal to the built XML, skipped the check of the pdb; a generator that copies a source with `EmbedAllSources` was taken for that source; and a `CodePage` set by a target outside the repository changed a UTF-8 file name. tt no longer takes equal bytes as proof of a copy, and no longer trusts a file name beyond ASCII without a byte order mark. Such tasks run uncached.
+
+## 2026-12-16 · Measure CI and local use cases separately
+**Decision:** benchmarks always state the use case. CI: both sides start from a clean checkout. Local developer: both sides start from the same existing build. Never compare a clean tt run with an incremental plain build.
+**Why:** earlier tables did exactly that and made tt look slower than it is in CI, while hiding the real local cost.
+
+## 2026-12-16 · Turborepo must handle large solutions
+**Decision:** tt must work on solutions of any size; a project-count limit is a bug, not a documented limitation. Solution tasks now declare at most 64 directory trees as inputs (coarser inputs only add files to the key).
+**Why:** Turborepo's glob compiler failed above ~70 projects ("oversized program").
+
+## 2026-12-16 · Test repos: OrchardCore and Umbraco-CMS
+**Decision:** use OrchardCore (224 projects, scale) and Umbraco-CMS 19 (30 Release projects) as local-only .NET test repos. Nothing is pushed to them.
+**Why:** the generated fixtures compile too cheaply to show realistic gains.
+
+## 2026-12-16 · Per-project .NET compile cache instead of restoring bin/obj
+**Decision:** on a solution miss, tt runs one `dotnet build` and each project restores its CoreCompile outputs from a content-keyed cache (prefix `dotnet/`, CI-only writes), productized from `spike/dotnet-graph-cache`.
+**Why:** the spike showed that copying a previous `bin/obj` still recompiles everything (timestamps and absolute paths in MSBuild's own caches).
+**Supersedes:** the Phase 4 report's proposal "restore the last good bin/obj".
+
+## 2026-12-16 · Proceed with Phase 5
+**Decision:** Phase 4 accepted and Phase 5 approved.
+
+## 2026-12-11 · We only build the tool
+**Decision:** access policy for adopting teams is theirs to decide. Fixes made to an adopting repo for testing stay on a test branch and are never merged.
+
+## 2026-12-11 · MSBuildCache: no-go on Linux
+**Decision:** don't use Microsoft's MSBuildCache; pursue tt-side .NET caching.
+**Why:** it needs MSBuild file-access reporting, which only exists in Windows (full-framework) MSBuild. Without it the plugin caches nothing, and on Linux it failed the build without a message. Its Azure plugin also needs write access for every user. Look again if .NET's MSBuild gets file-access reporting.
+
+## 2026-12-10 · Review scope and design rules
+**Decision:** reviewers raise blockers only for things that can happen by accident on a clean CI checkout: a wrong or secret-carrying cache entry, an untrusted write, modified repo files, or a build failing because of tt. Everything else is a one-line limitation. Design rules: CI's clean checkout is the correctness boundary (CI refuses writes when inputs have untracked/ignored files; local only warns); anything unusual stays uncached with a visible reason; only a tracked standard `packages.lock.json` is cacheable for .NET; the output secret scan is a backstop. `tt verify` is manual, run once per repo when onboarding.
+**Why:** open-ended "can this ever be wrong?" reviews caused endless fix rounds.
+
+## 2026-12-08 · CI-only pilot with known issues
+
+Michael accepted the generator for a CI-only pilot. The open issues of that review are to be fixed before developers use it widely. They are listed under
+[known issues](reference.md#known-issues).
+
+## 2026-12-05 · Threat model: accidents, not attackers
+**Decision:** tt defends against accidents and normal use. Anyone who can write the checkout or `.turboturbo/` is trusted. Still mandatory: never touch user files, never cache secrets, honest declared-input keys, safe recovery from interrupted runs. Contract: "Turborepo standard + verify".
+
+## Standing rules (from the start)
+- Only CI writes the shared cache; developers and fork PRs are read-only.
+- Cache keys are honest; when in doubt, miss.
+- Zero manual config: `tt gen` derives everything; `tt gen --check` runs in CI.
+- Secrets never land in the cache.
+- The cache is never required: timeouts and fail-soft.
+- Wrap, don't fork. Never touch owned files.
+- Caching must be faster, otherwise it is switched off.
+- One storage lifecycle rule: entries expire 14 days after creation.
+- Every run prints a cache summary.
