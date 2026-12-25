@@ -30,13 +30,34 @@ impl Backend {
     }
 }
 
-/// `Err` says why this run has no shared cache.
+fn backend(env: &Env) -> Result<Backend, String> {
+    match env.get("TT_CACHE_BACKEND").unwrap_or("azure") {
+        "azure" => Ok(Backend::Azure),
+        "s3" => Ok(Backend::S3),
+        other => Err(format!("unknown TT_CACHE_BACKEND='{other}' (want azure|s3)")),
+    }
+}
+
+/// For one command that reads or writes and then ends. It may read with a key that could also write, because it hands the key to nobody; an
+/// upload needs the [`Writer`], which is only there when this run may write. `Err` says why this run has no shared cache.
+pub fn for_one_command(env: &Env, now: OffsetDateTime) -> Result<(Target, Credential, Result<Writer, String>), String> {
+    let backend = backend(env)?;
+    let (target, what) = (target(env, backend)?, backend.credential_name());
+    let credential = credential(env, backend).ok_or_else(|| format!("no {what} configured"))?;
+    if credential.expired(now) {
+        return Err(format!("{what} expired"));
+    }
+    let writer = Writer::for_trusted_ci(env.get("TT_CACHE_WRITE") == Some("1"), &ci_run(env), &credential).map_err(|why| match why {
+        NotAWriter::NotAsked => "TT_CACHE_WRITE is not 1".to_owned(),
+        NotAWriter::NotTrusted => format!("TT_CACHE_WRITE=1 ignored: {why}"),
+        NotAWriter::ReadOnlyCredential => format!("the {what} is read-only"),
+    });
+    Ok((target, credential, writer))
+}
+
+/// For the cache service. `Err` says why this run has no shared cache.
 pub fn decide(env: &Env, now: OffsetDateTime) -> Result<Access, String> {
-    let backend = match env.get("TT_CACHE_BACKEND").unwrap_or("azure") {
-        "azure" => Backend::Azure,
-        "s3" => Backend::S3,
-        other => return Err(format!("unknown TT_CACHE_BACKEND='{other}' (want azure|s3)")),
-    };
+    let backend = backend(env)?;
     let target = target(env, backend)?;
     let what = backend.credential_name();
     let mut credential = credential(env, backend).ok_or_else(|| format!("no {what} configured"))?;
@@ -170,6 +191,21 @@ mod tests {
             assert!(access.writer.is_none() && !access.credential.can_write());
         }
         assert!(run(&[ACCOUNT, WRITES, READS, ASKED]).unwrap().note.unwrap().contains("trusted CI"));
+    }
+
+    #[test]
+    fn one_command_reads_with_any_key_and_writes_like_the_service() {
+        let one = |pairs: &[_]| for_one_command(&Env::of(pairs), OffsetDateTime::now_utc());
+        assert!(one(&[ACCOUNT, WRITES, ASKED, CI]).unwrap().2.is_ok());
+        for (pairs, why) in [
+            (&[ACCOUNT, WRITES, CI][..], "TT_CACHE_WRITE is not 1"),
+            (&[ACCOUNT, WRITES, ASKED], "trusted CI"),
+            (&[ACCOUNT, ("TT_CACHE_AZURE_SAS", "sp=rl&sig=ro"), ASKED, CI], "read-only"),
+        ] {
+            let error = one(pairs).unwrap().2.unwrap_err();
+            assert!(error.contains(why), "{error}");
+        }
+        assert!(one(&[ACCOUNT, ("TT_CACHE_AZURE_SAS", "sp=rl&se=2020-01-01&sig=x")]).err().unwrap().contains("expired"));
     }
 
     #[test]

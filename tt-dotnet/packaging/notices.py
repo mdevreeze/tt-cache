@@ -25,6 +25,7 @@ REVIEWED = {
     "Apache-2.0 OR MIT",
     "Apache-2.0 WITH LLVM-exception OR Apache-2.0 OR MIT",
     "BSD-3-Clause",
+    "BSD-3-Clause AND BSD-2-Clause",
     "CC0-1.0 OR MIT-0 OR Apache-2.0",
     "ISC",
     "ISC AND (Apache-2.0 OR ISC)",

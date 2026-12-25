@@ -1,0 +1,26 @@
+[package]
+name = "tt-cache-stores"
+description = "The package stores of pnpm, uv and NuGet: their cache keys, archives and proof of origin."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+base64 = "0.23"
+serde_json = "1"
+sha2 = "0.11.3"
+tar = { version = "0.4.47", default-features = false }
+tempfile = "3"
+thiserror = "2.0.24"
+tokio = { version = "1.55", features = ["process", "rt"] }
+tokio-util = "0.7"
+tt-cache-model = { path = "../tt-cache-model" }
+tt-cache-storage = { path = "../tt-cache-storage" }
+zstd = { version = "0.14.6", default-features = false, features = ["zstdmt"] }
+
+[dev-dependencies]
+tokio = { version = "1.55", features = ["macros", "rt-multi-thread"] }

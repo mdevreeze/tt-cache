@@ -100,4 +100,5 @@ class H(BaseHTTPRequestHandler):
         if body and self.command != "HEAD": self.wfile.write(body)
     do_GET = lambda s: s._go("GET"); do_PUT = lambda s: s._go("PUT"); do_HEAD = lambda s: s._go("HEAD")
     do_POST = lambda s: s._go("POST"); do_DELETE = lambda s: s._go("DELETE")
+ThreadingHTTPServer.request_queue_size = 64      # a parallel transfer opens 8 connections at once; one that does not fit waits a second
 ThreadingHTTPServer(("0.0.0.0", int(sys.argv[1])), H).serve_forever()

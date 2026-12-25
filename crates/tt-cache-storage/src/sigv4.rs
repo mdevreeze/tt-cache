@@ -1,6 +1,6 @@
-//! AWS Signature Version 4 in the query string: one URL for one method on one object, that dies after [`EXPIRES`] seconds.
+//! AWS Signature Version 4: [`presign`] makes one URL for one method on one object, that dies after [`EXPIRES`] seconds.
 //!
-//! Cloudflare R2 documents presigned URLs for GET, HEAD, PUT and DELETE only, which is all this crate sends.
+//! Cloudflare R2 documents presigned URLs for GET, HEAD, PUT and DELETE only, so a POST has its signature in headers: [`sign_headers`].
 
 use hmac::{Hmac, KeyInit, Mac};
 use percent_encoding::{AsciiSet, NON_ALPHANUMERIC, utf8_percent_encode};
@@ -10,6 +10,8 @@ use time::{OffsetDateTime, macros::format_description};
 use crate::AccessKey;
 
 const EXPIRES: u32 = 900;
+const ALGORITHM: &str = "AWS4-HMAC-SHA256";
+const PAYLOAD: &str = "UNSIGNED-PAYLOAD";
 const VALUE: &AsciiSet = &NON_ALPHANUMERIC.remove(b'-').remove(b'_').remove(b'.').remove(b'~');
 const PATH: &AsciiSet = &VALUE.remove(b'/');
 
@@ -24,43 +26,91 @@ pub(crate) struct Request<'a> {
     pub headers: &'a [(&'a str, &'a str)],
 }
 
+/// The URL, signature included.
 pub(crate) fn presign(request: &Request<'_>, key: &AccessKey, region: &str, now: OffsetDateTime) -> String {
-    let now = now.to_offset(time::UtcOffset::UTC);
-    let stamp = now.format(format_description!("[year][month][day]T[hour][minute][second]Z")).expect("a valid format");
-    let day = &stamp[..8];
-    let scope = format!("{day}/{region}/s3/aws4_request");
-
-    let mut headers = vec![("host", host(request.endpoint))];
-    headers.extend(request.headers.iter().map(|(name, value)| (*name, (*value).to_owned())));
-    headers.sort();
-    let names = headers.iter().map(|(name, _)| *name).collect::<Vec<_>>().join(";");
-
-    let credential = format!("{}/{scope}", key.id.expose());
-    let expires = EXPIRES.to_string();
+    let scope = Scope::new(region, now);
+    let headers = with_host(request);
+    let names = names(&headers);
+    let (credential, expires) = (format!("{}/{}", key.id.expose(), scope.text), EXPIRES.to_string());
     let mut query = request.query.to_vec();
     query.extend([
-        ("X-Amz-Algorithm", "AWS4-HMAC-SHA256"),
+        ("X-Amz-Algorithm", ALGORITHM),
         ("X-Amz-Credential", &credential),
-        ("X-Amz-Date", &stamp),
+        ("X-Amz-Date", &scope.stamp),
         ("X-Amz-Expires", &expires),
         ("X-Amz-SignedHeaders", &names),
     ]);
     if let Some(token) = &key.session_token {
         query.push(("X-Amz-Security-Token", token.expose()));
     }
-    let mut query: Vec<_> = query.iter().map(|(k, v)| (escape(k, VALUE), escape(v, VALUE))).collect();
-    query.sort();
-    let query = query.iter().map(|(k, v)| format!("{k}={v}")).collect::<Vec<_>>().join("&");
+    let (path, query) = (escape(request.path, PATH), canonical_query(&query));
+    let signature = scope.signature(key, &format!("{}\n{path}\n{query}\n{}", request.method, canonical_headers(&headers, &names)));
+    format!("{}{path}?{query}&X-Amz-Signature={signature}", request.endpoint)
+}
 
-    let path = escape(request.path, PATH);
-    let headers: String = headers.iter().map(|(name, value)| format!("{name}:{value}\n")).collect();
-    let canonical = format!("{}\n{path}\n{query}\n{headers}\n{names}\nUNSIGNED-PAYLOAD", request.method);
-    let to_sign = format!("AWS4-HMAC-SHA256\n{stamp}\n{scope}\n{}", hex(&Sha256::digest(canonical.as_bytes())));
-    let mut signing_key = format!("AWS4{}", key.secret.expose()).into_bytes();
-    for part in [day, region, "s3", "aws4_request", &to_sign] {
-        signing_key = hmac(&signing_key, part);
+/// The URL without a signature, and the headers that carry it: the request needs them next to its own.
+pub(crate) fn sign_headers(request: &Request<'_>, key: &AccessKey, region: &str, now: OffsetDateTime) -> (String, Vec<(&'static str, String)>) {
+    let scope = Scope::new(region, now);
+    let mut added = vec![("x-amz-content-sha256", PAYLOAD.to_owned()), ("x-amz-date", scope.stamp.clone())];
+    if let Some(token) = &key.session_token {
+        added.push(("x-amz-security-token", token.expose().to_owned()));
     }
-    format!("{}{path}?{query}&X-Amz-Signature={}", request.endpoint, hex(&signing_key))
+    let mut headers = with_host(request);
+    headers.extend(added.iter().cloned());
+    headers.sort();
+    let names = names(&headers);
+    let (path, query) = (escape(request.path, PATH), canonical_query(request.query));
+    let signature = scope.signature(key, &format!("{}\n{path}\n{query}\n{}", request.method, canonical_headers(&headers, &names)));
+    let credential = format!("{}/{}", key.id.expose(), scope.text);
+    added.push(("authorization", format!("{ALGORITHM} Credential={credential},SignedHeaders={names},Signature={signature}")));
+    (format!("{}{path}?{query}", request.endpoint), added)
+}
+
+/// The day and region that a signature is good for.
+struct Scope<'a> {
+    stamp: String,
+    region: &'a str,
+    text: String,
+}
+
+impl<'a> Scope<'a> {
+    fn new(region: &'a str, now: OffsetDateTime) -> Self {
+        let now = now.to_offset(time::UtcOffset::UTC);
+        let stamp = now.format(format_description!("[year][month][day]T[hour][minute][second]Z")).expect("a valid format");
+        let text = format!("{}/{region}/s3/aws4_request", &stamp[..8]);
+        Self { stamp, region, text }
+    }
+
+    fn signature(&self, key: &AccessKey, canonical: &str) -> String {
+        let to_sign = format!("{ALGORITHM}\n{}\n{}\n{}", self.stamp, self.text, hex(&Sha256::digest(canonical.as_bytes())));
+        let mut signing_key = format!("AWS4{}", key.secret.expose()).into_bytes();
+        for part in [&self.stamp[..8], self.region, "s3", "aws4_request", &to_sign] {
+            signing_key = hmac(&signing_key, part);
+        }
+        hex(&signing_key)
+    }
+}
+
+fn with_host<'a>(request: &Request<'a>) -> Vec<(&'a str, String)> {
+    let mut headers = vec![("host", host(request.endpoint))];
+    headers.extend(request.headers.iter().map(|(name, value)| (*name, (*value).to_owned())));
+    headers.sort();
+    headers
+}
+
+fn names(headers: &[(&str, String)]) -> String {
+    headers.iter().map(|(name, _)| *name).collect::<Vec<_>>().join(";")
+}
+
+fn canonical_headers(headers: &[(&str, String)], names: &str) -> String {
+    let lines: String = headers.iter().map(|(name, value)| format!("{name}:{value}\n")).collect();
+    format!("{lines}\n{names}\n{PAYLOAD}")
+}
+
+fn canonical_query(query: &[(&str, &str)]) -> String {
+    let mut query: Vec<_> = query.iter().map(|(name, value)| (escape(name, VALUE), escape(value, VALUE))).collect();
+    query.sort();
+    query.iter().map(|(name, value)| format!("{name}={value}")).collect::<Vec<_>>().join("&")
 }
 
 /// What an HTTP client sends as `Host`: without the scheme's own port.
@@ -68,6 +118,11 @@ fn host(endpoint: &str) -> String {
     let (scheme, host) = endpoint.split_once("://").unwrap_or(("", endpoint));
     let default_port = if scheme == "https" { ":443" } else { ":80" };
     host.strip_suffix(default_port).unwrap_or(host).to_lowercase()
+}
+
+/// One value in a query string.
+pub(crate) fn escape_value(text: &str) -> String {
+    escape(text, VALUE)
 }
 
 fn escape(text: &str, keep: &'static AsciiSet) -> String {
@@ -107,5 +162,11 @@ mod tests {
             let url = presign(&request, key, "eu-west-1", now);
             assert_eq!(url.rsplit_once("&X-Amz-Signature=").unwrap().1, signature, "{url}");
         }
+        let headers = [("x-amz-meta-size", "12")];
+        let post = Request { method: "POST", endpoint: "http://127.0.0.1:9000", path: "/cache/pnpm/ab", query: &[("uploads", "")], headers: &headers };
+        let (url, added) = sign_headers(&post, &session, "eu-west-1", now);
+        assert_eq!(url, "http://127.0.0.1:9000/cache/pnpm/ab?uploads=");
+        let signature = "Signature=7d4415236a54183c3c77b0c52413e55b29f41f892427f798fbd2d028844a0378";
+        assert!(added.last().is_some_and(|(name, value)| *name == "authorization" && value.ends_with(signature)), "{added:?}");
     }
 }

@@ -209,7 +209,7 @@ def main(root):
         flag = ""
         if fresh is not None and r + inst >= fresh:
             flag = "  <-- SLOWER than fresh install"
-        stores.append(f"  store {d['tool']:<6} restore {fmt(r)} (+{fmt(inst)} install) vs fresh {fmt(fresh) if fresh is not None else 'n/a (run store.sh bench)'}{flag}")
+        stores.append(f"  store {d['tool']:<6} restore {fmt(r)} (+{fmt(inst)} install) vs fresh {fmt(fresh) if fresh is not None else 'n/a (run tt-cache store bench)'}{flag}")
     if stores:
         print("\n".join(stores))
     pi = gen / "state/pnpm-install.sec"

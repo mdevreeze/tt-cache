@@ -462,29 +462,10 @@ class R7_DotnetRefsAndCollisions(unittest.TestCase):
 
 
 class R8_StoresAndRepairOrder(unittest.TestCase):
-    def test_store_restores_share_one_deadline_and_run_in_parallel(self):
-        td = tempfile.TemporaryDirectory(prefix="tt-st-")
-        self.addCleanup(td.cleanup)
-        d = Path(td.name)
-        gen_dir = d / ".turboturbo"
-        (gen_dir / "state").mkdir(parents=True)
-        (gen_dir / "manifest.json").write_text(json.dumps({"locks": {"pnpm": ["a.lock"], "uv": ["b.lock"], "nuget": ["c.lock"]}}))
-        fake = d / "store.sh"
-        fake.write_text('#!/bin/sh\n[ "$2" = uv ] && { echo "export FAST_$2=1"; exit 0; }\nsleep 60\necho "export SLOW_$2=1"\n')
-        os.chmod(fake, 0o755)
-        env = dict(os.environ, TT_CACHE_STORE_SH=str(fake), TT_CACHE_STORE_RESTORE_BUDGET="2", TMPDIR=td.name)
-        t0 = time.time()
-        r = run("bash", str(REPO / "tt-cache/restore-stores.sh"), str(d), str(gen_dir), env=env)
-        el = time.time() - t0
-        self.assertLess(el, 6, f"three 60 s stores must cost one 2 s budget, took {el:.1f}s")
-        self.assertEqual(r.stdout.strip(), "export FAST_uv=1", "only restores that succeeded export their env")
-        env["TT_CACHE_STORE_RESTORE_BUDGET"] = "900"                         # the hard cap is 30 s (checked via the script text)
-        self.assertIn('[ "$B" -gt 30 ] && B=30', (REPO / "tt-cache/restore-stores.sh").read_text())
-
     def test_bin_tt_uses_the_shared_restore_and_never_serial_per_tool_timeouts(self):
         text = (REPO / "bin/tt-cache").read_text()
-        self.assertIn("restore-stores.sh", text)
-        self.assertNotIn('store.sh" restore', text)
+        self.assertEqual(text.count("store restore-all "), 1)
+        self.assertNotIn("$(store restore ", text)
 
     def test_invalid_artifacts_are_listed_prerequisites_first(self):
         # consumer "aaa" sorts BEFORE its producer "zzz": name order would repair the consumer first and fail on the corrupt producer
@@ -1229,40 +1210,6 @@ class F8_RootPackageWithEmptyWorkspace(unittest.TestCase):
         td, root = fixture_copy()
         self.addCleanup(td.cleanup)
         self.assertNotIn(".", [p.dir for p in gen.discover_js(gen.Ctx(root))])
-
-
-class F9_StoreBudget(unittest.TestCase):
-    def setup(self, body):
-        td = tempfile.TemporaryDirectory(prefix="tt-st0-")
-        self.addCleanup(td.cleanup)
-        d = Path(td.name)
-        gen_dir = d / ".turboturbo"
-        (gen_dir / "state").mkdir(parents=True)
-        (gen_dir / "manifest.json").write_text(json.dumps({"locks": {"pnpm": ["a.lock"], "uv": ["b.lock"], "nuget": ["c.lock"]}}))
-        fake = d / "store.sh"
-        fake.write_text(body)
-        os.chmod(fake, 0o755)
-        return d, gen_dir, fake
-
-    def test_budget_zero_skips_the_restores_instead_of_disabling_the_timeout(self):
-        d, gen_dir, fake = self.setup(f'#!/bin/sh\ntouch "{{}}/ran-$2"\nsleep 60\necho "export X_$2=1"\n'.replace("{}", "__D__"))
-        fake.write_text(fake.read_text().replace("__D__", str(d)))
-        for b in ("0", "00"):
-            env = dict(os.environ, TT_CACHE_STORE_SH=str(fake), TT_CACHE_STORE_RESTORE_BUDGET=b, TMPDIR=str(d))
-            t0 = time.time()
-            r = run("bash", str(REPO / "tt-cache/restore-stores.sh"), str(d), str(gen_dir), env=env)
-            self.assertLess(time.time() - t0, 5)
-            self.assertEqual((r.returncode, r.stdout), (0, ""))
-            self.assertEqual(list(d.glob("ran-*")), [], "no store may be started with budget 0")
-
-    def test_one_group_deadline_even_when_a_store_ignores_sigterm(self):
-        d, gen_dir, fake = self.setup('#!/bin/bash\ntrap "" TERM\nwhile :; do sleep 1; done\n')
-        env = dict(os.environ, TT_CACHE_STORE_SH=str(fake), TT_CACHE_STORE_RESTORE_BUDGET="1", TMPDIR=str(d))
-        t0 = time.time()
-        r = run("bash", str(REPO / "tt-cache/restore-stores.sh"), str(d), str(gen_dir), env=env)
-        el = time.time() - t0
-        self.assertLess(el, 5, f"three stuck stores must cost the one 1 s budget, took {el:.1f}s")
-        self.assertEqual(r.stdout, "")
 
 
 class Tester_NuGetSecretsNeverReachTheKey(unittest.TestCase):
@@ -3042,7 +2989,6 @@ class F8_WritesNeedTrustedCI(unittest.TestCase):
         self.assertFalse(self.trusted(TF_BUILD="True", BUILD_REASON="PullRequest"), "ADO PR without the fork flag")
         self.assertTrue(self.trusted(TF_BUILD="True", BUILD_REASON="PullRequest", SYSTEM_PULLREQUEST_ISFORK="False"))
         self.assertNotIn('"${TT_CACHE_WRITE:-0}" = 1 ] && tt_sas_can_write', (REPO / "tt-cache/sccache.env.sh").read_text())
-        self.assertIn("tt_trusted_ci", (REPO / "tt-cache/store.sh").read_text())
 
 
 class S3_CredentialsKeepTheTrustModel(unittest.TestCase):
@@ -5623,7 +5569,7 @@ case $2 in start) w=${{TT_CACHE_WRITE:-0}}; c=remote:r,local:rw; [ "$w" = 1 ] &&
                 log.write_text("")
                 w = "0" if revoke == "1" else writer
                 cache = "remote:rw" if w == "1" else "remote:r"
-                r = run("bash", "-uc", "GEN=" + str(d / "gen") + "\n" + body,
+                r = run("bash", "-uc", f"GEN={d}/gen SERVICE={fake}\n" + body,
                         env=dict(os.environ, TT_CACHE_WRITE=writer, REVOKE=revoke, TT_CACHE_HOME=td.name))
                 self.assertEqual(r.returncode, 0, r.stderr)
                 self.assertRegex(r.stdout, r"CHECK [0-9]+\n" if writer == "0" else "CHECK \n")

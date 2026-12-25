@@ -3,9 +3,24 @@ use std::{collections::BTreeMap, path::PathBuf, str::FromStr};
 /// The settings of this run, read once. An empty value counts as unset. Holds credentials, so it has no `Debug`.
 pub struct Env(BTreeMap<String, String>);
 
-/// What the cache service needs to know. Everything else in the environment stays behind.
+/// What the caches need to know. Everything else in the environment stays behind.
 const PREFIXES: [&str; 5] = ["TT_CACHE_", "AWS_", "GITHUB_", "SYSTEM_PULLREQUEST_", "TURBO_"];
-const NAMES: [&str; 5] = ["TF_BUILD", "BUILD_REASON", "HOME", "RUNNER_TEMP", "TMPDIR"];
+const NAMES: [&str; 13] = [
+    "TF_BUILD",
+    "BUILD_REASON",
+    "HOME",
+    "RUNNER_TEMP",
+    "TMPDIR",
+    // where the package managers keep their stores, and what changes the content of one
+    "npm_config_store_dir",
+    "UV_CACHE_DIR",
+    "NUGET_PACKAGES",
+    "UV_PYTHON_PREFERENCE",
+    "UV_COMPILE_BYTECODE",
+    "npm_config_node_linker",
+    "pnpm_config_node_linker",
+    "PNPM_NODE_LINKER",
+];
 
 impl Env {
     pub fn read() -> Self {
