@@ -9,15 +9,16 @@ CONTRACT (phase 3, round 6 - "Turborepo standard").  Keys come from declared inp
   * inplace   where a redirect does not work (js: dependencies are read at their real paths; a declared link command), the native
               command runs in the real project dir and writes its DECLARED outputs there, exactly like a native build / any Turborepo
               setup.  Before it runs: every output root is checked - no symlink on the way or inside, nothing git-tracked or
-              untracked-but-not-ignored in it - otherwise the task is refused (exit 1) and nothing runs.  Producers' outputs it reads
-              are placed at their real paths from VALIDATED artifacts, under the same guards.
+              untracked-but-not-ignored in it, no ignored file tt-cache did not create - otherwise the task is refused (exit 1)
+              and nothing runs.  Producers' outputs it reads are placed at their real paths from VALIDATED artifacts, under the
+              same guards.
   * `run` captures exactly the declared output globs into `.turboturbo/pkgs/<slug>/out/<task>/` (`files/<rel>.tt-blob` + `MANIFEST` with
     sha256/size/mode): the only thing Turbo caches and restores.  Secrets (name policy, `.npmrc` with credentials, token / private key
     content, also inside wheel/zip/tar archives) or a symlink in the outputs refuse the capture: the task is re-run uncached.
-  * shared build dirs (`.turboturbo/shared/<name>`, one per cargo workspace / dotnet configuration) are used one task at a time
+  * shared build dirs (`.turboturbo/local/node_modules/shared/<name>`, one per cargo workspace / dotnet configuration) are used one task at a time
     (flock on a lock file that is never deleted); the build runs in its own process group and every process of it (idle build
     servers excepted) has exited before the lock is released or the outputs are captured.
-  * `--materialize` publishes outputs to real paths and never overwrites anything.
+  * `--materialize` publishes outputs to real paths and replaces only files that tt-cache created.
 
   run <slug> <task>                  the wrapper: preflight, placement, steps, capture (exit 1 refused/fatal, 3 invalid dependency)
   check --run <summary.json> [--materialize]
@@ -35,6 +36,7 @@ import json
 import os
 import re
 import secrets as _rnd
+import shlex
 import shutil
 import signal
 import stat
@@ -45,10 +47,12 @@ import tarfile
 import threading
 import time
 import zipfile
+from pathlib import Path
 
 TT_CACHE_DIR = os.path.dirname(os.path.realpath(__file__))
 sys.path.insert(0, TT_CACHE_DIR)
 import docinclude  # noqa: E402
+from layout import HASHED, LOCAL  # noqa: E402
 
 with open(os.path.join(TT_CACHE_DIR, "policy.json")) as _f:
     POLICY = json.load(_f)     # ONE secret policy for inputs (gen.py), outputs, restores and materialization
@@ -61,7 +65,7 @@ ROOT_MARKS = None                                                   # (ROOT, its
 GEN = ROOT = GEN_NAME = None                                       # set by init(): <repo>/.turboturbo, <repo> (real paths)
 # idle build servers a build may leave behind in its process group: they write nothing once the build that used them has returned
 # (SDK 10 and later also start MSBuild as a program of its own, without `.dll`)
-IDLE_SERVERS = re.compile(r"VBCSCompiler|MSBuild(?:\.dll)? .*/nodemode:|sccache|turbo(?:\.exe)? .*daemon")
+IDLE_SERVERS = re.compile(r"VBCSCompiler|MSBuild(?:\.dll)? .*/nodemode:|turbo(?:\.exe)? .*daemon")
 PG_WAIT = float(os.environ.get("TT_CACHE_PG_WAIT", "60"))
 
 
@@ -80,7 +84,7 @@ class Invalid(Exception):
 def mark(phase):
     """a phase boundary for the run profile (state/profile.tsv: phase, epoch seconds; `tt-cache summary` prints it with TT_CACHE_PROFILE=1)"""
     try:
-        with open(os.path.join(GEN, "state", "profile.tsv"), "a", encoding="utf-8") as f:
+        with open(os.path.join(GEN, LOCAL, "state", "profile.tsv"), "a", encoding="utf-8") as f:
             f.write(f"{phase}\t{time.time():.3f}\n")
     except (OSError, TypeError):
         pass
@@ -375,25 +379,56 @@ def _cred_sub(m):
     return m.group(1) + q + REDACTED + q
 
 
+# a YAML key at the start of a line whose value goes on below it: `key: >`, `key: |`, nothing after the colon, or a quote left open
+YAML_CRED = re.compile(rb"(?i)^([ \t]*(?:-[ \t]+)*)[\"']?" + CRED_KEY + rb"[\"']?[ \t]*:(?:[ \t]+(.*))?$")
+YAML_BLOCK = re.compile(rb"(?:[!&]\S+[ \t]+)*[|>][-+0-9]*(?:[ \t]+#.*)?")
+YAML_NODE = re.compile(rb"[ \t]*(?:-(?:[ \t]|$)|[\"']?[A-Za-z0-9_.@/-]+[\"']?[ \t]*:(?:[ \t]|$))")
+
+
 class Redactor:
     """task output -> what Turbo sees (and caches as the task log): every token / private-key line is replaced"""
 
     def __init__(self):
         self.in_key = False
+        self.below = None                                        # (indentation of the key, kind) while its value goes on
 
     def line(self, b):
+        eol = b"\n" if b.endswith(b"\n") else b""
         if self.in_key:
             if b"-----END" in b:
                 self.in_key = False
-            return REDACTED + (b"\n" if b.endswith(b"\n") else b"")
+            return REDACTED + eol
+        if self.below:
+            depth, kind = self.below
+            if not b.strip():
+                return b
+            if len(b) - len(b.lstrip(b" \t")) > depth and not (kind == b"" and YAML_NODE.match(b)):
+                if kind in (b'"', b"'") and kind in b:
+                    self.below = None
+                elif kind == b"":
+                    self.below = (depth, b">")                   # its first line was no mapping or list: the rest is the value too
+                return REDACTED + eol
+            self.below = None
         if PEM_BEGIN.search(b):
             self.in_key = b"-----END" not in b
-            return REDACTED + (b"\n" if b.endswith(b"\n") else b"")
+            return REDACTED + eol
         if any(m in b for m in LEAK_MARKS):
             for r in LEAKS:
                 b = r.sub(REDACTED, b)
         low = b.lower()
         if any(m in low for m in LOG_MARKS):
+            if m := YAML_CRED.match(b.rstrip(b"\r\n")):
+                value = (m.group(2) or b"").strip()
+                q = value[:1] if value[:1] in (b'"', b"'") else b""
+                if not value or value.startswith(b"#"):
+                    self.below = (len(m.group(1)), b"")
+                    return b
+                if YAML_BLOCK.fullmatch(value):
+                    self.below = (len(m.group(1)), b">")
+                    return b
+                if q and q not in value[1:]:
+                    self.below = (len(m.group(1)), q)
+                    return b[:m.start(2)] + REDACTED + eol
             for r in LOG_CREDS:
                 b = r.sub(_cred_sub, b)
         return b
@@ -579,6 +614,11 @@ def wipe_child(dfd, name):
         os.unlink(name, dir_fd=dfd)
 
 
+def local_fd(*parts, create=False):
+    """a directory below .turboturbo/local/node_modules (layout.py)"""
+    return gen_fd(*LOCAL.split("/"), *parts, create=create)
+
+
 def gen_fd(*parts, create=False):
     root = open_root()
     try:
@@ -614,7 +654,7 @@ def optional_of(slug, task):
 
 def runtime_reason(slug, task):
     try:
-        with open(os.path.join(GEN, "state", "uncached.json")) as f:
+        with open(os.path.join(GEN, LOCAL, "state", "uncached.json")) as f:
             return json.load(f).get(f"@tt-cache/{slug}#{task}")
     except (OSError, ValueError, AttributeError):
         return None
@@ -629,7 +669,7 @@ def dev_build(slug, task):
     """the developer-mode entry of this build (state/dev.json, decided by `tt-cache run`: gen.py dev_builds), else None.  Only a build that
     is uncached in this run counts: an incremental result must never be captured for the cache"""
     try:
-        with open(os.path.join(GEN, "state", "dev.json")) as f:
+        with open(os.path.join(GEN, LOCAL, "state", "dev.json")) as f:
             e = json.load(f).get(slug)
     except (OSError, ValueError, AttributeError):
         return None
@@ -699,7 +739,7 @@ def in_place_restore(r):
 
 
 def refused_now(slug, task):
-    return os.path.isfile(os.path.join(GEN, "state", "refused", f"{slug}.{task}"))
+    return os.path.isfile(os.path.join(GEN, LOCAL, "state", "refused", f"{slug}.{task}"))
 
 
 # ------------------------------------------------------------------------------------------------ tree walking
@@ -775,6 +815,23 @@ def internal_target(text, rel, roots):
     return None
 
 
+def link_text(root_fd, rel):
+    """what the symlink at `rel` says, or None"""
+    try:
+        pfd, name = _parent(root_fd, rel)
+        try:
+            return os.readlink(name, dir_fd=pfd)
+        finally:
+            os.close(pfd)
+    except (OSError, Fatal):
+        return None
+
+
+def in_checkout(root_fd, rel):
+    """is `rel` a relative symlink that names a place inside the checkout?"""
+    return internal_target(link_text(root_fd, rel), rel, [""]) is not None
+
+
 def link_target(src_fd, rel, roots):
     """an internal link (see internal_target) to a regular file -> (target rel, its stat); else None.  Read, never followed."""
     parts = rel.split("/")
@@ -800,15 +857,18 @@ def link_target(src_fd, rel, roots):
 
 def collect(src_fd, globs, links=None, optional=()):
     """declared output globs -> {rel: st}.  Every glob not in `optional` must match; a symlink is a Refused capture, a special file is fatal.
-    `links` (a dict, the uncached handoff only): an internal relative link to a regular file is let through as {rel: target}."""
+    `links` (a dict, the uncached handoff only): a relative link to a regular file of the checkout is let through as {rel: target}; one
+    to a directory of the checkout, or to nothing, is left out."""
     found = {}
-    roots = out_roots(globs)
     for g, hits in matching_files(src_fd, globs).items():
         for rel, st in hits:
             if stat.S_ISLNK(st.st_mode) and links is not None:
-                hit = link_target(src_fd, rel, roots)
+                hit = link_target(src_fd, rel, [""])
                 if hit:
                     links[rel], found[rel] = hit[0], hit[1]
+                    continue
+                if in_checkout(src_fd, rel):
+                    log(f"{rel} is a link to a directory or to nothing: a task that reads a copy of these outputs does not get it")
                     continue
             if stat.S_ISLNK(st.st_mode):
                 raise Refused(f"symlink in outputs: {rel}")
@@ -893,7 +953,7 @@ def capture(slug, task, src, ms, pre=None, foreign=(), handoff=False):
         links = {} if handoff else None                          # the handoff lets internal relative links through (as copies)
         files = produced(src_fd, globs, pre, foreign, links, optional)
         if not files and set(globs) - optional:
-            raise Fatal("the declared outputs hold nothing this task produced")
+            raise (Refused if handoff else Fatal)("the declared outputs hold nothing this task produced")
         if not private:
             why = generated_include(slug, src_fd, files)
             if why:
@@ -985,7 +1045,7 @@ def capture(slug, task, src, ms, pre=None, foreign=(), handoff=False):
 def unseen_generated(project):
     """no portable pdb: did the compile cache of this run find out that `project` has no generated source to worry about?  It knows the
     generators, and stores nothing when it cannot tell (tt-dotnet/TtCompileCache.cs)"""
-    d = os.path.join(GEN, "state", "dncache", "events")
+    d = os.path.join(GEN, LOCAL, "state", "dncache", "events")
     node, kinds = os.path.join(ROOT, project) + "|", set()
     for n in os.listdir(d) if os.path.isdir(d) else []:
         with open(os.path.join(d, n), encoding="utf-8", errors="replace") as f:
@@ -1070,7 +1130,7 @@ def recompile_docs(slug, shared_dir):
     """MSBuild does not know the files an <include> documentation comment reads, so on top of an earlier obj/ it would keep the old
     documentation.  Age that file: an output older than its inputs makes MSBuild compile again.  Nothing is deleted or rewritten"""
     try:
-        with open(os.path.join(GEN, "state", "docobj.json")) as f:
+        with open(os.path.join(GEN, LOCAL, "state", "docobj.json")) as f:
             dirs = json.load(f)[slug]
     except (OSError, ValueError, KeyError):
         return
@@ -1111,7 +1171,7 @@ def secret_sources(slug, task):
 
 def record_refusal(slug, task, why):
     """read by `tt-cache run`, which re-runs the task uncached (Turbo `cache: false`, nothing captured)"""
-    d = os.path.join(GEN, "state", "refused")
+    d = os.path.join(GEN, LOCAL, "state", "refused")
     os.makedirs(d, exist_ok=True)
     with open(os.path.join(d, f"{slug}.{task}"), "w") as f:
         f.write(why + "\n")
@@ -1128,8 +1188,9 @@ def out_roots(globs):
     return sorted(set(r for r in res if r))
 
 
-def no_link_on_the_way(rel):
-    """refuse a symlink (or non-directory) among the existing components of repo-relative `rel`, and below it if it is a directory"""
+def no_link_on_the_way(rel, ours=()):
+    """refuse a symlink (or non-directory) among the existing components of repo-relative `rel`, and below it if it is a directory.
+    `ours`: links the producer's build made, which its consumers only read"""
     root = open_root()
     try:
         parts = rel.split("/")
@@ -1147,7 +1208,7 @@ def no_link_on_the_way(rel):
                         os.close(fd)
                         fd = sub
                         for r, s in scan(fd, ""):
-                            if stat.S_ISLNK(s.st_mode) and internal_target(os.readlink(r, dir_fd=fd), f"{rel}/{r}", [rel]) is None:
+                            if stat.S_ISLNK(s.st_mode) and f"{rel}/{r}" not in ours and internal_target(os.readlink(r, dir_fd=fd), f"{rel}/{r}", [rel]) is None:
                                 raise Fatal(f"{rel}/{r} is a symlink: tt-cache never builds or restores through one")
                     return
                 if not stat.S_ISDIR(st.st_mode):
@@ -1163,10 +1224,10 @@ def no_link_on_the_way(rel):
         os.close(root)
 
 
-def preflight(roots):
+def preflight(roots, ours=()):
     """an in-place task writes only build products: refuse symlinks and user-owned files (tracked / not ignored) under its outputs"""
     for r in roots:
-        no_link_on_the_way(r)
+        no_link_on_the_way(r, ours)
     own = owned_under(roots)
     if own:
         raise Fatal(f"{sorted(own)[0]} is a user-owned file (git-tracked or not ignored) inside a declared output: tt-cache will not let "
@@ -1265,11 +1326,12 @@ def content_digests(root, rels, sync=False):
 
 class Ledger:
     """files tt-cache created in the checkout (in-place outputs its tasks produced, producer artifacts it placed): state/created.json,
-    {rel: {owner: "slug#task", dev, ino, mode, size, mtime_ns, ctime_ns, sha256}}, read-modify-write under a lock.  tt-cache deletes or replaces a file in the
+    {rel: {owner: "slug#task", dev, ino, mode, size, mtime_ns, ctime_ns, sha256}}, for a symlink `link` (its text) in place of
+    sha256, read-modify-write under a lock.  tt-cache deletes or replaces a file in the
     checkout only when it is listed here AND still is that very file (identity, mode and digest): anything else is not tt-cache's."""
 
     def __init__(self):
-        self.sfd = gen_fd("state", create=True)
+        self.sfd = local_fd("state", create=True)
         self.lfd = os.open("created.lock", os.O_WRONLY | os.O_CREAT | os.O_NOFOLLOW | os.O_CLOEXEC, 0o600, dir_fd=self.sfd)
         self.d, self.dirty = {}, False
 
@@ -1344,6 +1406,32 @@ class Ledger:
             self.d[rel] = dict(cur, owner=owner)
             self.dirty = True
 
+    def record_link(self, rel, owner, pfd, name):
+        st = lstat_at(pfd, name)
+        if st is not None and stat.S_ISLNK(st.st_mode):
+            self.d[rel] = dict(_ident(st), link=os.readlink(name, dir_fd=pfd), owner=owner)
+            self.dirty = True
+
+    def links(self, root, owner):
+        """the symlinks this task's build made that are still exactly as it made them"""
+        out = set()
+        for rel in self.owned_by(owner):
+            e = self.d[rel]
+            if "link" not in e:
+                continue
+            try:
+                pfd, name = _parent(root, rel)
+            except (OSError, Fatal):
+                continue
+            try:
+                st = lstat_at(pfd, name)
+                if st is not None and stat.S_ISLNK(st.st_mode) and all(_ident(st)[k] == e.get(k) for k in self.KEYS) \
+                        and os.readlink(name, dir_fd=pfd) == e["link"]:
+                    out.add(rel)
+            finally:
+                os.close(pfd)
+        return out
+
     def drop(self, rel):
         if self.d.pop(rel, None) is not None:
             self.dirty = True
@@ -1397,8 +1485,8 @@ def place(restores):
     """outputs of the producers an in-place task reads at their real paths, from VALIDATED artifacts: missing files are created
     (exclusive), identical ones left alone, different ones replaced atomically ONLY if tt-cache created them (Ledger); a different file tt-cache
     did not create is a collision: reported, left untouched, the task fails.  Never through a symlink.  Placed files stay owned by
-    the producer (its next run cleans them; a consumer never captures them)."""
-    root = open_root()
+    the producer (its next run cleans them; a consumer never captures them).  Returns the paths that are the producers'."""
+    root, theirs = open_root(), set()
     try:
         with Ledger() as led:
             for r in restores:
@@ -1407,7 +1495,9 @@ def place(restores):
                 owner = f"{ds}#{dt}"
                 try:
                     files = only(a.load(), r)
-                    preflight(out_roots(globs_of(ds, dt)))
+                    links = led.links(root, owner)
+                    preflight(out_roots(globs_of(ds, dt)), links)
+                    theirs.update(files)
                     now_owned = owned_under(sorted(files))
                     dirs = {}
                     try:
@@ -1418,6 +1508,8 @@ def place(restores):
                                 dirs[key] = open_chain(root, parts[:-1], create=True)
                             pfd, name = dirs[key], parts[-1]
                             st = lstat_at(pfd, name)
+                            if rel in links:                     # the producer built in place: its link is there, the copy is for views
+                                continue
                             if st is not None and stat.S_ISREG(st.st_mode) and st.st_size == size and sha_at(pfd, name) == sha:
                                 continue
                             if st is not None and (rel in now_owned or not led.ours(rel, pfd, name)):
@@ -1446,6 +1538,25 @@ def place(restores):
                             os.close(d)
                 finally:
                     a.close()
+    finally:
+        os.close(root)
+    return theirs
+
+
+def drop_links(slug, task):
+    """remove the symlinks an earlier in-place build of this task made, before preflight looks: the task would be refused for its own
+    output, also in the uncached retry that such a link causes"""
+    root = open_root()
+    try:
+        with Ledger() as led:
+            mine = led.links(root, f"{slug}#{task}")
+            for rel in mine - owned_under(sorted(mine)):
+                pfd, name = _parent(root, rel)
+                try:
+                    os.unlink(name, dir_fd=pfd)
+                finally:
+                    os.close(pfd)
+                led.drop(rel)
     finally:
         os.close(root)
 
@@ -1486,25 +1597,83 @@ def clean_previous(slug, task):
 
 
 def record_created(slug, task, pre):
-    """after an in-place run: the declared outputs that were not there before the steps ran are tt-cache's (its build created them)"""
+    """after an in-place run, also a failed one: whatever is at the declared outputs and was not there before the steps ran is tt-cache's
+    (its build created it).  Without this the next run would take the leftovers of a failed build for the user's files"""
     owner = f"{slug}#{task}"
     root = open_root()
     try:
         with Ledger() as led:
-            links = {}
-            try:
-                files = produced(root, globs_of(slug, task), None, led.foreign(owner), links)
-            except (Fatal, OSError):
-                return
-            todo = [rel for rel in sorted(files) if rel not in (pre or {}) and rel not in links]   # there before: the build may
-            dig = content_digests(root, todo)                                                    # have rewritten it, not tt-cache's
+            foreign, files, links = led.foreign(owner), set(), set()
+            globs = globs_of(slug, task)
+            for g in globs:
+                try:
+                    for rel, st in matching_files(root, [g])[g]:
+                        if rel not in (pre or {}) and rel not in foreign:      # there before: the build may have rewritten it, not tt-cache's
+                            (links if stat.S_ISLNK(st.st_mode) else files).add(rel)
+                except (Fatal, OSError):
+                    links.update(r for r in out_roots([g]) if link_text(root, r) is not None)      # the output folder itself is a link
+            dig = content_digests(root, sorted(files))
             for rel, cur in per_file_in_dirs(root, sorted(dig), lambda rel, pfd, name: None if pfd is None
                                               else led.ident(pfd, name)):
                 if cur is not None and cur == dig[rel][0]:       # unchanged while it was hashed
                     led.d[rel] = dict(cur, sha256=dig[rel][1], owner=owner)
                     led.dirty = True
+            for rel in sorted(links):
+                pfd, name = _parent(root, rel)
+                try:
+                    led.record_link(rel, owner, pfd, name)
+                finally:
+                    os.close(pfd)
     finally:
         os.close(root)
+    building(slug, task).unlink(missing_ok=True)
+
+
+def building(slug, task, d="building"):
+    """there while the steps of an in-place task run: the paths at its outputs that are not its own.  `killed`: of an earlier run that did
+    not live to call adopt_interrupted"""
+    return Path(GEN, LOCAL, "state", d, f"{slug}.{task}")
+
+
+def set_killed_aside():
+    """the start of a run: a task that an earlier run left unfinished may have written its outputs, but the user can have added files since.
+    Nothing is taken for tt-cache's, the refusal only says what may have happened"""
+    d = Path(GEN, LOCAL, "state", "building")
+    for f in d.iterdir() if d.is_dir() else []:
+        (d.parent / "killed").mkdir(exist_ok=True)
+        f.replace(d.parent / "killed" / f.name)
+
+
+def adopt_interrupted():
+    """the end of a run, with every process gone and the lock still held: what a killed task wrote is recorded as tt-cache's"""
+    d = Path(GEN, LOCAL, "state", "building")
+    for f in sorted(d.iterdir()) if d.is_dir() else []:
+        slug, _, task = f.name.rpartition(".")
+        try:
+            record_created(slug, task, dict.fromkeys(json.loads(f.read_text())))
+        except (Fatal, OSError, ValueError, TypeError) as e:
+            log(f"{slug}#{task}: cannot record what the interrupted build wrote ({e})")
+
+
+def installed(when):
+    """around `pnpm install`: a `prepare` script can build into the declared outputs.  What it made is tt-cache's, like a build's"""
+    save = Path(GEN, LOCAL, "state", "install.json")
+    if when == "before":
+        tasks = []
+        for slug in sorted(os.listdir(os.path.join(GEN, "pkgs"))):
+            try:
+                c = cfg(slug)
+                tasks += [(slug, t) for t in sorted(c["outputs"], key=lambda t: TASK_ORDER.get(t, 9))
+                          if c["lang"] == "js" and c["outputs"][t] and c["modes"].get(t) == "inplace"]
+            except (Fatal, KeyError):
+                continue
+        save.parent.mkdir(parents=True, exist_ok=True)
+        save.write_text(json.dumps([[s, t, dev_outputs(s, t)] for s, t in tasks]))
+    else:
+        for slug, task, before in json.loads(save.read_text()):
+            record_dev(slug, task, before)
+        save.unlink()
+    return 0
 
 
 def dev_outputs(slug, task):
@@ -1579,10 +1748,18 @@ def _children(pid):
     return kids
 
 
+def idle_command(argv):
+    """is this the command line of an idle build server?  sccache starts its server as itself without arguments; `sccache rustc ...` is
+    a compile, and any other process may have the word in a path"""
+    if os.path.basename(argv[0]) == "sccache" and argv[1:] in ([], ["--start-server"]):
+        return True
+    return bool(IDLE_SERVERS.search(" ".join(argv)))
+
+
 def _idle_server(pid):
     try:
         with open(f"/proc/{pid}/cmdline", "rb") as f:
-            return bool(IDLE_SERVERS.search(f.read().replace(b"\0", b" ").decode("utf-8", "replace")))
+            return idle_command(f.read().decode("utf-8", "replace").rstrip("\0").split("\0"))
     except OSError:
         return False
 
@@ -1590,7 +1767,7 @@ def _idle_server(pid):
 def _registered_idle():
     """PIDs that registered themselves as non-writers (the cache watchdog: `echo $BASHPID > "$TT_CACHE_IDLE_DIR/$BASHPID"`)"""
     try:
-        return {int(n) for n in os.listdir(os.path.join(GEN, "state", "idle")) if n.isdigit()}
+        return {int(n) for n in os.listdir(os.path.join(GEN, LOCAL, "state", "idle")) if n.isdigit()}
     except (OSError, TypeError):
         return set()
 
@@ -1715,7 +1892,7 @@ def cargo_bins(w, s):
     """copy the binaries THIS cargo build produced from the shared target dir $S (debug/, or <triple>/debug/ with CARGO_BUILD_TARGET) to the task's own dir $W: the `executable` of every
     compiler-artifact message of this package in $W/cargo.json (cargo reports up-to-date ones too).  A stale binary another build left in $S
     is in no message; a binary that is not a declared output is an error, never silently left out of the cache entry."""
-    slug = os.path.relpath(w, os.path.join(GEN, "pkgs")).split(os.sep)[0]
+    slug = os.path.relpath(w, os.path.join(GEN, LOCAL, "pkgs")).split(os.sep)[0]
     outs = {os.path.basename(o): o for o in globs_of(slug, "build")}
     manifest = os.path.realpath(os.path.join(ROOT, cfg(slug)["dir"], "Cargo.toml"))
     top = os.path.realpath(s)
@@ -1757,20 +1934,22 @@ def cmd_run(slug, task):
     subreaper()
     signal.signal(signal.SIGTERM, _term)
     if mode == "inplace":
-        unprotect(slug, task)                                    # an interrupted earlier run: put back what it protected
+        unprotect(slug, task)                                    # a killed run of an older tt-cache: put back what it overwrote
+        drop_links(slug, task)
         preflight(out_roots(globs))
     dev = dev_build(slug, task) if mode == "inplace" else None
     if dev is not None:
         log(f"{slug}#{task}: developer mode: existing bin/ and obj/ are kept, MSBuild decides what to build")
     elif mode == "inplace":
         clean_previous(slug, task)
-    pkg = gen_fd("pkgs", slug)
+    pkg, scratch = gen_fd("pkgs", slug), local_fd("pkgs", slug, create=True)
     try:
         wipe_sub(pkg, "out", task)
-        os.close(fresh_dir(pkg, "work", task, 0o700))
+        os.close(fresh_dir(scratch, "work", task, 0o700))
     finally:
         os.close(pkg)
-    w = os.path.join(GEN, "pkgs", slug, "work", task)
+        os.close(scratch)
+    w = os.path.join(GEN, LOCAL, "pkgs", slug, "work", task)
     env = dict(os.environ, W=w, R=ROOT)
     for v in ("TT_CACHE_DOTNET_COMMIT_FLAGS", "TT_CACHE_MSBUILD_SERVER", "TT_CACHE_MSBUILD_REUSE"):      # see DOTNET_COMMIT_FLAGS, MSBUILD_SERVER in gen.py
         env.pop(v, None)
@@ -1799,27 +1978,30 @@ def cmd_run(slug, task):
             a.close()
         dep = "DEP_" + re.sub("[^A-Z0-9]", "_", f"{ds}_{dt}".upper())
         env["TT_CACHE_" + dep] = env["TT_" + dep] = view          # TT_DEP_*: the name before the command was renamed
-    if restores:
-        place(restores)
-    # after placement: placed files are never this task's outputs.  Developer mode: the existing outputs ARE this build's
-    pre = snapshot(globs) if mode == "inplace" and dev is None else None
-    before = dev_outputs(slug, task) if dev is not None else None
     cwd = os.path.join(ROOT, c["cwd"][task])
     shared = c.get("shared", {}).get(task)
-    hit = collisions(slug, task, globs) if mode == "inplace" and dev is None else []
-    if hit:
-        protect(slug, task, hit)                                 # tt-foreign files at the output paths: kept safe across the build
-    mark(f"{slug}#{task}: steps")
+    pre = before = None
     try:
+        placed = place(restores) if restores else set()
+        if dev is not None:                                      # developer mode: the existing outputs ARE this build's
+            before = dev_outputs(slug, task)
+        elif mode == "inplace":
+            refuse_collisions(slug, task, collisions(slug, task, globs, placed))
+            pre = snapshot(globs)                                # after placement: placed files are never this task's outputs
+            f = building(slug, task)
+            f.parent.mkdir(parents=True, exist_ok=True)
+            f.write_text(json.dumps(sorted(pre)))
+            building(slug, task, "killed").unlink(missing_ok=True)
+        mark(f"{slug}#{task}: steps")
         if shared:
-            sfd = gen_fd("shared", create=True)
+            sfd = local_fd("shared", create=True)
             try:
                 os.close(open_dir(sfd, shared, create=True))
-                env["S"] = os.path.join(GEN, "shared", shared)
+                env["S"] = os.path.join(GEN, LOCAL, "shared", shared)
                 with Lock(sfd, shared + ".lock"):
                     recompile_docs(slug, env["S"])
                     rc = run_steps(cwd, c["steps"][task], env)
-                    rc = after_build(slug, task, mode, w, t0, pre, rc, hit)
+                    rc = after_build(slug, task, mode, w, t0, pre, rc)
             finally:
                 os.close(sfd)
         else:
@@ -1829,22 +2011,32 @@ def cmd_run(slug, task):
             if dev is not None:                                  # also after a failed build: what it did write is tt-cache's
                 mark(f"{slug}#{task}: ledger (outputs this build changed)")
                 record_dev(slug, task, before)
-            rc = after_build(slug, task, mode, w, t0, pre, rc, hit, dev is not None)
+            rc = after_build(slug, task, mode, w, t0, pre, rc, dev is not None)
     finally:
-        if hit:
-            unprotect(slug, task)
-        pkg = gen_fd("pkgs", slug)
+        scratch = local_fd("pkgs", slug)
         try:
-            wipe_sub(pkg, "work", task)
+            wipe_sub(scratch, "work", task)
         finally:
-            os.close(pkg)
+            os.close(scratch)
         mark(f"{slug}#{task}: done")
     return rc
 
 
-def collisions(slug, task, globs):
+def refuse_collisions(slug, task, hit):
+    """the user's files are never saved and put back around a build: a killed run would leave them overwritten"""
+    if not hit:
+        return
+    roots = [r for r in out_roots(globs_of(slug, task)) if any(h == r or h.startswith(r + "/") for h in hit)]
+    more = f" and {len(hit) - 1} more" if len(hit) > 1 else ""
+    left = " A run that was killed may have left them." if building(slug, task, "killed").exists() else ""
+    raise Fatal(f"COLLISION {hit[0]}{more}: already in the output folder of {slug}#{task}, and tt-cache did not create it.{left} Nothing was "
+                f"built or changed. If this is old build output, delete it and run again: rm -r -- {shlex.join(roots[:5])}"
+                + (" ..." if len(roots) > 5 else ""))
+
+
+def collisions(slug, task, globs, placed=()):
     """in-place, after clean_previous and placement: files already at the declared output paths that tt-cache did not create (the
-    ledger lists neither this task nor a producer placing there) - a native build would overwrite them.  Internal relative
+    ledger lists neither this task nor another one, and no producer `placed` them) - a native build would overwrite them.  Internal relative
     links (build products, never followed) are not counted."""
     roots = out_roots(globs)
     root = open_root()
@@ -1857,7 +2049,7 @@ def collisions(slug, task, globs):
             return []
         res = set()
         for rel, st in (x for v in hits.values() for x in v):
-            if rel in theirs:
+            if rel in theirs or rel in placed:
                 continue
             if stat.S_ISLNK(st.st_mode):
                 parts = rel.split("/")
@@ -1876,34 +2068,13 @@ def collisions(slug, task, globs):
         os.close(root)
 
 
-def _protect_dir(slug, task, create=False):
-    return gen_fd("state", "protect", f"{slug}.{task}", create=create)
-
-
-def protect(slug, task, rels):
-    """copy every file tt-cache did not create at the output paths into state/protect/<slug>.<task>/ (tool-owned) BEFORE the build runs"""
-    root = open_root()
-    pfd = _protect_dir(slug, task, create=True)
-    idx = {}
-    try:
-        for i, rel in enumerate(rels):
-            try:
-                with os.fdopen(open_src(root, rel), "rb") as f:
-                    st = os.fstat(f.fileno())
-                    if not stat.S_ISREG(st.st_mode):
-                        continue
-                    idx[rel] = {"blob": str(i), "sha256": write_new(pfd, str(i), chunks(f), 0o600), "mode": stat.S_IMODE(st.st_mode)}
-            except (Refused, OSError):
-                continue
-        write_new(pfd, "index.json", iter([json.dumps(idx).encode()]), 0o600)
-    finally:
-        os.close(pfd)
-        os.close(root)
+def _protect_dir(slug, task):
+    return local_fd("state", "protect", f"{slug}.{task}")
 
 
 def unprotect(slug, task):
-    """after the build (or at the start of the next one, if it was interrupted): every protected file the build changed is put
-    back byte for byte (temp file beside it + rename) and reported; returns those paths.  The backup is then removed."""
+    """until 2026-12-25 tt-cache saved a user's files at the output paths, let the build overwrite them and put them back.  A backup that a
+    killed run left is put back byte for byte (temp file beside it + rename) and reported; returns those paths."""
     try:
         pfd = _protect_dir(slug, task)
     except (FileNotFoundError, Fatal):
@@ -1938,41 +2109,23 @@ def unprotect(slug, task):
     finally:
         os.close(root)
         os.close(pfd)
-    sfd = gen_fd("state", "protect")
+    sfd = local_fd("state", "protect")
     try:
         wipe_child(sfd, f"{slug}.{task}")
     finally:
         os.close(sfd)
     for rel in bad:
-        log(f"COLLISION {rel}: the build wrote over a file tt-cache did not create: your version is restored and left in place")
+        log(f"COLLISION {rel}: an interrupted build wrote over a file tt-cache did not create: your version is restored")
     return bad
 
 
-def after_build(slug, task, mode, w, t0, pre, rc, hit, dev=False):
+def after_build(slug, task, mode, w, t0, pre, rc, dev=False):
     mark(f"{slug}#{task}: capture outputs")
-    clash = unprotect(slug, task) if hit else []
-    if clash:                                                    # the build's version of those paths is never captured
-        if not refused_now(slug, task):
-            record_refusal(slug, task, f"COLLISION at {len(clash)} output path(s), e.g. {clash[0]}")
-            return 1
-        pre = dict(pre or {})
-        root = open_root()
-        try:
-            for rel in clash:
-                parts = rel.split("/")
-                try:
-                    dfd = open_chain(root, parts[:-1])
-                    try:
-                        st = lstat_at(dfd, parts[-1])
-                        if st is not None:
-                            pre[rel] = (st.st_ino, st.st_mtime_ns, st.st_size)   # restored: unchanged since "before" => not captured
-                    finally:
-                        os.close(dfd)
-                except (OSError, Fatal):
-                    pass
-        finally:
-            os.close(root)
-    return finish(slug, task, mode, w, t0, pre, dev) if rc == 0 else rc
+    if rc == 0:
+        return finish(slug, task, mode, w, t0, pre, dev)
+    if mode == "inplace" and not dev:
+        record_created(slug, task, pre)
+    return rc
 
 
 def finish(slug, task, mode, w, t0, pre=None, dev=False):
@@ -2172,57 +2325,70 @@ def load_artifact(slug, task, deep=True):
 
 # ------------------------------------------------------------------------------------------------ materialize (opt-in)
 def materialize(arts):
-    """publish validated artifacts to their real paths WITHOUT ever overwriting: a file that does not exist yet is created
-    (exclusive, atomic), a byte-identical one is accepted, anything else is a collision that is reported and left alone."""
+    """publish validated artifacts to their real paths WITHOUT ever overwriting a user's file: one that does not exist yet is created
+    (exclusive, atomic), a byte-identical one is accepted, one that tt-cache created and nobody changed (Ledger) is replaced, anything
+    else is a collision that is reported and left alone."""
     root_fd = open_root()
     res = {"written": [], "same": [], "collisions": []}
     dirs = {}
     try:
-        for slug, task in arts:
-            a = Art(slug, task)
-            try:
-                files = a.load()
-                own = tracked(files)
-                for rel, (sha, size, mode) in sorted(files.items()):
-                    parts = rel.split("/")
-                    name = parts[-1]
-                    if rel in own:
-                        res["collisions"].append((rel, "git-tracked (owned) file"))
-                        continue
-                    key = "/".join(parts[:-1])
-                    try:
-                        if key not in dirs:
-                            dirs[key] = open_chain(root_fd, parts[:-1])
-                        pfd = dirs[key]
-                    except FileNotFoundError:
-                        try:
-                            pfd = dirs[key] = open_chain(root_fd, parts[:-1], create=True)
-                        except (Fatal, OSError) as e:
-                            res["collisions"].append((rel, f"cannot create its directory ({e})"))
+        with Ledger() as led:
+            for slug, task in arts:
+                a = Art(slug, task)
+                try:
+                    files = a.load()
+                    own = tracked(files)
+                    for rel, (sha, size, mode) in sorted(files.items()):
+                        parts = rel.split("/")
+                        name = parts[-1]
+                        if rel in own:
+                            res["collisions"].append((rel, "git-tracked (owned) file"))
                             continue
-                    except (Fatal, NotADirectoryError) as e:
-                        res["collisions"].append((rel, f"symlink or non-directory in the path ({e})"))
-                        continue
-                    st = lstat_at(pfd, name)
-                    if st is not None:
-                        same = stat.S_ISREG(st.st_mode) and st.st_size == size and sha_at(pfd, name) == sha
-                        (res["same"] if same else res["collisions"]).append((rel, "") if same else (rel, "exists with different content (or is not a plain file)"))
-                        continue
-                    tmp = tmp_name(name)
-                    with a.open_file(rel) as bf:
-                        dig = write_new(pfd, tmp, chunks(bf), mode)
-                    try:
-                        if dig != sha:
-                            raise Invalid(f"{slug}#{task}: {rel} changed while materializing (sha256 mismatch)")
+                        key = "/".join(parts[:-1])
                         try:
-                            os.link(tmp, name, src_dir_fd=pfd, dst_dir_fd=pfd, follow_symlinks=False)   # fails if it exists: no overwrite
-                            res["written"].append((rel, ""))
-                        except FileExistsError:
-                            res["collisions"].append((rel, "appeared while materializing"))
-                    finally:
-                        os.unlink(tmp, dir_fd=pfd)
-            finally:
-                a.close()
+                            if key not in dirs:
+                                dirs[key] = open_chain(root_fd, parts[:-1])
+                            pfd = dirs[key]
+                        except FileNotFoundError:
+                            try:
+                                pfd = dirs[key] = open_chain(root_fd, parts[:-1], create=True)
+                            except (Fatal, OSError) as e:
+                                res["collisions"].append((rel, f"cannot create its directory ({e})"))
+                                continue
+                        except (Fatal, NotADirectoryError) as e:
+                            res["collisions"].append((rel, f"symlink or non-directory in the path ({e})"))
+                            continue
+                        st = lstat_at(pfd, name)
+                        if st is not None:
+                            if stat.S_ISREG(st.st_mode) and st.st_size == size and sha_at(pfd, name) == sha:
+                                res["same"].append((rel, ""))
+                                continue
+                            if not led.ours(rel, pfd, name):
+                                res["collisions"].append((rel, "exists with different content (or is not a plain file)"))
+                                continue
+                        tmp = tmp_name(name)
+                        with a.open_file(rel) as bf:
+                            dig = write_new(pfd, tmp, chunks(bf), mode)
+                        try:
+                            if dig != sha:
+                                raise Invalid(f"{slug}#{task}: {rel} changed while materializing (sha256 mismatch)")
+                            if st is not None:
+                                os.rename(tmp, name, src_dir_fd=pfd, dst_dir_fd=pfd)
+                                tmp = None
+                                res["written"].append((rel, ""))
+                            else:
+                                try:
+                                    os.link(tmp, name, src_dir_fd=pfd, dst_dir_fd=pfd, follow_symlinks=False)   # fails if it exists: no overwrite
+                                    res["written"].append((rel, ""))
+                                except FileExistsError:
+                                    res["collisions"].append((rel, "appeared while materializing"))
+                        finally:
+                            if tmp:
+                                os.unlink(tmp, dir_fd=pfd)
+                        if res["written"] and res["written"][-1][0] == rel:
+                            led.record(rel, f"{slug}#{task}", pfd, name, dig)
+                finally:
+                    a.close()
     finally:
         for d in dirs.values():
             os.close(d)
@@ -2291,7 +2457,7 @@ def cmd_check(summary, do_materialize):
             bad.append((s, t))
         finally:
             a.close()
-    inv = os.path.join(GEN, "state", "invalid.txt")
+    inv = os.path.join(GEN, LOCAL, "state", "invalid.txt")
     os.makedirs(os.path.dirname(inv), exist_ok=True)
     with open(inv, "w") as f:
         f.write("".join(f"@tt-cache/{s}#{t}\n" for s, t in dep_order(bad)))
@@ -2333,6 +2499,27 @@ def drop_private_handoff():
 
 
 # ------------------------------------------------------------------------------------------------ checkout-wide lock
+def move_local_files():
+    """a checkout last used by a tt-cache of before 2026-12-25 has these files directly in .turboturbo/ (see layout.py).  The ledger must
+    not be lost: without it tt-cache would take its own outputs for the user's.  Build folders are tied to their path: deleted"""
+    def plain(p):
+        return p.is_dir() and not p.is_symlink()
+    gen, local = Path(GEN), Path(GEN, LOCAL)
+    if any(p.is_symlink() for p in (local, local.parent, local / "state")):
+        raise Fatal(f"{local} is a symlink: refusing to write through it")
+    moves = [(p, local / "state" / p.name) for p in ((gen / "state").iterdir() if plain(gen / "state") else [])
+             if p.name not in HASHED and not p.name.startswith("store-")]
+    if plain(gen / ".turbo") and plain(gen / ".turbo" / "cache"):
+        moves.append((gen / ".turbo" / "cache", local / "turbo-cache"))
+    for old, new in moves:
+        if not os.path.lexists(new):
+            new.parent.mkdir(parents=True, exist_ok=True)
+            old.rename(new)
+    for old in [gen / "shared", *(gen.glob("pkgs/*/work") if plain(gen / "pkgs") else [])]:
+        if plain(old):
+            shutil.rmtree(old, ignore_errors=True)
+
+
 def cmd_hold(argv):
     """the whole `tt-cache run` / `tt-cache gen` / `tt-cache verify` holds ONE lock: flock on the inode of .turboturbo itself (a directory tt-cache never
     deletes), through a descriptor no child inherits, so concurrent runs serialize.  The command runs in its OWN process group;
@@ -2348,6 +2535,8 @@ def cmd_hold(argv):
     except BlockingIOError:
         print(f"tt-cache: another tt-cache run holds {GEN}: waiting ...", file=sys.stderr, flush=True)
         fcntl.flock(fd, fcntl.LOCK_EX)
+    move_local_files()
+    set_killed_aside()
     tty = None
     try:
         if os.isatty(0) and os.tcgetpgrp(0) == os.getpgrp():
@@ -2366,7 +2555,7 @@ def cmd_hold(argv):
     signal.signal(signal.SIGINT, fwd)
     signal.signal(signal.SIGHUP, fwd)
     subreaper()
-    idle = os.path.join(GEN, "state", "idle")
+    idle = os.path.join(GEN, LOCAL, "state", "idle")
     if os.path.isdir(idle) and not os.path.islink(idle):
         for n in os.listdir(idle):                               # PIDs of an earlier run mean nothing now
             if n.isdigit():
@@ -2388,6 +2577,7 @@ def cmd_hold(argv):
             except InterruptedError:
                 continue
         wait_group(p.pid)                                        # every writer of the run has exited before the lock goes
+        adopt_interrupted()
     finally:
         if tty is not None:
             try:
@@ -2487,6 +2677,8 @@ def main(a):
             return cmd_run(a[1], a[2])
         if a[0] == "cargo-bins":
             return cargo_bins(a[1], a[2])
+        if a[0] == "installed":
+            return installed(a[1])
         if a[0] == "locks":
             return cmd_locks(a[1], a[2])
         if a[0] == "check" and a[1] == "--run":

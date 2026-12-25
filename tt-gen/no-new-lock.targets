@@ -1,0 +1,11 @@
+<Project>
+  <!-- Imported (redirect.props) after everything the project sets.  A project that asks for a packages.lock.json and has none would get
+       one written into the checkout, also as a reference of a project restored with locked-mode.  Set per project, never as a global property: that
+       would also reach the references that have a lockfile, and NuGet fails those with NU1005. -->
+  <PropertyGroup Condition="'$(RestorePackagesWithLockFile)' == 'true'
+                            and ('$(NuGetLockFilePath)' == '' or !Exists($([System.IO.Path]::Combine('$(MSBuildProjectDirectory)', '$(NuGetLockFilePath)'))))
+                            and !Exists('$(MSBuildProjectDirectory)/packages.lock.json')
+                            and !Exists('$(MSBuildProjectDirectory)/packages.$(MSBuildProjectName).lock.json')">
+    <RestorePackagesWithLockFile>false</RestorePackagesWithLockFile>
+  </PropertyGroup>
+</Project>

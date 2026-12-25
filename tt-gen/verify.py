@@ -39,6 +39,7 @@ from pathlib import Path
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
 import stage  # noqa: E402  (policy, ownership helpers)
+from layout import LOCAL  # noqa: E402
 
 TT = HERE.parent / "bin" / "tt-cache"
 
@@ -176,7 +177,7 @@ def noise(rel: str, rules, roots=None):
 def runtime_uncached(gen: Path) -> dict:
     """{package#task: why} that `tt-cache run` ran uncached this run (gen.py taint_run writes state/uncached.json)"""
     try:
-        return json.loads((gen / "state" / "uncached.json").read_text("utf-8"))
+        return json.loads((gen / LOCAL / "state" / "uncached.json").read_text("utf-8"))
     except (OSError, ValueError):
         return {}
 

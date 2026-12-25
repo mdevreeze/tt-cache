@@ -15,7 +15,7 @@ Start with [bin/tt-cache](bin/tt-cache) to follow a command from the CLI.
 | A small reproduction across JS, Python, Rust and .NET | [Mock monorepo](fixtures/mock-monorepo/README.md) |
 | Azure and S3 provisioning and credentials | Infrastructure scripts for [Azure](infra/azure/) and [AWS](infra/aws/), and [cache setup](tt-cache/README.md) |
 | Hosted benchmark runs | [Workflow](.github/workflows/tt-bench.yml) and [results](docs/reference.md#measurements) |
-| Behavior, settings, limits and known issues | [Reference](docs/reference.md) |
+| Behavior, settings and limits | [Reference](docs/reference.md) |
 | Design history and scope | [Decision log](docs/decisions.md) |
 | Original .NET experiments | [Prototype and benchmarks](spikes/dotnet-graph/README.md) |
 

@@ -129,10 +129,10 @@ class Bench:
             self.failed.append(f"{label}: user files changed: {bad[:3]}")
 
     def wipe(self, local_cache):
-        for d in list(self.gen.glob("pkgs/*/out")) + list(self.gen.glob("pkgs/*/work")):
+        for d in list(self.gen.glob("pkgs/*/out")) + list(self.gen.glob("local/node_modules/pkgs/*/work")):
             shutil.rmtree(d)
         if local_cache:
-            shutil.rmtree(self.gen / ".turbo" / "cache", ignore_errors=True)
+            shutil.rmtree(self.gen / "local/node_modules/turbo-cache", ignore_errors=True)
 
     def tt(self, env_extra, label, expect=None):
         t0 = time.time()
