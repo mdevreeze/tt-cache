@@ -8,6 +8,6 @@ mod package;
 mod secret;
 
 pub use digest::Digest;
-pub use name::{InvalidName, ObjectName, TurboHash};
+pub use name::{InvalidName, LayersName, ObjectName, TurboHash};
 pub use package::{PackageTool, StoreKey};
 pub use secret::Secret;

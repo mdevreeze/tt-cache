@@ -17,6 +17,13 @@ compatibility. The settings are `TT_CACHE_STORAGE_*` only ([tt-cache/README.md](
 address. Gone are `TT_CACHE_S3_*`, `TT_CACHE_AZURE_*`, `TT_CACHE_SAS_RO*`, `TT_CACHE_DEV_SAS_FILE` and `TT_CACHE_BACKEND`, the `TT_*` names from before
 2026-12-23, and the use of the job's own `AWS_*` variables. Instead of a file per key there is one settings file, which `login.sh` writes.
 
+## 2026-12-25 · The Docker layer cache moves to Rust
+
+Part of the third step of the Rust program (2026-12-23). `tt-cache layers` replaces `buildkit.sh`, with the same names in the storage. It is a
+command and not a door in the cache service: BuildKit runs in a daemon or container that cannot reach a service on this computer's loopback
+address, and image builds do not go through `tt-cache run`. A layer that was stored without a checksum is uploaded once more, and an index without
+one counts as a miss.
+
 ## 2026-12-25 · The package stores move to Rust
 
 Second step of the Rust program (2026-12-23). `tt-cache store` replaces `store.sh` and `restore-stores.sh`. Cache keys, archives and restore

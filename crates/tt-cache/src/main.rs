@@ -1,11 +1,15 @@
-//! `tt-cache`: for now its cache service and the package stores. `bin/tt-cache` still plans and runs, and calls this program.
+//! `tt-cache`: for now its cache service, the package stores and the Docker layers. `bin/tt-cache` still plans and
+//! runs, and calls this program.
 //!
 //! A cache that cannot be used is a warning, never a failed build: every command here succeeds unless it was called the wrong way.
 
 mod access;
 mod env;
 mod job;
+mod layers;
+mod remote;
 mod service;
+mod stop;
 mod storage_settings;
 mod store;
 
@@ -13,7 +17,9 @@ use std::process::ExitCode;
 
 const USAGE: &str = "usage: tt-cache service start|stop|env|sizes <hash-file>
        tt-cache store restore|save|bench pnpm|uv|nuget <lockfile>...
-       tt-cache store restore-all|save-all <repository> <manifest.json> <log folder>";
+       tt-cache store restore-all|save-all <repository> <manifest.json> <log folder>
+       tt-cache layers key <image> <base-image> [word]...
+       tt-cache layers restore|save <name> <folder>";
 
 #[tokio::main]
 async fn main() -> ExitCode {
@@ -25,6 +31,7 @@ async fn main() -> ExitCode {
         ["service", "env"] => service::env(&env::Env::read()),
         ["service", "sizes", file] => service::sizes(&env::Env::read(), file.as_ref()).await,
         ["store", action, ..] if store::run(action, &args[2..]).await => {}
+        ["layers", action, ..] if layers::run(action, &args[2..]).await => {}
         _ => {
             eprintln!("{USAGE}");
             return ExitCode::from(2);

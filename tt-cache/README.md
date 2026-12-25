@@ -167,20 +167,21 @@ $service service stop
   caches do not beat a fresh install**; they pay off only for big or slow-registry dependency sets. Decide per repo with `bench`.
 - Timings: `.tt-cache/timings/<tool>.json` (`download_ms`, `extract_ms`, `bytes`, `hit`, `status`), `<tool>.save.json`.
 
-## buildkit.sh (Docker image layer cache, prefix `buildkit/`)
+## Docker image layers (prefix `buildkit/`)
 
-BuildKit's own `azblob` cache backend authenticates only with an account key or an Entra identity, never with a SAS. `buildkit.sh`
+BuildKit's own `azblob` cache backend authenticates only with an account key or an Entra identity, never with a SAS. `tt-cache layers`
 keeps BuildKit's `type=local` cache layout in the shared container instead, synced by content digest:
 
 ```bash
-name=$(tt-cache/buildkit.sh key <image> <base-ref> [extra words, e.g. BUILD_DATE])   # empty => skip the cache
-tt-cache/buildkit.sh restore "$name" "$RUNNER_TEMP/bk-from"    # then: --cache-from type=local,src=$RUNNER_TEMP/bk-from
+name=$(tt-cache layers key <image> <base-ref> [extra words, e.g. BUILD_DATE])   # empty => skip the cache
+tt-cache layers restore "$name" "$RUNNER_TEMP/bk-from"    # then: --cache-from type=local,src=$RUNNER_TEMP/bk-from
 docker buildx build ... --cache-to type=local,dest=$RUNNER_TEMP/bk-to,mode=max,compression=zstd,ignore-error=true
-TT_CACHE_WRITE=1 tt-cache/buildkit.sh save "$name" "$RUNNER_TEMP/bk-to"     # trusted CI + a write SAS only
+TT_CACHE_WRITE=1 tt-cache layers save "$name" "$RUNNER_TEMP/bk-to"     # trusted CI + a write SAS only
 ```
 
 * Blobs `buildkit/blobs/sha256/<hex>` are content-addressed and shared by all images (a base layer is stored once); each restored
-  blob is checked against its digest and size. The index `buildkit/index/<name>.json` is uploaded last.
+  blob is checked against its digest and size. The index `buildkit/index/<name>.json` is uploaded last. A save replaces a stored blob that
+  has another size or checksum than its name says.
 * The name covers the base image's layers (rootfs diff_ids, linux/amd64), the extra words and `TT_CACHE_SALT`. BuildKit computes
   the real cache keys itself; the name only stops a build whose base changed from downloading a cache it cannot use.
 * Fail-soft: a miss, a slow store (`TT_CACHE_BUILDKIT_RESTORE_BUDGET`, 300 s), a bad blob or too little disk (`TT_CACHE_BUILDKIT_DISK_RESERVE`,

@@ -1,7 +1,7 @@
 use std::fmt;
 
 /// A SHA-256, as lowercase hex: how it stands in a blob's metadata.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub struct Digest(String);
 
 impl Digest {

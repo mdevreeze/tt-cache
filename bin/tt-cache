@@ -13,6 +13,8 @@
 #   tt-cache summary                  print the summary of the last run
 #   tt-cache store restore|save|bench pnpm|uv|nuget <lockfile>...
 #                               one package store, without a run (tt-cache/README.md); bench measures whether restoring it is worth it
+#   tt-cache layers key|restore|save ...
+#                               the layer cache of a Docker build (tt-cache/README.md)
 # Env: TT_CACHE_STORAGE_URL, TT_CACHE_STORAGE_KEY_ID, TT_CACHE_STORAGE_KEY_SECRET: the shared storage and its key, on any provider (tt-cache/README.md)
 #      TT_CACHE_STORAGE_READ_KEY_ID, TT_CACHE_STORAGE_READ_KEY_SECRET: the read-only key - CI needs it next to the write key (a run whose writes are disabled reads with it)
 #      TT_CACHE_STORAGE_FILE (default ~/.config/turboturbo/storage): a file with these settings, TT_CACHE_WRITE=1 (needs the write key), TT_CACHE_OFF=1 (local only)
@@ -37,12 +39,12 @@ SERVICE=$TT_CACHE_HOME/libexec/tt-cache
 [ -x "$SERVICE" ] || SERVICE=$TT_CACHE_HOME/crates/target/release/tt-cache
 not_built() { echo "tt-cache $1: the Rust part is not built, so $2 (cargo build --release --locked --manifest-path $TT_CACHE_HOME/crates/Cargo.toml)" >&2; }
 case ${1:-} in
-  store) [ -x "$SERVICE" ] || { not_built store "nothing is done"; exit 0; }; exec "$SERVICE" "$@" ;;
+  store | layers) [ -x "$SERVICE" ] || { not_built "$1" "nothing is done"; exit 0; }; exec "$SERVICE" "$@" ;;
   gen) [ "${2:-}" = --check ] || locked "$@"; shift; exec python3 -I "$TT_CACHE_HOME/tt-gen/gen.py" --root "$ROOT" "$@" ;;
   verify) locked "$@"; shift; exec python3 -I "$TT_CACHE_HOME/tt-gen/verify.py" --root "$ROOT" "$@" ;;
   summary) exec python3 -I "$TT_CACHE_HOME/tt-gen/summary.py" "$ROOT" ;;
   run) locked "$@"; shift ;;
-  *) sed -n '2,25p' "${BASH_SOURCE[0]}" >&2; exit 2 ;;
+  *) sed -n '2,27p' "${BASH_SOURCE[0]}" >&2; exit 2 ;;
 esac
 
 MATERIALIZE=

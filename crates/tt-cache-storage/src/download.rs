@@ -26,18 +26,38 @@ impl Storage {
     /// Fetches an object into the new file `to`, and checks it: after `Ok(Some(_))` the file is whole and matches its checksum. An object
     /// without a checksum is an error. `None` when there is no such object.
     pub async fn download(&self, name: &ObjectName, to: &Path, stop: &CancellationToken) -> Result<Option<Stored>, StorageError> {
+        self.download_checked(name, to, None, stop).await
+    }
+
+    /// [`Storage::download`] for a caller who knows what the object must be, whatever the storage says about it. `false` when there is no
+    /// such object.
+    pub async fn download_known(&self, name: &ObjectName, to: &Path, known: &Stored, stop: &CancellationToken) -> Result<bool, StorageError> {
+        Ok(self.download_checked(name, to, Some(known), stop).await?.is_some())
+    }
+
+    async fn download_checked(
+        &self,
+        name: &ObjectName,
+        to: &Path,
+        known: Option<&Stored>,
+        stop: &CancellationToken,
+    ) -> Result<Option<Stored>, StorageError> {
         let fetch = async {
             match &self.0 {
-                Backend::Remote(remote) => remote.fetch(name, to).await,
+                Backend::Remote(remote) => remote.fetch(name, to, known).await,
                 Backend::Memory(objects) => {
-                    let Some((bytes, stored)) = lock(objects).get(name.as_str()).cloned() else { return Ok(None) };
-                    checksum_needed(&stored)?;
+                    let Some((bytes, stored)) = lock(objects).get(name.as_str()).cloned() else {
+                        return Ok(None);
+                    };
+                    let stored = expected(stored, known)?;
                     tokio::fs::write(to, bytes).await.map_err(file_error)?;
                     Ok(Some(stored))
                 }
             }
         };
-        let Some(stored) = stop.run_until_cancelled(fetch).await.unwrap_or(Err(StorageError::Stopped))? else { return Ok(None) };
+        let Some(stored) = stop.run_until_cancelled(fetch).await.unwrap_or(Err(StorageError::Stopped))? else {
+            return Ok(None);
+        };
         let (file, stop) = (to.to_owned(), stop.clone());
         let found = tokio::task::spawn_blocking(move || digest_of(&file, &stop)).await.map_err(|_| StorageError::Stopped)??;
         if stored.digest.as_ref() == Some(&found) { Ok(Some(stored)) } else { Err(StorageError::Damaged) }
@@ -45,9 +65,11 @@ impl Storage {
 }
 
 impl Remote {
-    async fn fetch(&self, name: &ObjectName, to: &Path) -> Result<Option<Stored>, StorageError> {
-        let Some((stored, answer)) = self.lookup(Method::HEAD, name).await? else { return Ok(None) };
-        checksum_needed(&stored)?;
+    async fn fetch(&self, name: &ObjectName, to: &Path, known: Option<&Stored>) -> Result<Option<Stored>, StorageError> {
+        let Some((stored, answer)) = self.lookup(Method::HEAD, name).await? else {
+            return Ok(None);
+        };
+        let stored = expected(stored, known)?;
         // every part must be of the same object, also when somebody replaces it meanwhile
         let version = etag(&answer).ok_or(StorageError::Unusable("no ETag"))?;
         tokio::fs::File::create_new(to).await.map_err(file_error)?;
@@ -84,8 +106,14 @@ impl Remote {
     }
 }
 
-fn checksum_needed(stored: &Stored) -> Result<(), StorageError> {
-    stored.digest.as_ref().map(|_| ()).ok_or(StorageError::Unusable("no checksum to check it with"))
+/// What the file must turn out to be. Asked before the first byte: an object of another size could fill the disk.
+fn expected(stored: Stored, known: Option<&Stored>) -> Result<Stored, StorageError> {
+    match known {
+        Some(known) if known.size != stored.size => Err(StorageError::Damaged),
+        Some(known) => Ok(known.clone()),
+        None if stored.digest.is_none() => Err(StorageError::Unusable("no checksum to check it with")),
+        None => Ok(stored),
+    }
 }
 
 fn digest_of(file: &Path, stop: &CancellationToken) -> Result<Digest, StorageError> {

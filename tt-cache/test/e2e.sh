@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Local e2e for tt-cache against a mock Azure Blob and S3 server (no real storage, dummy credentials).
 #   TT_CACHE_E2E_BACKEND=azure (default) | s3 | r2 (s3 with the limits of Cloudflare R2, see mock_s3.py): the storage the scopes run on (infra always tests both providers' scripts)
-#   tt-cache/test/e2e.sh [store|nuget|buildkit|timeouts|service|sccache|infra|dotnet|all]      (store, nuget, timeouts and service need crates/ built;
+#   tt-cache/test/e2e.sh [store|nuget|buildkit|timeouts|service|sccache|infra|dotnet|all]      (store, nuget, buildkit, timeouts and service need crates/ built;
 #   dotnet needs mise with dotnet@10 - TT_CACHE_E2E_DOTNET="9 10 11" for more SDKs - and Microsoft.CodeAnalysis.CSharp 4.0.0 from NuGet)
 set -uo pipefail
 HERE=$(cd "$(dirname "$0")" && pwd); TT=$(cd "$HERE/.." && pwd); REPO=$(cd "$TT/.." && pwd)
@@ -575,13 +575,14 @@ json.dump({"schemaVersion": 2, "mediaType": "application/vnd.oci.image.index.v1+
 open(os.path.join(root, "oci-layout"), "w").write('{"imageLayoutVersion":"1.0.0"}')
 PYL
 }
-bk() { env "$KEY=$SAS" bash "$TT/buildkit.sh" "$@" 2>&1; }
+bk() { env "$KEY=$SAS" "$SERVICE" layers "$@" 2>&1; }
 
 run_buildkit() {
 echo "== buildkit (BuildKit type=local layout <-> buildkit/ prefix)"
+[ -x "$SERVICE" ] || { bad "buildkit: build it first (cargo build --release --locked --manifest-path crates/Cargo.toml)"; return; }
 export TT_CACHE_WRITE=1 TT_CACHE_BUILDKIT_DISK_RESERVE=0; unset TT_CACHE_STORE_DIR; newjob 50; ctl reset=1; : > "$MOCK_LOG"   # reserve 0: independent of this machine's free disk (the reserve case sets its own)
 L=$T/bk-src; rm -rf "$L"; mklayout "$L"; nblobs=$(ls "$L/blobs/sha256" | wc -l)
-SAS=$RW; out=$(env -u TF_BUILD "$KEY=$RW" TT_CACHE_WRITE=1 bash "$TT/buildkit.sh" save img-a "$L" 2>&1)
+SAS=$RW; out=$(env -u TF_BUILD "$KEY=$RW" TT_CACHE_WRITE=1 "$SERVICE" layers save img-a "$L" 2>&1)
 check "save outside trusted CI (developer shell, RW SAS + flag): refused" grep -q 'not a writer' <<<"$out"; check "  no PUT sent" test "$(puts)" = 0
 SAS=$RO; out=$(bk save img-a "$L"); check "save with a read-only SAS: refused" grep -q 'not a writer' <<<"$out"; check "  no PUT sent" test "$(puts)" = 0
 SAS=$RW; : > "$MOCK_LOG"; out=$(bk save img-a "$L"); check "trusted save: every blob uploaded" grep -q "saved: $nblobs/$nblobs blobs" <<<"$out"
@@ -624,7 +625,7 @@ case "$*" in *base-a*) echo '{"linux/amd64":{"rootfs":{"diff_ids":["sha256:aaaa"
   *base-b*) echo '{"rootfs":{"diff_ids":["sha256:bbbb"]}}' ;; *) exit 1 ;; esac
 D
 chmod +x "$T/bin/docker"
-k() { PATH=$T/bin:$PATH bash "$TT/buildkit.sh" key "$@" 2>/dev/null; }
+k() { PATH=$T/bin:$PATH "$SERVICE" layers key "$@" 2>/dev/null; }
 check "key: <image>-<16 hex>" bash -c '[[ "$1" =~ ^kinoite-[0-9a-f]{16}$ ]]' _ "$(k kinoite base-a stable)"
 check "key: same base layers + words => same name" test "$(k kinoite base-a stable)" = "$(k kinoite base-a stable)"
 check "key: other base layers => other name" test "$(k kinoite base-a stable)" != "$(k kinoite base-b stable)"

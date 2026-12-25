@@ -8,7 +8,7 @@ timeouts and failure handling.
 | --- | --- |
 | Turborepo HTTP cache | [The cache service](../crates/AGENTS.md), a Rust program. `bin/tt-cache` starts and stops it. |
 | pnpm, uv and NuGet | `tt-cache store`, in [the Rust program](../crates/AGENTS.md). `bin/tt-cache` restores and saves all stores with one call each. |
-| Rust and container builds | [sccache.env.sh](sccache.env.sh) and [buildkit.sh](buildkit.sh) configure the native caches. [sccache-wrap/sccache](sccache-wrap/sccache) decides which Rust compiles may be shared between folders: when it cannot tell, it must say no. |
+| Rust builds | [sccache.env.sh](sccache.env.sh) configures sccache. [sccache-wrap/sccache](sccache-wrap/sccache) decides which Rust compiles may be shared between folders: when it cannot tell, it must say no. |
 | .NET | [dncache.env.sh](dncache.env.sh) configures access. [dncache-save.sh](dncache-save.sh) uploads approved entries. See the [compiler guide](../tt-dotnet/AGENTS.md). |
 
 Build the Rust program first, then use `tt-cache/test/e2e.sh store` for a focused run against the [local mock](test/mock-blob.py);
