@@ -84,9 +84,7 @@ class H(BaseHTTPRequestHandler):
             self.send_header("Content-Length", str(len(data))); self.end_headers()
             self.wfile.write(data[:len(data) // 2]); self.wfile.flush()
             time.sleep(ctl["stall_body"])
-            try: self.wfile.write(data[len(data) // 2:])
-            except OSError: pass
-            return
+            self.wfile.write(data[len(data) // 2:]); return
         return self._r(200, data, h)
     def _chunks(self):
         out = b""
@@ -100,5 +98,9 @@ class H(BaseHTTPRequestHandler):
         if body and self.command != "HEAD": self.wfile.write(body)
     do_GET = lambda s: s._go("GET"); do_PUT = lambda s: s._go("PUT"); do_HEAD = lambda s: s._go("HEAD")
     do_POST = lambda s: s._go("POST"); do_DELETE = lambda s: s._go("DELETE")
-ThreadingHTTPServer.request_queue_size = 64      # a parallel transfer opens 8 connections at once; one that does not fit waits a second
-ThreadingHTTPServer(("0.0.0.0", int(sys.argv[1])), H).serve_forever()
+class Server(ThreadingHTTPServer):
+    request_queue_size = 64      # a parallel transfer opens 8 connections at once; one that does not fit waits a second
+    def handle_error(self, request, client_address):
+        # the tests make the server stall until the client gives up: writing to a connection that it closed is no error here
+        if not isinstance(sys.exc_info()[1], (BrokenPipeError, ConnectionResetError)): super().handle_error(request, client_address)
+Server(("0.0.0.0", int(sys.argv[1])), H).serve_forever()

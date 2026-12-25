@@ -19,7 +19,7 @@ pub struct AccessKey {
     pub(crate) secret: Secret,
     pub(crate) session_token: Option<Secret>,
     expires: Option<String>,
-    /// An access key does not show what it may do, so its owner says it. Anything but an explicit `ro` counts as able to write.
+    /// An access key does not show what it may do, so its owner says it.
     read_only: bool,
 }
 
@@ -77,33 +77,19 @@ impl Sas {
 }
 
 impl AccessKey {
-    /// Reads the lines that `aws configure export-credentials --format env-no-export` prints, plus `TT_CACHE_S3_ACCESS=ro|rw`.
-    /// `None` when the key is incomplete or malformed.
-    pub fn parse(text: &str) -> Option<Self> {
-        let (mut id, mut secret, mut session_token, mut expires, mut read_only) = (None, None, None, None, false);
-        for line in text.lines() {
-            let line: String = line.chars().filter(|c| !c.is_whitespace()).collect();
-            let Some((name, value)) = line.split_once('=') else { continue };
-            let name = name.strip_prefix("export").unwrap_or(name);
-            let value = value.strip_prefix(['"', '\'']).unwrap_or(value);
-            let value = value.strip_suffix(['"', '\'']).unwrap_or(value);
-            let slot = match name {
-                "AWS_ACCESS_KEY_ID" => &mut id,
-                "AWS_SECRET_ACCESS_KEY" => &mut secret,
-                "AWS_SESSION_TOKEN" => &mut session_token,
-                "AWS_CREDENTIAL_EXPIRATION" => &mut expires,
-                "TT_CACHE_S3_ACCESS" | "TT_S3_ACCESS" => {
-                    read_only = value == "ro";
-                    continue;
-                }
-                _ => continue,
-            };
-            if !value.bytes().all(|b| b.is_ascii_alphanumeric() || b"+/=_.:~-".contains(&b)) {
-                return None;
-            }
-            *slot = (!value.is_empty()).then(|| value.to_owned());
+    /// `read_only` is what the owner of the key says about it. `None` when a value is empty or malformed.
+    pub fn new(id: &str, secret: &str, session_token: Option<&str>, expires: Option<&str>, read_only: bool) -> Option<Self> {
+        let good = |text: &str| !text.is_empty() && text.bytes().all(|b| b.is_ascii_alphanumeric() || b"+/=_.:~-".contains(&b));
+        if ![Some(id), Some(secret), session_token, expires].into_iter().flatten().all(good) {
+            return None;
         }
-        Some(Self { id: Secret::new(id?), secret: Secret::new(secret?), session_token: session_token.map(Secret::new), expires, read_only })
+        Some(Self {
+            id: Secret::new(id),
+            secret: Secret::new(secret),
+            session_token: session_token.map(Secret::new),
+            expires: expires.map(str::to_owned),
+            read_only,
+        })
     }
 }
 
@@ -142,16 +128,13 @@ mod tests {
     }
 
     #[test]
-    fn access_key_lines() {
-        let text = "export AWS_ACCESS_KEY_ID=\"AK\"\nAWS_SECRET_ACCESS_KEY=s+/k\r\nAWS_SESSION_TOKEN=\nAWS_CREDENTIAL_EXPIRATION=2020-01-01T00:00:00+00:00\n";
-        let key = AccessKey::parse(text).unwrap();
-        assert_eq!((key.id.expose(), key.secret.expose(), key.session_token.is_none()), ("AK", "s+/k", true));
-        let key = Credential::AccessKey(key);
-        assert!(key.can_write() && key.expired(datetime!(2026-12-23 12:00 UTC)));
-        for (line, writes) in [("TT_CACHE_S3_ACCESS=ro", false), ("TT_S3_ACCESS=ro", false), ("TT_CACHE_S3_ACCESS=rw", true), ("TT_CACHE_S3_ACCESS=x", true)] {
-            assert_eq!(Credential::AccessKey(AccessKey::parse(&format!("{text}{line}")).unwrap()).can_write(), writes, "{line}");
+    fn access_keys() {
+        let now = datetime!(2026-12-23 12:00 UTC);
+        let key = |expires, read_only| Credential::AccessKey(AccessKey::new("AK", "s+/k", None, expires, read_only).unwrap());
+        assert!(key(None, false).can_write() && !key(None, true).can_write());
+        assert!(key(Some("2020-01-01T00:00:00+00:00"), true).expired(now) && !key(None, true).expired(now));
+        for (id, secret, token) in [("", "s", None), ("AK", "", None), ("A\"K", "s", None), ("AK&sp=rl", "s", None), ("AK", "s", Some("a b"))] {
+            assert!(AccessKey::new(id, secret, token, None, true).is_none(), "{id} {secret}");
         }
-        assert!(AccessKey::parse("AWS_ACCESS_KEY_ID=AK").is_none());
-        assert!(AccessKey::parse("AWS_ACCESS_KEY_ID=A\"K\nAWS_SECRET_ACCESS_KEY=s").is_none());
     }
 }

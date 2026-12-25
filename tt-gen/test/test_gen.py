@@ -717,7 +717,7 @@ class Finding8_Budget(unittest.TestCase):
         (d / "sccache").write_text("#!/bin/sh\nsleep 30\n")
         os.chmod(d / "sccache", 0o755)
         env = dict(os.environ, PATH=f"{d}:{os.environ['PATH']}", RUSTC_WRAPPER="sccache", TT_CACHE_TOOLS_DIR=str(d / "none"),
-                   TT_CACHE_DEADLINE=str(int(time.time()) + 2), TT_CACHE_AZURE_SAS="", TT_CACHE_AZURE_SAS_FILE="/nonexistent", HOME=td.name)
+                   TT_CACHE_DEADLINE=str(int(time.time()) + 2), HOME=td.name)
         t0 = time.time()
         r = run("bash", "-c", f". {REPO}/tt-cache/sccache.env.sh; echo wrapper=${{RUSTC_WRAPPER:-none}}", env=env)
         self.assertLess(time.time() - t0, 8, "a hanging `sccache --version` must be cut by the budget")
@@ -3122,7 +3122,7 @@ class F8_WritesNeedTrustedCI(unittest.TestCase):
     def trusted(self, **env):
         e = {k: v for k, v in os.environ.items() if k not in ("TF_BUILD", "SYSTEM_PULLREQUEST_ISFORK", "GITHUB_ACTIONS", "GITHUB_EVENT_NAME",
                                                         "GITHUB_EVENT_PATH", "BUILD_REASON", "SYSTEM_PULLREQUEST_PULLREQUESTID")}
-        e.update(env, TT_CACHE_WRITE="1", TT_CACHE_AZURE_SAS="sv=1&sp=racwl&sig=x")
+        e.update(env, TT_CACHE_WRITE="1", TT_CACHE_STORAGE_URL="https://acct.blob.core.windows.net/cache", TT_CACHE_STORAGE_KEY_SECRET="sv=1&sp=racwl&sig=x")
         return run("bash", "-c", f'. "{REPO}/tt-cache/lib.sh"; tt_load_sas; tt_writer', env=e).returncode == 0
 
     def test_a_developer_shell_with_a_write_sas_is_no_writer(self):
@@ -3154,52 +3154,72 @@ class F8_WritesNeedTrustedCI(unittest.TestCase):
 
 
 class S3_CredentialsKeepTheTrustModel(unittest.TestCase):
-    """tt-cache/lib.sh with TT_CACHE_BACKEND=s3: an access key does not show its permissions, so what is not declared is not trusted"""
-    KEY = "AWS_ACCESS_KEY_ID=AK\nAWS_SECRET_ACCESS_KEY=s/k+=\n"
+    """tt-cache/lib.sh with an S3 bucket: an access key does not show its permissions, the name of its setting does"""
+    URL = "https://abc.r2.cloudflarestorage.com/cache"
+    KEY = dict(TT_CACHE_STORAGE_KEY_ID="AK", TT_CACHE_STORAGE_KEY_SECRET="s/k+=\n")
+    READ = dict(TT_CACHE_STORAGE_READ_KEY_ID="RK", TT_CACHE_STORAGE_READ_KEY_SECRET="rs")
     CI = dict(GITHUB_ACTIONS="true", GITHUB_EVENT_NAME="push")
 
     def lib(self, code, **env):
         e = {k: v for k, v in os.environ.items() if not k.startswith(("TT_", "TF_", "GITHUB_", "SYSTEM_", "BUILD_", "AWS_"))}
-        e.update(dict(TT_CACHE_BACKEND="s3", TT_CACHE_S3_BUCKET="bucket", TT_CACHE_S3_DEV_FILE="/nonexistent"), **env)
-        r = run("bash", "-uc", f'. "{REPO}/tt-cache/lib.sh"; tt_load_sas; {code}', env=e)
+        r = run("bash", "-uc", f'. "{REPO}/tt-cache/lib.sh"; tt_load_sas; {code}',
+                env={**e, "TT_CACHE_STORAGE_URL": self.URL, "TT_CACHE_STORAGE_FILE": "/nonexistent", **env})
         return r.stdout.strip()
 
-    def writer(self, access, **env):
-        return self.lib("tt_writer && echo yes", TT_CACHE_WRITE="1", TT_CACHE_S3_CREDENTIALS=self.KEY + access, **env) == "yes"
+    def writer(self, **env):
+        return self.lib("tt_writer && echo yes", TT_CACHE_WRITE="1", **env) == "yes"
 
     def test_only_trusted_ci_writes(self):
-        self.assertTrue(self.writer("TT_CACHE_S3_ACCESS=rw", **self.CI))
-        self.assertFalse(self.writer("TT_CACHE_S3_ACCESS=rw"), "a developer shell")
-        self.assertFalse(self.writer("TT_CACHE_S3_ACCESS=ro", **self.CI), "a read-only key")
-        self.assertFalse(self.writer("TT_CACHE_S3_ACCESS=rw", GITHUB_ACTIONS="true", GITHUB_EVENT_NAME="pull_request"), "no proof of the same repo")
+        self.assertTrue(self.writer(**self.KEY, **self.CI))
+        self.assertFalse(self.writer(**self.KEY), "a developer shell")
+        self.assertFalse(self.writer(**self.READ, **self.CI), "a read-only key")
+        self.assertFalse(self.writer(**self.KEY, GITHUB_ACTIONS="true", GITHUB_EVENT_NAME="pull_request"), "no proof of the same repo")
 
-    def test_undeclared_access_counts_as_write_capable(self):
-        for access, ro in (("TT_CACHE_S3_ACCESS=ro", "ro"), ("TT_CACHE_S3_ACCESS=rw", ""), ("", ""), ("TT_CACHE_S3_ACCESS=read", "")):
-            self.assertEqual(self.lib("tt_sas_readonly && echo ro", TT_CACHE_S3_CREDENTIALS=self.KEY + access), ro, access)
+    def test_the_keys(self):
+        show = "tt_sas_readonly && echo ro; tt_sas_field ak; echo; tt_sas_field sk"
+        self.assertEqual(self.lib(show, **self.KEY).split(), ["AK", "s/k+="])
+        self.assertEqual(self.lib(show, **self.READ).split(), ["ro", "RK", "rs"], "a reader has only the read key")
+        self.assertEqual(self.lib("tt_load_sas_ro; " + show, **self.KEY, **self.READ).split(), ["ro", "RK", "rs"])
+        self.assertEqual(self.lib("tt_load_sas_ro; " + show, **self.KEY), "", "the write key never stands in for the read-only one")
+        self.assertEqual(self.lib(show, AWS_ACCESS_KEY_ID="AMBIENT", AWS_SECRET_ACCESS_KEY="s", **self.CI), "", "AWS_* are keys for other work")
+        self.assertEqual(self.lib('echo "$TT_CACHE_SAS"', TT_CACHE_STORAGE_URL="https://acc.blob.core.windows.net/cache",
+                                  TT_CACHE_STORAGE_KEY_SECRET="?sp=racwl&sig=x"), "sp=racwl&sig=x")
 
-    def test_ambient_aws_keys_count_only_in_ci(self):
-        aws = dict(AWS_ACCESS_KEY_ID="AMBIENT", AWS_SECRET_ACCESS_KEY="s")
-        self.assertEqual(self.lib("tt_sas_field ak", **aws), "")
-        self.assertEqual(self.lib("tt_sas_field ak", **aws, **self.CI), "AMBIENT")
-        self.assertEqual(self.lib("tt_sas_field ak", **aws, **self.CI, TT_CACHE_S3_CREDENTIALS=self.KEY), "AK", "tt's own setting wins")
+    def test_the_url_shows_the_provider_and_the_region(self):
+        for url, want, more in (
+                (self.URL + "/", "s3 https://abc.r2.cloudflarestorage.com cache auto", {}),
+                (self.URL, "s3 https://abc.r2.cloudflarestorage.com cache weur", dict(TT_CACHE_STORAGE_REGION="weur")),
+                ("https://s3.eu-west-1.amazonaws.com/cache", "s3 https://s3.eu-west-1.amazonaws.com cache eu-west-1", {}),
+                ("http://minio:9000/cache", "s3 http://minio:9000 cache us-east-1", {}),
+                ("https://acc.blob.core.windows.net/cache", "azure https://acc.blob.core.windows.net cache", {}),
+                ("http://127.0.0.1:1/acc/cache", "azure http://127.0.0.1:1/acc cache", dict(TT_CACHE_STORAGE_PROVIDER="azure"))):
+            self.assertEqual(self.lib('echo "$TT_CACHE_ACTIVE_BACKEND $TT_CACHE_ENDPOINT $TT_CACHE_CONTAINER_NAME $TT_CACHE_REGION"', TT_CACHE_STORAGE_URL=url, **more), want)
 
     def test_bad_settings_never_reach_a_remote(self):
-        azure = dict(TT_CACHE_AZURE_SAS="sv=1&sp=rl&sig=x")
-        for bad in (dict(TT_CACHE_S3_BUCKET=""), dict(TT_CACHE_S3_BUCKET="a/b"), dict(TT_CACHE_S3_ENDPOINT="ftp://x"), dict(TT_CACHE_BACKEND="gcs")):
-            self.assertEqual(self.lib('echo "[$TT_CACHE_SAS$TT_CACHE_ENDPOINT]"', TT_CACHE_S3_CREDENTIALS=self.KEY, **azure, **bad), "[]", bad)
-        self.assertEqual(self.lib('echo "[$TT_CACHE_SAS]"', TT_CACHE_S3_CREDENTIALS="AWS_ACCESS_KEY_ID=a&sp=rl\nAWS_SECRET_ACCESS_KEY=x"), "[]", "field injection")
+        urls = ("", "https://abc.r2.cloudflarestorage.com", "https://host/a/b", "ftp://x/cache", "https://user@host/cache", "https://host/Cache", "https://host/cache?x")
+        for bad in (*(dict(TT_CACHE_STORAGE_URL=u) for u in urls), dict(TT_CACHE_STORAGE_PROVIDER="gcs"), dict(TT_CACHE_STORAGE_REGION="a b")):
+            self.assertEqual(self.lib('echo "[$TT_CACHE_SAS$TT_CACHE_ENDPOINT]"', **self.KEY, **bad), "[]", bad)
+        self.assertEqual(self.lib('echo "[$TT_CACHE_SAS]"', **{**self.KEY, "TT_CACHE_STORAGE_KEY_ID": "a&sp=rl"}), "[]", "field injection")
 
-    def test_r2_endpoint_as_the_dashboard_shows_it(self):
-        show = 'echo "$TT_CACHE_ENDPOINT $TT_CACHE_REGION $TT_CACHE_S3_KIND"'
-        host = "https://0a1b.eu.r2.cloudflarestorage.com"
-        for given in (host, host + "/", host + "/bucket", host + "/bucket/"):
-            self.assertEqual(self.lib(show, TT_CACHE_S3_ENDPOINT=given, AWS_REGION="eu-west-1"), f"{host} auto r2", given)
-        self.assertEqual(self.lib(show, TT_CACHE_S3_ENDPOINT=host + "/other").split()[:-1], ["us-east-1"], "no endpoint: another bucket's URL is refused")
-        self.assertEqual(self.lib(show, AWS_REGION="eu-west-1"), "https://s3.eu-west-1.amazonaws.com eu-west-1 aws")
-        self.assertEqual(self.lib(show, TT_CACHE_S3_ENDPOINT="http://minio:9000"), "http://minio:9000 us-east-1 other")
+    def test_a_settings_file_counts_for_its_own_storage_and_is_not_exported(self):
+        with tempfile.TemporaryDirectory() as td:
+            f = Path(td) / "storage"
+            f.write_text(f"TT_CACHE_STORAGE_URL={self.URL}\nTT_CACHE_STORAGE_READ_KEY_ID=FK\nTT_CACHE_STORAGE_READ_KEY_SECRET=hush\nPATH=/x\n")
+            env = dict(TT_CACHE_STORAGE_FILE=str(f))
+            show = 'tt_sas_field ak; echo; env | grep -c hush; echo "$TT_CACHE_CONTAINER_NAME"'
+            self.assertEqual(self.lib(show, **env, TT_CACHE_STORAGE_URL="", TT_CACHE_STORAGE_READ_KEY_SECRET="").split(), ["FK", "0", "cache"])
+            self.assertEqual(self.lib("tt_sas_field ak", **env, TT_CACHE_STORAGE_READ_KEY_ID="HALF"), "FK", "a key comes whole from one place")
+            self.assertEqual(self.lib("tt_sas_field ak; tt_sas_field sk", **env, **self.READ), "RKrs", "the environment wins")
+            self.assertEqual(self.lib('echo "[$TT_CACHE_SAS]"', **env, TT_CACHE_STORAGE_URL=self.URL + "2"), "[]", "a key for another storage")
+
+    def test_a_trace_shows_no_key(self):
+        e = {k: v for k, v in os.environ.items() if not k.startswith("TT_")}
+        r = run("bash", "-xc", f'. "{REPO}/tt-cache/lib.sh"', env={**e, "TT_CACHE_STORAGE_FILE": "/nonexistent", "TT_CACHE_STORAGE_URL": self.URL,
+                                                                 "TT_CACHE_STORAGE_KEY_ID": "AK", "TT_CACHE_STORAGE_KEY_SECRET": "hush"})
+        self.assertNotIn("hush", r.stderr)
 
     def test_only_a_post_is_signed_in_headers(self):
-        out = self.lib('tt_blob_url k POST uploads=; tt_blob_url k PUT', TT_CACHE_S3_CREDENTIALS=self.KEY).splitlines()
+        out = self.lib('tt_blob_url k POST uploads=; tt_blob_url k PUT', **self.KEY).splitlines()
         self.assertIn("\tAuthorization: AWS4-HMAC-SHA256 ", out[0])
         self.assertNotIn("X-Amz-", out[0])
         self.assertIn("X-Amz-Signature=", out[1])
@@ -3207,7 +3227,7 @@ class S3_CredentialsKeepTheTrustModel(unittest.TestCase):
 
     def test_an_expired_session_key_is_not_used(self):
         for when, ok in (("2001-01-01T00:00:00+00:00", ""), ("2999-01-01T00:00:00Z", "ok")):
-            self.assertEqual(self.lib("tt_sas_usable x && echo ok", TT_CACHE_S3_CREDENTIALS=self.KEY + f"AWS_CREDENTIAL_EXPIRATION={when}"), ok)
+            self.assertEqual(self.lib("tt_sas_usable x && echo ok", **self.KEY, TT_CACHE_STORAGE_KEY_EXPIRES=when), ok)
 
     def test_signature_matches_the_example_in_the_s3_documentation(self):
         spec = importlib.util.spec_from_file_location("s3sign", REPO / "tt-cache/s3sign.py")
@@ -3219,38 +3239,7 @@ class S3_CredentialsKeepTheTrustModel(unittest.TestCase):
 
 
 class R_OldNames(unittest.TestCase):
-    """the command was `tt` and its settings TT_*: a CI that still sets those keeps its cache, and hears about it"""
-    def lib(self, code, **env):
-        e = {k: v for k, v in os.environ.items() if not k.startswith("TT_")}
-        r = run("bash", "-c", f'. "{REPO}/tt-cache/lib.sh"; {code}', env={**e, **env})
-        return r.stdout.strip(), r.stderr
-
-    def test_an_old_setting_counts_and_is_named_without_its_value(self):
-        out, err = self.lib('echo "$TT_CACHE_ACTIVE_BACKEND $TT_CACHE_CONTAINER_NAME $TT_CACHE_OFF $TT_CACHE_BACKGROUND_SAVE_BUDGET"', TT_CACHE_BACKEND="s3",
-                            TT_S3_BUCKET="old-bucket", TT_NO_CACHE="1", TT_SAVE_BUDGET="7", TT_AZURE_SAS="sig=hush")
-        self.assertEqual(out, "s3 old-bucket 1 7")
-        self.assertIn("TT_S3_BUCKET->TT_CACHE_S3_BUCKET", err)
-        self.assertIn("TT_NO_CACHE->TT_CACHE_OFF", err)
-        self.assertNotIn("hush", err)
-
-    def test_the_new_name_wins_and_other_tools_variables_are_left_alone(self):
-        out, err = self.lib('env | grep -c "^TT_CACHE_METAL_HOME="; echo "$TT_CACHE_S3_BUCKET"', TT_CACHE_BACKEND="s3", TT_S3_BUCKET="old-bucket",
-                            TT_CACHE_S3_BUCKET="new-bucket", TT_METAL_HOME="/x")
-        self.assertEqual(out.split(), ["0", "new-bucket"])
-        self.assertNotIn("old setting names", err)
-
-    def test_the_warning_comes_once_and_a_trace_shows_no_value(self):
-        code = f'bash -c \'. "{REPO}/tt-cache/lib.sh"\''
-        self.assertEqual(self.lib(code, TT_S3_BUCKET="b")[1].count("old setting names"), 1)
-        e = {k: v for k, v in os.environ.items() if not k.startswith("TT_")}
-        r = run("bash", "-xc", f'. "{REPO}/tt-cache/old-names.sh"', env={**e, "TT_AZURE_SAS": "sig=hush"})
-        self.assertNotIn("hush", r.stderr)
-
-    def test_a_key_file_written_with_the_old_name_is_still_read_only(self):
-        out, _ = self.lib("tt_load_sas; tt_sas_readonly && echo ro", TT_CACHE_BACKEND="s3", TT_CACHE_S3_BUCKET="bucket",
-                          TT_CACHE_S3_CREDENTIALS="AWS_ACCESS_KEY_ID=AK\nAWS_SECRET_ACCESS_KEY=SK\nTT_S3_ACCESS=ro")
-        self.assertEqual(out, "ro")
-
+    """the command was `tt`: what it generated is still recognised as generated"""
     def test_a_wrapper_of_the_old_command_is_recognised_as_generated(self):
         for name, ours in (("@tt/js-gone", True), ("@tt-cache/js-gone", True), ("@acme/js-gone", False)):
             data = json.dumps({"name": name, "tt": {"lang": "js"}}).encode()
@@ -3827,9 +3816,8 @@ class P4_6_SccacheStatsInTheSummary(unittest.TestCase):
                    'cat "$(dirname "$0")/stats.json";; esac\n'})
         for f in (turbo, tools / "sccache"):
             f.chmod(0o755)
-        no = str(r.parent / "no.sas")
         env = {k: v for k, v in os.environ.items() if not k.startswith(("TT_", "SCCACHE_", "TURBO_")) and k != "RUSTC_WRAPPER"}
-        env.update(TT_CACHE_TOOLS_DIR=str(tools), TT_CACHE_AZURE_SAS_FILE=no, TT_CACHE_DEV_SAS_FILE=no, TT_CACHE_SAS_RO_FILE=no)
+        env.update(TT_CACHE_TOOLS_DIR=str(tools), TT_CACHE_STORAGE_FILE="/nonexistent")
         res = run("bash", str(BIN), "run", "build", cwd=r, env=env)
         self.assertEqual(res.returncode, 7, res.stderr)
         self.assertIn("Rust 90 hit / 10 miss", res.stdout, res.stderr)
@@ -4639,10 +4627,9 @@ class P5_CompileCacheStatsAndScan(unittest.TestCase):
         (d / "bin/python3").write_text(f"#!/bin/sh\n{scanner_python} \"$@\"\n")
         for f in ("curl", "python3"):
             os.chmod(d / "bin" / f, 0o755)
-        (d / "rw.sas").write_text("sv=1&sp=racwl&se=2999-01-01T00%3A00%3A00Z&sig=rw")
         e = {k: v for k, v in os.environ.items() if not k.startswith(("TT_", "TF_", "GITHUB_", "SYSTEM_", "BUILD_"))}
-        e.update(PATH=f"{d}/bin:{e['PATH']}", TT_CACHE_JOB_DIR=str(d / "job"), TT_CACHE_AZURE_SAS_FILE=str(d / "rw.sas"),
-                 TT_CACHE_DEV_SAS_FILE=str(d / "none"), TT_CACHE_AZURE_BLOB_ENDPOINT="https://acct", TT_CACHE_WRITE="1", GITHUB_ACTIONS="true",
+        e.update(PATH=f"{d}/bin:{e['PATH']}", TT_CACHE_JOB_DIR=str(d / "job"), TT_CACHE_STORAGE_FILE="/nonexistent",
+                 TT_CACHE_STORAGE_URL="https://acct.blob.core.windows.net/cache", TT_CACHE_STORAGE_KEY_SECRET="sv=1&sp=racwl&se=2999-01-01T00%3A00%3A00Z&sig=rw", TT_CACHE_WRITE="1", GITHUB_ACTIONS="true",
                  GITHUB_EVENT_NAME="push")
         r = run("bash", str(REPO / "tt-cache/dncache-save.sh"), str(self.gen), str(local), env=e)
         puts = (d / "puts").read_text() if (d / "puts").exists() else ""
@@ -4677,11 +4664,10 @@ class P5_CompileCacheWiring(unittest.TestCase):
         td = tempfile.TemporaryDirectory(prefix="tt-p5-")
         self.addCleanup(td.cleanup)
         d = Path(td.name)
-        (d / "rw.sas").write_text("sv=1&sp=racwl&se=2999-01-01T00%3A00%3A00Z&sig=rw")
-        (d / "ro.sas").write_text("sv=1&sp=rl&se=2999-01-01T00%3A00%3A00Z&sig=ro")
         e = {k: v for k, v in os.environ.items() if not k.startswith(("TT_", "TF_", "GITHUB_", "SYSTEM_", "BUILD_"))}
-        e.update(TT_CACHE_JOB_DIR=str(d / "job"), TT_CACHE_GEN=str(d / "gen"), TT_CACHE_AZURE_SAS_FILE=str(d / "rw.sas"),
-                 TT_CACHE_SAS_RO_FILE=str(d / "ro.sas"), TT_CACHE_DEV_SAS_FILE=str(d / "none"), TT_CACHE_AZURE_BLOB_ENDPOINT="https://acct")
+        e.update(TT_CACHE_JOB_DIR=str(d / "job"), TT_CACHE_GEN=str(d / "gen"), TT_CACHE_STORAGE_FILE="/nonexistent", TT_CACHE_STORAGE_URL="https://acct.blob.core.windows.net/cache",
+                 TT_CACHE_STORAGE_KEY_SECRET="sv=1&sp=racwl&se=2999-01-01T00%3A00%3A00Z&sig=rw",
+                 TT_CACHE_STORAGE_READ_KEY_SECRET="sv=1&sp=rl&se=2999-01-01T00%3A00%3A00Z&sig=ro")
         e.update(env)
         out = run("bash", "-c", f'. "{REPO}/tt-cache/dncache.env.sh"; env | grep ^TT_CACHE_DNCACHE; '
                                 'cat "$TT_CACHE_DNCACHE_SAS_FILE"; echo; stat -c %a "$TT_CACHE_DNCACHE_SAS_FILE"', env=e).stdout
@@ -4691,7 +4677,7 @@ class P5_CompileCacheWiring(unittest.TestCase):
         out, d = self.env_sh(TT_CACHE_WRITE="1")
         self.assertNotIn("TT_CACHE_DNCACHE_WRITER", out, "a developer shell with a write SAS stays a reader")
         self.assertIn(f"TT_CACHE_DNCACHE_DIR={d}/gen/.dncache", out)
-        self.assertIn("TT_CACHE_DNCACHE_REMOTE=https://acct/cache/dotnet", out)
+        self.assertIn("TT_CACHE_DNCACHE_REMOTE=https://acct.blob.core.windows.net/cache/dotnet", out)
         self.assertIn("sig=ro\n600", out, "MSBuild gets the READ-ONLY SAS, in a private file")
         self.assertNotIn("sig=rw", out)
         out, d = self.env_sh(TT_CACHE_WRITE="1", TF_BUILD="True")
@@ -6447,8 +6433,8 @@ class P7_DocIncludeRuns(unittest.TestCase):
             "Plain/Plain.csproj": netlib % (self.DOC, ""), "Plain/P.cs": "/// <summary>p</summary>\npublic class P {}\n", "Plain/packages.lock.json": lock,
             **(files or {})})
         git_commit(self.r)
-        self.env = {k: v for k, v in os.environ.items() if k not in ("TT_CACHE_LOCKED", "TT_CACHE_OFF", "TT_CACHE_WRITE", "TT_CACHE_AZURE_SAS", "TT_CACHE_SAS_RO", *gen.CI_VARS)}
-        self.env.update(TT_CACHE_AZURE_SAS_FILE="/nonexistent", TT_CACHE_SAS_RO_FILE="/nonexistent", TT_CACHE_STORE_RESTORE_BUDGET="0", TT_CACHE_DEV="0")
+        self.env = {k: v for k, v in os.environ.items() if k not in ("TT_CACHE_LOCKED", "TT_CACHE_OFF", "TT_CACHE_WRITE", *gen.CI_VARS) and not k.startswith("TT_CACHE_STORAGE_")}
+        self.env.update(TT_CACHE_STORAGE_FILE="/nonexistent", TT_CACHE_STORE_RESTORE_BUDGET="0", TT_CACHE_DEV="0")
 
     def gen(self):
         res = run(str(BIN), "gen", cwd=self.r, env=self.env)

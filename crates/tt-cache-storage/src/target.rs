@@ -14,6 +14,8 @@ pub enum S3Kind {
 
 #[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
 pub enum InvalidTarget {
+    #[error("TT_CACHE_STORAGE_PROVIDER is '{0}', not azure or s3")]
+    Provider(String),
     #[error("the storage endpoint is not a plain http(s)://host[:port] address")]
     Endpoint,
     #[error("the container or bucket name is missing or invalid")]
@@ -23,6 +25,20 @@ pub enum InvalidTarget {
 }
 
 impl Target {
+    /// `url` has the bucket or container as its last part. The provider follows from the host; an emulator or a proxy needs `provider`.
+    pub fn parse(url: &str, provider: Option<&str>, region: Option<&str>) -> Result<Self, InvalidTarget> {
+        let url = url.trim_end_matches('/');
+        let rest = after_scheme(url).ok_or(InvalidTarget::Endpoint)?;
+        let (path, bucket) = rest.rsplit_once('/').ok_or(InvalidTarget::Container)?;
+        let endpoint = &url[..url.len() - bucket.len() - 1];
+        let azure = path.ends_with(".blob.core.windows.net");
+        match provider.unwrap_or(if azure { "azure" } else { "s3" }) {
+            "azure" => Self::azure(endpoint, bucket),
+            "s3" => Self::s3(endpoint, bucket, region),
+            other => Err(InvalidTarget::Provider(other.to_owned())),
+        }
+    }
+
     /// `endpoint` may have a path: Azure's local emulator has the account there.
     pub fn azure(endpoint: &str, container: &str) -> Result<Self, InvalidTarget> {
         let endpoint = endpoint.trim_end_matches('/');
@@ -37,8 +53,8 @@ impl Target {
         Ok(Self::Azure { endpoint: endpoint.to_owned(), container: container.to_owned() })
     }
 
-    /// `region` is what the settings say; without one, Cloudflare R2 gets `auto` and everything else `ambient_region` or `us-east-1`.
-    pub fn s3(endpoint: Option<&str>, bucket: &str, region: Option<&str>, ambient_region: Option<&str>) -> Result<Self, InvalidTarget> {
+    /// `region` is what the settings say; without one, it follows from an AWS address, is `auto` on Cloudflare R2 and `us-east-1` elsewhere.
+    pub fn s3(endpoint: &str, bucket: &str, region: Option<&str>) -> Result<Self, InvalidTarget> {
         let edge = |b: u8| b.is_ascii_lowercase() || b.is_ascii_digit();
         let bytes = bucket.as_bytes();
         if !(3..=63).contains(&bytes.len())
@@ -48,31 +64,18 @@ impl Target {
         {
             return Err(InvalidTarget::Container);
         }
-        let given = endpoint.unwrap_or("").trim_end_matches('/');
-        // Cloudflare's dashboard shows the endpoint with the bucket behind it
-        let without_bucket = given.strip_suffix(bucket).and_then(|e| e.strip_suffix('/')).unwrap_or(given);
-        let host = after_scheme(without_bucket).unwrap_or("");
-        let https = without_bucket.starts_with("https://");
-        let (kind, endpoint) = if given.is_empty() || (https && after_scheme(given).is_some_and(|h| h.ends_with(".amazonaws.com"))) {
-            (S3Kind::Aws, given)
-        } else if https && host.ends_with(".r2.cloudflarestorage.com") {
-            (S3Kind::R2, without_bucket)
-        } else {
-            (S3Kind::Other, given)
+        let endpoint = endpoint.trim_end_matches('/');
+        let host = after_scheme(endpoint).filter(|host| is_host(host)).ok_or(InvalidTarget::Endpoint)?;
+        let (kind, usual_region) = match host.strip_suffix(".amazonaws.com") {
+            Some(aws) => (S3Kind::Aws, aws.strip_prefix("s3.").unwrap_or("us-east-1")),
+            None if host.ends_with(".r2.cloudflarestorage.com") => (S3Kind::R2, "auto"),
+            None => (S3Kind::Other, "us-east-1"),
         };
-        let region = match (region, kind) {
-            (Some(region), _) => region,
-            (None, S3Kind::R2) => "auto",
-            (None, _) => ambient_region.unwrap_or("us-east-1"),
-        };
+        let region = region.unwrap_or(usual_region);
         if region.is_empty() || !region.bytes().all(|b| edge(b) || b == b'-') {
             return Err(InvalidTarget::Region);
         }
-        let endpoint = if endpoint.is_empty() { format!("https://s3.{region}.amazonaws.com") } else { endpoint.to_owned() };
-        if !after_scheme(&endpoint).is_some_and(is_host) {
-            return Err(InvalidTarget::Endpoint);
-        }
-        Ok(Self::S3 { endpoint, bucket: bucket.to_owned(), region: region.to_owned(), kind })
+        Ok(Self::S3 { endpoint: endpoint.to_owned(), bucket: bucket.to_owned(), region: region.to_owned(), kind })
     }
 }
 
@@ -92,33 +95,49 @@ fn is_host(text: &str) -> bool {
 mod tests {
     use super::*;
 
-    fn s3(endpoint: &str, region: Option<&str>) -> (String, String, S3Kind) {
-        match Target::s3(Some(endpoint), "cache", region, Some("eu-west-1")).unwrap() {
-            Target::S3 { endpoint, region, kind, .. } => (endpoint, region, kind),
-            Target::Azure { .. } => unreachable!(),
+    fn s3(url: &str, region: Option<&str>) -> (String, String, S3Kind) {
+        match Target::parse(url, None, region).unwrap() {
+            Target::S3 { endpoint, region, kind, bucket } if bucket == "cache" => (endpoint, region, kind),
+            other => panic!("{other:?}"),
         }
     }
 
     #[test]
-    fn s3_endpoint_and_region() {
-        assert_eq!(s3("", None), ("https://s3.eu-west-1.amazonaws.com".into(), "eu-west-1".into(), S3Kind::Aws));
+    fn the_url_shows_the_provider_and_the_region() {
         let r2 = "https://abc.r2.cloudflarestorage.com";
-        assert_eq!(s3(&format!("{r2}/cache/"), None), (r2.into(), "auto".into(), S3Kind::R2));
-        assert_eq!(s3(r2, Some("weur")), (r2.into(), "weur".into(), S3Kind::R2));
-        assert_eq!(s3("http://127.0.0.1:9000", None).2, S3Kind::Other);
+        for (endpoint, given, region, kind) in [
+            (r2, None, "auto", S3Kind::R2),
+            (r2, Some("weur"), "weur", S3Kind::R2),
+            ("https://s3.eu-west-1.amazonaws.com", None, "eu-west-1", S3Kind::Aws),
+            ("https://s3.amazonaws.com", None, "us-east-1", S3Kind::Aws),
+            ("http://127.0.0.1:9000", None, "us-east-1", S3Kind::Other),
+        ] {
+            assert_eq!(s3(&format!("{endpoint}/cache/"), given), (endpoint.into(), region.into(), kind));
+        }
+        let azure = |endpoint: &str| Target::Azure { endpoint: endpoint.into(), container: "cache".into() };
+        assert_eq!(Target::parse("https://a.blob.core.windows.net/cache", None, None), Ok(azure("https://a.blob.core.windows.net")));
+        assert_eq!(Target::parse("http://127.0.0.1:10000/account/cache", Some("azure"), None), Ok(azure("http://127.0.0.1:10000/account")));
     }
 
     #[test]
     fn bad_targets_are_refused() {
-        for bad in ["ftp://x", "https://user@host", "https://host/other", "https://host?x", "https://host:port", "host"] {
-            assert!(Target::s3(Some(bad), "cache", None, None).is_err(), "{bad}");
+        let s3 = |url: &str| Target::parse(url, None, None);
+        for bad in [
+            "",
+            "host/cache",
+            "ftp://x/cache",
+            "https://user@host/cache",
+            "https://host/other/cache",
+            "https://host?x/cache",
+            "https://host:port/cache",
+        ] {
+            assert_eq!(s3(bad), Err(InvalidTarget::Endpoint), "{bad}");
         }
-        for bad in ["", "ab", "-cache", "Cache", "a/b", "cache-"] {
-            assert_eq!(Target::s3(None, bad, None, None), Err(InvalidTarget::Container), "{bad}");
+        for bad in ["https://host", "https://host/", "https://host/ab", "https://host/-cache", "https://host/Cache", "https://host/cache-"] {
+            assert_eq!(s3(bad), Err(InvalidTarget::Container), "{bad}");
         }
-        assert_eq!(Target::s3(None, "cache", Some("eu west"), None), Err(InvalidTarget::Region));
-        assert_eq!(Target::azure("", "cache"), Err(InvalidTarget::Endpoint));
-        assert_eq!(Target::azure("https://a.blob.core.windows.net", "a/b"), Err(InvalidTarget::Container));
-        assert!(Target::azure("http://127.0.0.1:10000/devstoreaccount1/", "cache").is_ok());
+        assert_eq!(Target::parse("https://host/cache", None, Some("eu west")), Err(InvalidTarget::Region));
+        assert_eq!(Target::parse("https://host/cache", Some("gcs"), None), Err(InvalidTarget::Provider("gcs".into())));
+        assert_eq!(Target::parse("https://a.blob.core.windows.net/a_b", None, None), Err(InvalidTarget::Container));
     }
 }

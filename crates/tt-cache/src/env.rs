@@ -1,10 +1,11 @@
 use std::{collections::BTreeMap, path::PathBuf, str::FromStr};
 
 /// The settings of this run, read once. An empty value counts as unset. Holds credentials, so it has no `Debug`.
+#[derive(Default)]
 pub struct Env(BTreeMap<String, String>);
 
 /// What the caches need to know. Everything else in the environment stays behind.
-const PREFIXES: [&str; 5] = ["TT_CACHE_", "AWS_", "GITHUB_", "SYSTEM_PULLREQUEST_", "TURBO_"];
+const PREFIXES: [&str; 4] = ["TT_CACHE_", "GITHUB_", "SYSTEM_PULLREQUEST_", "TURBO_"];
 const NAMES: [&str; 13] = [
     "TF_BUILD",
     "BUILD_REASON",
@@ -32,6 +33,11 @@ impl Env {
     #[cfg(test)]
     pub fn of(pairs: &[(&str, &str)]) -> Self {
         Self(pairs.iter().map(|(name, value)| ((*name).to_owned(), (*value).to_owned())).collect())
+    }
+
+    /// A file with a `NAME=value` per line.
+    pub fn from_lines(text: &str) -> Self {
+        Self(text.lines().filter_map(|line| line.split_once('=')).map(|(name, value)| (name.trim().to_owned(), value.trim().to_owned())).collect())
     }
 
     /// For the service process: its credentials arrive through a pipe, not through its environment.

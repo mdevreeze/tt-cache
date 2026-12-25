@@ -5,7 +5,7 @@
 #   developer -> <out>/dev.sas  perms rl (read/list only)
 # Usage: mint-tokens.sh <out-dir> [--days N] [--publish] [--dry-run]       (days default 90)
 #   --publish  after minting: Key Vault secrets tt-cache-sas-rw (ci.sas) / tt-cache-sas-ro (dev.sas) in $TT_CACHE_KV, and the
-#              GitHub secret TT_CACHE_SAS_RW on each repo in $TT_CACHE_GH_REPOS (via `gh secret set < file`).
+#              GitHub secret TT_CACHE_STORAGE_KEY_SECRET on each repo in $TT_CACHE_GH_REPOS (via `gh secret set < file`).
 #   --dry-run  print every action, execute none (no minting, no writes, no network).
 set -euo pipefail
 set +x
@@ -66,14 +66,14 @@ dest() { # <label> <cmd...>
   local label=$1; shift
   if run "$@"; then if [ "$DRY" = 1 ]; then REPORT+=("DRY   $label"); else REPORT+=("OK    $label"); fi; else REPORT+=("FAIL  $label"); FAILED=1; fi
 }
-gh_set() { "$GH" secret set TT_CACHE_SAS_RW --repo "$1" < "$2" >/dev/null; }
+gh_set() { "$GH" secret set TT_CACHE_STORAGE_KEY_SECRET --repo "$1" < "$2" >/dev/null; }
 publish() {
   local rw="$OUT/ci.sas" ro="$OUT/dev.sas" r
   # Key Vault: value read from the file by az itself (no argv exposure); -o none keeps it off stdout
   dest "keyvault $TT_CACHE_KV/tt-cache-sas-rw" az keyvault secret set --subscription "$TT_CACHE_SUBSCRIPTION" --vault-name "$TT_CACHE_KV" --name tt-cache-sas-rw --file "$rw" --encoding utf-8 --expires "$EXP" -o none
   dest "keyvault $TT_CACHE_KV/tt-cache-sas-ro" az keyvault secret set --subscription "$TT_CACHE_SUBSCRIPTION" --vault-name "$TT_CACHE_KV" --name tt-cache-sas-ro --file "$ro" --encoding utf-8 --expires "$EXP" -o none
   for r in $TT_CACHE_GH_REPOS; do
-    if [ "$DRY" = 1 ]; then echo "[dry-run] $GH secret set TT_CACHE_SAS_RW --repo $r < $rw"; REPORT+=("DRY   github $r")
+    if [ "$DRY" = 1 ]; then echo "[dry-run] $GH secret set TT_CACHE_STORAGE_KEY_SECRET --repo $r < $rw"; REPORT+=("DRY   github $r")
     else dest "github $r" gh_set "$r" "$rw"; fi
   done
 }

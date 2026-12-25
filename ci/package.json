@@ -1,0 +1,11 @@
+{
+  "name": "tt-cache-ci",
+  "private": true,
+  "packageManager": "npm@10.9.2",
+  "workspaces": [
+    "suites"
+  ],
+  "devDependencies": {
+    "turbo": "2.11.13"
+  }
+}

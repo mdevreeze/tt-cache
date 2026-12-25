@@ -6,7 +6,7 @@
 #                         only, never from an earlier (possibly dirty) build on this agent. Everyone else: $TT_CACHE_GEN/.dncache (entries
 #                         not used for 14 days are pruned here).
 #   TT_CACHE_DNCACHE_REMOTE     <endpoint>/<container>/dotnet  (blob prefix dotnet/, inside the container the 14-day lifecycle rule covers)
-#   TT_CACHE_DNCACHE_SAS_FILE   a private (0600, job dir) copy of the READ-ONLY SAS (TT_CACHE_SAS_RO[_FILE], S3: TT_CACHE_S3_CREDENTIALS_RO[_FILE]; the main one when there is no
+#   TT_CACHE_DNCACHE_SAS_FILE   a private (0600, job dir) copy of the READ-ONLY key (TT_CACHE_STORAGE_READ_KEY_*; the main one when there is no
 #                         separate one): the MSBuild processes only ever read, and never see a token in their environment
 #   TT_CACHE_DNCACHE_JOB_DIR    the job's circuit-breaker dir (lib.sh): a remote outage seen by MSBuild trips it for the whole job
 #   TT_CACHE_DNCACHE_WRITER=1   this run may upload its new entries (tt-cache/dncache-save.sh, after the build, off the critical path)
@@ -31,7 +31,7 @@ _tt_dnc_setup() {
   [ -n "$TT_CACHE_SAS" ] || tt_load_sas
   if [ -n "$jd" ] && tt_sas_usable "dotnet compile cache" && ! tt_breaker_open \
      && f=$(umask 077; mktemp "$jd/dncache-sas.XXXXXX" 2>/dev/null); then
-    printf '%s' "$TT_CACHE_SAS" > "$f"          # S3: the fields of lib.sh tt_load_s3_from; the task signs its own requests with them
+    printf '%s' "$TT_CACHE_SAS" > "$f"          # S3: the fields that lib.sh loads; the task signs its own requests with them
     export TT_CACHE_DNCACHE_REMOTE="$TT_CACHE_ENDPOINT/$TT_CACHE_CONTAINER_NAME/dotnet" TT_CACHE_DNCACHE_SAS_FILE=$f
   fi
   TT_CACHE_SAS=

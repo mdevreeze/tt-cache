@@ -18,7 +18,7 @@ grep -q '^  aws-lc-sys ' "$tt/THIRD-PARTY-NOTICES.txt" && grep -q '^  ring ' "$t
   || die "the package has no third-party notices"
 # tt-cache has to find the bundled library by itself
 unset TT_CACHE_DNCACHE_NATIVE_DIR TT_CACHE_DNCACHE_NATIVE XDG_CACHE_HOME
-export CI=true DOTNET_CLI_TELEMETRY_OPTOUT=1 DOTNET_NOLOGO=1 TT_CACHE_AZURE_SAS_FILE=/nonexistent
+export CI=true DOTNET_CLI_TELEMETRY_OPTOUT=1 DOTNET_NOLOGO=1 TT_CACHE_STORAGE_FILE=/nonexistent
 
 mkdir -p /tmp/repo/Lib /tmp/repo/App && cd /tmp/repo
 project='<Project Sdk="Microsoft.NET.Sdk"><PropertyGroup><TargetFramework>net10.0</TargetFramework></PropertyGroup>'

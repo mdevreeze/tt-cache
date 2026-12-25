@@ -1,9 +1,8 @@
 # Source me:  . tt-cache/sccache.env.sh     (safe under `set -e`: always returns 0; xtrace is suspended while it runs)
-# Configures sccache (pinned 0.21.0) to use Azure Blob (container cache, prefix sccache/) with a SAS token, or S3 (TT_CACHE_BACKEND=s3, lib.sh).
-#   TT_CACHE_AZURE_SAS | TT_CACHE_AZURE_SAS_FILE   SAS token (ci.sas or dev.sas)
-#   TT_CACHE_AZURE_ACCOUNT / TT_CACHE_AZURE_BLOB_ENDPOINT / TT_CACHE_AZURE_CONTAINER   target override
+# Configures sccache (pinned 0.21.0) to use Azure Blob (container cache, prefix sccache/) with a SAS token, or S3.
+#   TT_CACHE_STORAGE_*                       the storage and its key (lib.sh)
 #   TT_CACHE_SCCACHE_AUTO_INSTALL=1          if sccache != 0.21.0, fetch the sha256-verified pinned build (install-sccache.sh)
-# Remote is read-only unless TT_CACHE_WRITE=1 AND the SAS actually carries write ('w') permission.
+# Remote is read-only unless TT_CACHE_WRITE=1 AND the key may write.
 # SAS unusable / storage unreachable (5 s probe) / job circuit breaker open => sccache stays on its local disk cache.
 # Daemon: never reuses or stops a server of unknown config. The job gets its own (SCCACHE_SERVER_UDS in a private mktemp dir)
 # and a fresh server is started with the job's settings (a previous job-owned one is stopped first); if that server fails to initialise the remote, the azure variables are
@@ -32,11 +31,11 @@ _tt_sccache_start() (
 
 _tt_sccache_setup() {
   local want=0.21.0 ver bin dir remote= where=azblob s3env=()
-  [ "${TT_CACHE_BACKEND:-azure}" = azure ] || unset SCCACHE_BUCKET SCCACHE_REGION SCCACHE_ENDPOINT SCCACHE_S3_RW_MODE SCCACHE_S3_KEY_PREFIX SCCACHE_S3_USE_SSL SCCACHE_S3_NO_CREDENTIALS
   unset SCCACHE_AZURE_CONNECTION_STRING SCCACHE_AZURE_BLOB_CONTAINER SCCACHE_AZURE_KEY_PREFIX SCCACHE_AZURE_RW_MODE
   [ -n "$_tt_here" ] && [ -f "$_tt_here/lib.sh" ] || { echo "sccache: tt-cache/lib.sh not found -> local only" >&2; return 0; }
   # shellcheck source=lib.sh
   . "$_tt_here/lib.sh" || return 0
+  [ "$TT_CACHE_ACTIVE_BACKEND" != s3 ] || unset SCCACHE_BUCKET SCCACHE_REGION SCCACHE_ENDPOINT SCCACHE_S3_RW_MODE SCCACHE_S3_KEY_PREFIX SCCACHE_S3_USE_SSL SCCACHE_S3_NO_CREDENTIALS
   if [ -n "${TT_CACHE_DEADLINE:-}" ] && ! tt_budget_ok; then
     echo "sccache: cache budget already spent -> not using sccache" >&2; [ "${RUSTC_WRAPPER:-}" = sccache ] && unset RUSTC_WRAPPER; return 0
   fi
