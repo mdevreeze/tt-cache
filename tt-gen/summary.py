@@ -8,6 +8,9 @@ import subprocess
 import sys
 from pathlib import Path
 
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from layout import LOCAL  # noqa: E402
+
 
 def load(p):
     try:
@@ -24,7 +27,7 @@ def cache_mode_line(gen, cl) -> str:
     """the cache mode this run REALLY had (state/cache-mode: `off` = TT_CACHE_OFF=1, else the TURBO_CACHE turbo ran with)"""
     def rd(n):
         try:
-            return (gen / "state" / n).read_text().strip()
+            return (gen / LOCAL / "state" / n).read_text().strip()
         except OSError:
             return None
     end = rd("cache-mode") or "?"
@@ -37,7 +40,7 @@ def cache_mode_line(gen, cl) -> str:
 def _mode_line(mode, cl) -> str:
     if mode == "off":
         return "CACHE WRITES off, remote reads off (TT_CACHE_OFF=1: local turbo cache only)"
-    reads = "remote reads on" if "remote:r" in mode else "remote reads OFF (no usable read SAS / cache service not up: state/turbo-server.log)"
+    reads = "remote reads on" if "remote:r" in mode else f"remote reads OFF (no usable read SAS / cache service not up: .turboturbo/{LOCAL}/state/turbo-server.log)"
     if "remote:rw" in mode:
         return f"CACHE WRITES enabled, {reads}"
     if cl.get("wanted") and not cl.get("clean"):
@@ -49,7 +52,7 @@ def _mode_line(mode, cl) -> str:
 
 def dncache_lines(gen) -> list[str]:
     """the .NET per-project compile cache of this run (tt-gen/dncache.py stats); [] when no solution build ran with it"""
-    if not (gen / "state" / "dncache" / "events").is_dir():
+    if not (gen / LOCAL / "state" / "dncache" / "events").is_dir():
         return []
     try:
         sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -137,7 +140,7 @@ def profile_lines(gen: Path) -> list[str]:
     """state/profile.tsv (phase boundaries written by bin/tt-cache, stage.py, dncache.py) as durations, in time order"""
     import time
     try:
-        rows = [ln.split("\t") for ln in (gen / "state" / "profile.tsv").read_text("utf-8").splitlines() if "\t" in ln]
+        rows = [ln.split("\t") for ln in (gen / LOCAL / "state" / "profile.tsv").read_text("utf-8").splitlines() if "\t" in ln]
         rows = sorted(((float(t), name) for name, t in rows), key=lambda r: r[0])
     except (OSError, ValueError):
         return []
@@ -158,7 +161,7 @@ def main(root):
         return 1
     tasks = merge([load(r) or {} for r in runs])
     print("\n== tt-cache summary ==")
-    refused = load(gen / "state" / "uncached.json") or {}
+    refused = load(gen / LOCAL / "state" / "uncached.json") or {}
     manifest = (load(gen / "manifest.json") or {}).get("projects", {})
     hits = miss = failed = 0
     saved = ran = 0
@@ -187,10 +190,10 @@ def main(root):
             print(f"       UNCACHED: {why}")
     if any(t["status"] != "HIT" and manifest.get(t["taskId"].replace("@tt-cache/", "").partition("#")[0], {}).get("lang") == "rust"
            for t in tasks):
-        print("".join(x + "\n" for x in sccache_lines(load(gen / "state" / "sccache-stats.json"))), end="")
+        print("".join(x + "\n" for x in sccache_lines(load(gen / LOCAL / "state" / "sccache-stats.json"))), end="")
     print("".join(x + "\n" for x in dncache_lines(gen)), end="")
     stores = []
-    td = gen / "state/timings"
+    td = gen / LOCAL / "state/timings"
     gitroot = (subprocess.run(["git", "-C", root, "rev-parse", "--show-toplevel"], capture_output=True, text=True).stdout.strip()
                or root)
     bench = load(os.environ.get("TT_CACHE_BENCH_FILE") or Path(gitroot) / ".tt-cache/bench.json") or {}
@@ -212,7 +215,7 @@ def main(root):
         stores.append(f"  store {d['tool']:<6} restore {fmt(r)} (+{fmt(inst)} install) vs fresh {fmt(fresh) if fresh is not None else 'n/a (run tt-cache store bench)'}{flag}")
     if stores:
         print("\n".join(stores))
-    pi = gen / "state/pnpm-install.sec"
+    pi = gen / LOCAL / "state/pnpm-install.sec"
     if pi.exists():
         print(f"  pnpm install (workspace) {pi.read_text()}s")
     wall = os.environ.get("TT_CACHE_WALL_SEC", "?")
@@ -227,7 +230,7 @@ def main(root):
         print("  DIFFERS FROM NATIVE: .NET builds run with -p:EnableSourceControlManagerQueries=false "
               "-p:IncludeSourceRevisionInInformationalVersion=false: no commit SHA in InformationalVersion, no SourceLink in the pdbs "
               "(a cached assembly must not carry the commit it was first built at)")
-    cl = load(gen / "state" / "clean.json")
+    cl = load(gen / LOCAL / "state" / "clean.json")
     if cl is not None:
         print("  " + cache_mode_line(gen, cl) + f": checkout {'clean' if cl.get('clean') else 'NOT clean'}"
               + ("" if cl.get("clean") else f" ({cl.get('count', 0)} untracked/ignored file(s): {', '.join(cl.get('paths', []))}"

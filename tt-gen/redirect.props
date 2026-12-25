@@ -8,5 +8,6 @@
     <BaseOutputPath>$(TtShared)/$(_TtRel)/bin/</BaseOutputPath>
     <!-- the SDK no longer excludes the project's own (native) bin/ and obj/ once they are redirected: restate that -->
     <DefaultItemExcludes>$(DefaultItemExcludes);bin/**;obj/**</DefaultItemExcludes>
+    <CustomAfterDirectoryBuildTargets>$(CustomAfterDirectoryBuildTargets);$(MSBuildThisFileDirectory)no-new-lock.targets</CustomAfterDirectoryBuildTargets>
   </PropertyGroup>
 </Project>
