@@ -262,7 +262,7 @@ mod tests {
     #[test]
     fn a_credential_must_fit_its_target() {
         let sas = Credential::Sas(crate::Sas::parse("sp=r&sig=x").unwrap());
-        let s3 = Target::s3(None, "cache", None, None).unwrap();
+        let s3 = Target::parse("https://s3.amazonaws.com/cache", None, None).unwrap();
         assert!(matches!(Storage::remote(s3, sas, Limits::default()), Err(StorageError::Setup(_))));
     }
 }

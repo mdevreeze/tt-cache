@@ -9,6 +9,21 @@ command and not a door in the cache service: BuildKit runs in a daemon or contai
 address, and image builds do not go through `tt-cache run`. A layer that was stored without a checksum is uploaded once more, and an index without
 one counts as a miss.
 
+## 2026-12-25 · CI runs on our own cache
+
+Michael asked to use tt-cache in this repository's CI, with a bucket on Cloudflare R2. The test suites are the time in CI, not compiling, so each one is a
+Turborepo task whose result is stored: it is replayed while nothing it reads has changed ([ci/](../ci/AGENTS.md)). Every branch of this repository
+may write, because the merge to `main` should reuse what the pull request ran. Forks get no key. The suites use the cache service,
+not `tt-cache run`, which plans from project metadata and has no place for a script that tests the whole repository, and not sccache, which was slower
+than compiling.
+
+## 2026-12-25 · One set of storage settings for every provider
+
+Michael does not want the names of a vendor in the setup, and no older names next to the new ones: tt-cache is alpha software and may break
+compatibility. The settings are `TT_CACHE_STORAGE_*` only ([tt-cache/README.md](../tt-cache/README.md#storage-settings)); the provider follows from the
+address. Gone are `TT_CACHE_S3_*`, `TT_CACHE_AZURE_*`, `TT_CACHE_SAS_RO*`, `TT_CACHE_DEV_SAS_FILE` and `TT_CACHE_BACKEND`, the `TT_*` names from before
+2026-12-23, and the use of the job's own `AWS_*` variables. Instead of a file per key there is one settings file, which `login.sh` writes.
+
 ## 2026-12-25 · The package stores move to Rust
 
 Second step of the Rust program (2026-12-23). `tt-cache store` replaces `store.sh` and `restore-stores.sh`. Cache keys, archives and restore

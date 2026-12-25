@@ -147,8 +147,7 @@ mod tests {
     #[test]
     fn signs_like_the_script_it_replaces() {
         let now = OffsetDateTime::from_unix_timestamp(1_798_053_275).unwrap();
-        let plain = "AWS_ACCESS_KEY_ID=AKIA\nAWS_SECRET_ACCESS_KEY=s+/k\n";
-        let (key, session) = (AccessKey::parse(plain).unwrap(), AccessKey::parse(&format!("{plain}AWS_SESSION_TOKEN=tok/en+==")).unwrap());
+        let [key, session] = [None, Some("tok/en+==")].map(|token| AccessKey::new("AKIA", "s+/k", token, None, false).unwrap());
         let object = "/cache/turbo/ab";
         let get = Request { method: "GET", endpoint: "https://s3.eu-west-1.amazonaws.com", path: object, query: &[], headers: &[] };
         let headers = [("x-amz-meta-size", "12"), ("x-amz-meta-sha256", "ff")];

@@ -3,8 +3,6 @@
 # Prints the install dir on success; exits 1 on any failure (callers treat that as "no sccache").
 set +x
 set -uo pipefail
-# shellcheck source=old-names.sh
-. "$(dirname "${BASH_SOURCE[0]}")/old-names.sh"
 VERSION=0.21.0
 DEST=${TT_CACHE_TOOLS_DIR:-${XDG_CACHE_HOME:-$HOME/.cache}/tt-cache/bin}
 case "$(uname -s)-$(uname -m)" in

@@ -10,6 +10,7 @@ mod layers;
 mod remote;
 mod service;
 mod stop;
+mod storage_settings;
 mod store;
 
 use std::process::ExitCode;

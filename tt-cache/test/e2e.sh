@@ -16,24 +16,19 @@ python3 "$HERE/mock-blob.py" "$PORT" "$MOCK_LOG" & MOCK=$!
 trap 'kill $MOCK ${PARTS_PIDS[@]:-} 2>/dev/null; rm -rf "${T:?}"' EXIT
 sleep 0.5
 RW='sv=2023-11-03&sp=racwl&se=2999-01-01T00%3A00%3A00Z&sig=dummyrw'
-RO='sv=2023-11-03&sp=rl&se=2999-01-01T00%3A00%3A00Z&sig=dummyro'
-CRED=TT_CACHE_AZURE_SAS CREDF=TT_CACHE_AZURE_SAS_FILE ROCREDF=TT_CACHE_SAS_RO_FILE DEVF=TT_CACHE_DEV_SAS_FILE EP=TT_CACHE_AZURE_BLOB_ENDPOINT NAME=SAS   # what each backend calls them
-if [ "$BACKEND" = s3 ]; then
-  RW=$'AWS_ACCESS_KEY_ID=AKIARW\nAWS_SECRET_ACCESS_KEY=dummyrw+/secret\nAWS_SESSION_TOKEN=dummy/token+rw==\nAWS_CREDENTIAL_EXPIRATION=2999-01-01T00:00:00+00:00\nTT_CACHE_S3_ACCESS=rw'
-  RO=$'AWS_ACCESS_KEY_ID=AKIARO\nAWS_SECRET_ACCESS_KEY=dummyro+/secret\nTT_S3_ACCESS=ro'
-  CRED=TT_CACHE_S3_CREDENTIALS CREDF=TT_CACHE_S3_CREDENTIALS_FILE ROCREDF=TT_CACHE_S3_CREDENTIALS_RO_FILE DEVF=TT_CACHE_S3_DEV_FILE EP=TT_CACHE_S3_ENDPOINT NAME="S3 credential"
-fi
-for v in "${!TT_CACHE_S3_@}" "${!AWS_@}"; do unset "$v"; done
-export TT_CACHE_BACKEND=$BACKEND TT_CACHE_S3_BUCKET=cache
-[ "${MOCK_R2:-}" != 1 ] || export TT_CACHE_S3_REGION=auto
-# only the suite's own dummy credentials, ever: the defaults (~/.config/turboturbo/dev.*, the RO fallback) point at files that do not exist
-RWF=$T/rw.cred; ROF=$T/ro.cred; printf '%s' "$RW" > "$RWF"; printf '%s' "$RO" > "$ROF"
-export TT_CACHE_DEV_SAS_FILE=$T/no-dev TT_CACHE_AZURE_SAS_FILE=$T/no-dev TT_CACHE_S3_DEV_FILE=$T/no-dev "$CREDF=$T/no-dev" "$ROCREDF=$ROF"
-unset TT_CACHE_AZURE_SAS TT_CACHE_SAS_RO
-export "$EP=http://127.0.0.1:$PORT" TT_CACHE_PROBE_TIME=2 TT_CACHE_BREAKER_TTL=600
+READ='sv=2023-11-03&sp=rl&se=2999-01-01T00%3A00%3A00Z&sig=dummyro'
+if [ "$BACKEND" = s3 ]; then RW=dummyrw+/secret READ=dummyro+/secret; fi
+RO=       # a reader has no write key: the read-only one, which every scenario has, counts
+# only the suite's own dummy keys and no settings file, ever: ~/.config/turboturbo/storage is the real one of whoever runs this
+for v in "${!TT_CACHE_STORAGE_@}" "${!AWS_@}"; do unset "$v"; done
+export TT_CACHE_STORAGE_FILE=$T/no-file TT_CACHE_STORAGE_PROVIDER=$BACKEND TT_CACHE_STORAGE_URL=http://127.0.0.1:$PORT/cache
+if [ "$BACKEND" = s3 ]; then export TT_CACHE_STORAGE_KEY_ID=AKIARW TT_CACHE_STORAGE_KEY_TOKEN=dummy/token+rw== TT_CACHE_STORAGE_KEY_EXPIRES=2999-01-01T00:00:00+00:00 TT_CACHE_STORAGE_READ_KEY_ID=AKIARO; fi
+[ "${MOCK_R2:-}" != 1 ] || export TT_CACHE_STORAGE_REGION=auto
+KEY=TT_CACHE_STORAGE_KEY_SECRET READ_KEY=TT_CACHE_STORAGE_READ_KEY_SECRET
+export "$READ_KEY=$READ" TT_CACHE_PROBE_TIME=2 TT_CACHE_BREAKER_TTL=600
 # put a blob into the mock behind tt-cache's back, always over its Azure door: both backends share one store
 plant() { curl -s -o /dev/null -X PUT -H 'x-ms-blob-type: BlockBlob' "${@:3}" --data-binary "@$2" "http://127.0.0.1:$PORT/cache/$1?sp=w&sig=x"; }
-at() { ( export "$EP=$1"; "${@:2}" ); }     # run a test helper against another endpoint
+at() { ( export TT_CACHE_STORAGE_URL="$1/cache"; "${@:2}" ); }     # run a test helper against another endpoint
 export TT_CACHE_STORE_PNPM=on TT_CACHE_TIMINGS_DIR=$T/timings
 # writes are a trusted-CI privilege (lib.sh tt_trusted_ci): the writer scenarios below run as an Azure Pipelines job
 export TF_BUILD=True; unset SYSTEM_PULLREQUEST_ISFORK SYSTEM_PULLREQUEST_PULLREQUESTID BUILD_REASON GITHUB_ACTIONS GITHUB_EVENT_NAME GITHUB_EVENT_PATH
@@ -46,7 +41,7 @@ puts() { grep -c '^PUT' "$MOCK_LOG"; }
 newjob() { export TT_CACHE_JOB_DIR=$T/job$1; rm -rf "${TT_CACHE_JOB_DIR:?}"; mkdir -p -m 700 "$TT_CACHE_JOB_DIR"; }
 sdir() { head -1 "$TT_CACHE_JOB_DIR"/store-pnpm-*.marker; }   # store dir this job created (marker line 1)
 clearjob() { rm -f "${TT_CACHE_JOB_DIR:?}"/*; }
-store() { env "$CRED=$SAS" "$SERVICE" store "$@" 2>&1; }   # $SAS chosen per test
+store() { env "$KEY=$SAS" "$SERVICE" store "$@" 2>&1; }   # $SAS chosen per test
 evx() { eval "$(grep '^export ' <<<"$1")"; }   # export what a restore printed, as a caller (bin/tt-cache) does before it saves
 LOCK=$REPO/fixtures/mock-monorepo/pnpm-lock.yaml
 mkstore() { mkdir -p "${1:?}"; find "$1" -mindepth 1 -delete; mkdir -p "$1/files/ab" "$1/index"; head -c "${2:-30000}" /dev/urandom > "$1/files/ab/blob1"; echo '{"k":1}' > "$1/index/i.json"; ln -s ../files/ab/blob1 "$1/index/rel-link"; }
@@ -72,15 +67,15 @@ check "  ranged download used" grep -q 'range=bytes=' "$MOCK_LOG"
 # 2. RO save refused, nothing PUT
 : > "$MOCK_LOG"; out=$(store save pnpm "$LOCK"); check "RO SAS save refused before packing" grep -q 'is read-only' <<<"$out"; check "  no PUT sent" test "$(puts)" = 0
 # 3. RW without write flag never writes
-SAS=$RW; : > "$MOCK_LOG"; out=$(env -u TF_BUILD TT_CACHE_WRITE=1 "$CRED=$RW" "$SERVICE" store save pnpm "$LOCK" 2>&1); check "RW + flag outside CI (developer shell): save skipped" grep -q 'trusted CI' <<<"$out"; check "  no PUT sent" test "$(puts)" = 0
-out=$(TF_BUILD=True SYSTEM_PULLREQUEST_ISFORK=True TT_CACHE_WRITE=1 env "$CRED=$RW" "$SERVICE" store save pnpm "$LOCK" 2>&1); check "RW + flag on a fork PR: save skipped" grep -q 'trusted CI' <<<"$out"; check "  no PUT sent" test "$(puts)" = 0
+SAS=$RW; : > "$MOCK_LOG"; out=$(env -u TF_BUILD TT_CACHE_WRITE=1 "$KEY=$RW" "$SERVICE" store save pnpm "$LOCK" 2>&1); check "RW + flag outside CI (developer shell): save skipped" grep -q 'trusted CI' <<<"$out"; check "  no PUT sent" test "$(puts)" = 0
+out=$(TF_BUILD=True SYSTEM_PULLREQUEST_ISFORK=True TT_CACHE_WRITE=1 env "$KEY=$RW" "$SERVICE" store save pnpm "$LOCK" 2>&1); check "RW + flag on a fork PR: save skipped" grep -q 'trusted CI' <<<"$out"; check "  no PUT sent" test "$(puts)" = 0
 SAS=$RW; : > "$MOCK_LOG"; out=$(TT_CACHE_WRITE=0 store save pnpm "$LOCK"); check "RW + no flag: save skipped" grep -q 'TT_CACHE_WRITE' <<<"$out"; check "  no PUT sent" test "$(puts)" = 0
 # 4. non-empty store: restore skipped, untouched, save refused (no marker)
 before=$(tree_sum "$TT_CACHE_STORE_DIR"); newjob 3; : > "$MOCK_LOG"
 out=$(store restore pnpm "$LOCK"); check "non-empty store: restore skipped" grep -q 'already populated' <<<"$out"
 check "  store untouched, no request to storage" test "$(tree_sum "$TT_CACHE_STORE_DIR")" = "$before" -a "$(grep -c 'pnpm' "$MOCK_LOG")" = 0
 ctl reset=1; out=$(npm_config_store_dir=$(dirname "$TT_CACHE_STORE_DIR") store save pnpm "$LOCK"); check "save without marker refused" grep -q 'save refused: this job did not create' <<<"$out"; check "  no PUT sent" test "$(puts)" = 0
-out=$(env -u npm_config_store_dir "$CRED=$SAS" "$SERVICE" store save pnpm "$LOCK" 2>&1); check "save without the caller's store env refused" grep -q 'npm_config_store_dir is not set' <<<"$out"; check "  no PUT sent" test "$(puts)" = 0
+out=$(env -u npm_config_store_dir "$KEY=$SAS" "$SERVICE" store save pnpm "$LOCK" 2>&1); check "save without the caller's store env refused" grep -q 'npm_config_store_dir is not set' <<<"$out"; check "  no PUT sent" test "$(puts)" = 0
 # 4b. a TT_CACHE_STORE_DIR override (even empty, shared) is restore-only: save refuses it
 SAS=$RW; newjob 3; export TT_CACHE_STORE_DIR=$T/ovr; rm -rf "${TT_CACHE_STORE_DIR:?}"; out=$(store restore pnpm "$LOCK"); evx "$out"; mkstore "$TT_CACHE_STORE_DIR" 20000000; : > "$MOCK_LOG"
 out=$(store save pnpm "$LOCK"); check "save from TT_CACHE_STORE_DIR override refused" grep -q 'supplied via TT_CACHE_STORE_DIR' <<<"$out"; check "  no PUT sent" test "$(puts)" = 0
@@ -172,7 +167,7 @@ newjob 13; s=$(date +%s%3N); out=$(TT_CACHE_CONNECT_TIMEOUT=2 TT_CACHE_PROBE_TIM
 check "blackholed host: gives up in ${e3}ms" test "$e3" -le 4500
 # 9b. all stores of a repository: one budget for everything, each its own log; 0 = no restores
 newjob 16; unset TT_CACHE_STORE_DIR; ctl reset=1; local R=$T/all; mkdir -p "$R/logs"; git init -q "$R" 2>/dev/null; echo x > "$R/a.lock"; echo '{"locks":{"pnpm":["a.lock"],"uv":["a.lock"],"nuget":[]}}' > "$R/m.json"
-all() { env "$CRED=$SAS" TT_CACHE_STORE_UV=on TT_CACHE_STORE_NUGET=on "$SERVICE" store "$1" "$R" "$R/m.json" "$R/logs" 2>&1; }
+all() { env "$KEY=$SAS" TT_CACHE_STORE_UV=on TT_CACHE_STORE_NUGET=on "$SERVICE" store "$1" "$R" "$R/m.json" "$R/logs" 2>&1; }
 SAS=$RW; out=$(all restore-all); evx "$out"; check "restore-all: one export per planned store" test "$(grep -c '^export ' <<<"$out")" = 3
 check "  each store has its log" bash -c 'grep -q "pnpm: MISS" "$1/store-pnpm.log" && grep -q "uv: MISS" "$1/store-uv.log" && ! [ -e "$1/store-nuget.log" ]' _ "$R/logs"
 mkstore "$(sdir)" 20000000; mkdir -p "$UV_CACHE_DIR/archive-v0"; head -c 20000000 /dev/urandom > "$UV_CACHE_DIR/archive-v0/x"; all save-all >/dev/null
@@ -194,7 +189,7 @@ local OLDPATH=$PATH; export PATH=$sdk:$PATH DOTNET_ROOT=$sdk DOTNET_CLI_TELEMETR
 case $(dotnet --version) in 10.*) ;; *) bad "nuget: dotnet is not SDK 10 ($(dotnet --version))"; export PATH=$OLDPATH; return ;; esac
 unset TT_CACHE_STORE_DIR NUGET_PACKAGES; export TT_CACHE_STORE_NUGET=on TT_CACHE_WRITE=1 TT_CACHE_PAR_THRESHOLD=100000
 local NL=("$REPO/fixtures/mock-monorepo/dotnet/App/packages.lock.json" "$REPO/fixtures/mock-monorepo/dotnet/Lib/packages.lock.json")
-ns() { env "$CRED=$SAS" "$SERVICE" store "$1" nuget "${NL[@]}" 2>&1; }   # save: the caller's NUGET_PACKAGES picks the store
+ns() { env "$KEY=$SAS" "$SERVICE" store "$1" nuget "${NL[@]}" 2>&1; }   # save: the caller's NUGET_PACKAGES picks the store
 npath() { sed -n 's/^export NUGET_PACKAGES=//p' <<<"$1"; }
 nmark() { head -1 "$TT_CACHE_JOB_DIR"/store-nuget-*.marker 2>/dev/null; }
 local J=$T/jobn1 out p1 p2 p3 want before pa pb
@@ -253,7 +248,7 @@ out=$(NUGET_PACKAGES=$p1 ns save); check "stable dir replaced after restore: sav
 newjob n3; mkdir -m 700 -p "$TT_CACHE_JOB_DIR/store-nuget/store"; echo x > "$TT_CACHE_JOB_DIR/store-nuget/store/x"
 out=$(NUGET_PACKAGES=$TT_CACHE_JOB_DIR/store-nuget/store ns save); check "stable dir this job did not restore into: save refused" grep -q 'no restore marker' <<<"$out"; check "  no PUT sent" test "$(puts)" = 0
 newjob n3; out=$(ns restore); p1=$(npath "$out"); : > "$MOCK_LOG"
-out=$(env -u TF_BUILD NUGET_PACKAGES="$p1" "$CRED=$RW" "$SERVICE" store save nuget "${NL[@]}" 2>&1); check "stable dir, developer shell: save skipped" grep -q 'trusted CI' <<<"$out"
+out=$(env -u TF_BUILD NUGET_PACKAGES="$p1" "$KEY=$RW" "$SERVICE" store save nuget "${NL[@]}" 2>&1); check "stable dir, developer shell: save skipped" grep -q 'trusted CI' <<<"$out"
 out=$(NUGET_PACKAGES=$p1 SYSTEM_PULLREQUEST_ISFORK=True ns save); check "stable dir, fork PR: save skipped" grep -q 'trusted CI' <<<"$out"; check "  no PUT sent" test "$(puts)" = 0
 # 5b. two restores of ONE key in ONE job dir (stable + private), distinct contents, saves in parallel: each caller's save packs the
 #     store its own restore exported (no shared per-key marker where the last restore wins); provenance that is absent,
@@ -293,9 +288,9 @@ head -4 "$T/nmarkA.bak" > "$mA"
 out=$(NUGET_PACKAGES=$pA ns save); check "old-format marker (no key/value): refused" grep -q 'does not match' <<<"$out"
 cp "$T/nmarkA.bak" "$mA"
 out=$(NUGET_PACKAGES=$pA TT_CACHE_WRITE=0 ns save); check "own store, TT_CACHE_WRITE=0: skipped" grep -q 'TT_CACHE_WRITE' <<<"$out"
-out=$(env -u TF_BUILD NUGET_PACKAGES="$pB" "$CRED=$RW" TT_CACHE_WRITE=1 "$SERVICE" store save nuget "${NL[@]}" 2>&1); check "own store, developer shell: skipped" grep -q 'trusted CI' <<<"$out"
+out=$(env -u TF_BUILD NUGET_PACKAGES="$pB" "$KEY=$RW" TT_CACHE_WRITE=1 "$SERVICE" store save nuget "${NL[@]}" 2>&1); check "own store, developer shell: skipped" grep -q 'trusted CI' <<<"$out"
 out=$(NUGET_PACKAGES=$pB SYSTEM_PULLREQUEST_ISFORK=True ns save); check "own store, fork PR: skipped" grep -q 'trusted CI' <<<"$out"
-out=$(NUGET_PACKAGES=$pB env "$CRED=$RO" "$SERVICE" store save nuget "${NL[@]}" 2>&1); check "own store, read-only SAS: refused" grep -q 'read-only' <<<"$out"
+out=$(NUGET_PACKAGES=$pB env "$KEY=$RO" "$SERVICE" store save nuget "${NL[@]}" 2>&1); check "own store, read-only SAS: refused" grep -q 'read-only' <<<"$out"
 check "  no PUT from any negative control" test "$(puts)" = 0
 out=$(NUGET_PACKAGES=$pA ns save); check "control: the restored marker back in place, A saves" grep -q SAVED <<<"$out"
 
@@ -326,7 +321,7 @@ sstart() { out=$(env "$@" TT_CACHE_WATCHDOG_INTERVAL=1 "$SERVICE" service start 
 rq() { local a=$1; shift; curl -s -o "$T/body" -w '%{http_code}' -H "Authorization: Bearer $tok" "$@" "$url/v8/artifacts/$a?slug=turbo"; }
 sgone() { for _ in $(seq 50); do kill -0 "$1" 2>/dev/null || return 0; sleep 0.2; done; return 1; }
 # reading
-sstart "$CREDF"="$ROF"
+sstart "$KEY"="$RO"
 check "a reader: read-only" grep -q '^export TURBO_CACHE=remote:r,local:rw' <<<"$out"
 code=$(rq "$h"); check "  an artifact of CI arrives unchanged (http $code)" test "$code $(cat "$T/body")" = "200 artifact-bytes"
 code=$(rq "$h" -I); check "  HEAD (http $code)" test "$code" = 200
@@ -338,33 +333,33 @@ check "  time limits follow the planned artifacts" grep -q '^export TURBO_REMOTE
 svc stop >/dev/null; check "  stop ends it" sgone "$pid"
 check "  and leaves no file behind" test -z "$(ls -A "$TT_CACHE_JOB_DIR")"
 # who gets which credential
-sstart "$CRED"="$RW" "$ROCREDF"="$ROF"
+sstart "$KEY"="$RW"
 check "RW+RO, not writing: read-only" grep -q 'TURBO_CACHE=remote:r,local:rw' <<<"$out"
 : > "$MOCK_LOG"; rq "$h" >/dev/null; check "  with the read-only credential" bash -c 'grep -q "^GET.*sp=rl " "$1" && ! grep -q sp=racwl "$1"' _ "$MOCK_LOG"
 check "  no credential in its command line or environment" bash -c '! tr "\0" "\n" < "/proc/$1/cmdline" | grep -qE "sig=|dummy" && ! tr "\0" "\n" < "/proc/$1/environ" | grep -qE "sig=|dummy|AWS_"' _ "$pid"
 svc stop >/dev/null
-sstart "$CREDF"="$RWF" "$ROCREDF"=; check "RW credential only, not writing: no service" bash -c '! grep -q TURBO_API <<<"$1" && grep -q "no read-only $2" <<<"$1"' _ "$out" "$NAME"
-sstart -u TF_BUILD TT_CACHE_WRITE=1 "$CREDF"="$RWF" "$ROCREDF"="$ROF"
+sstart "$KEY"="$RW" "$READ_KEY"=; check "RW credential only, not writing: no service" bash -c '! grep -q TURBO_API <<<"$1" && grep -q "no read-only key" <<<"$1"' _ "$out"
+sstart -u TF_BUILD TT_CACHE_WRITE=1 "$KEY"="$RW"
 check "RW+flag outside CI: read-only, and says why" bash -c 'grep -q "TURBO_CACHE=remote:r,local:rw" <<<"$1" && grep -q "trusted CI" <<<"$1"' _ "$out"; svc stop >/dev/null
-sstart TT_CACHE_WRITE=1 SYSTEM_PULLREQUEST_ISFORK=True "$CREDF"="$RWF" "$ROCREDF"="$ROF"; check "RW+flag on a fork pull request: read-only" grep -q 'TURBO_CACHE=remote:r,local:rw' <<<"$out"; svc stop >/dev/null
+sstart TT_CACHE_WRITE=1 SYSTEM_PULLREQUEST_ISFORK=True "$KEY"="$RW"; check "RW+flag on a fork pull request: read-only" grep -q 'TURBO_CACHE=remote:r,local:rw' <<<"$out"; svc stop >/dev/null
 # writing
-sstart TT_CACHE_WRITE=1 "$CREDF"="$RWF"; check "trusted CI with RW: a writer" grep -q 'TURBO_CACHE=remote:rw,local:rw' <<<"$out"
+sstart TT_CACHE_WRITE=1 "$KEY"="$RW"; check "trusted CI with RW: a writer" grep -q 'TURBO_CACHE=remote:rw,local:rw' <<<"$out"
 code=$(rq "$miss" -X PUT --data-binary hello); check "  uploads (http $code)" test "$code" = 200; check "  blob landed in storage" stat_has "turbo/$miss"
 code=$(rq "$miss"); check "  and reads back" test "$code $(cat "$T/body")" = "200 hello"
 big=$(printf 'e%.0s' {1..64}); head -c 12000000 /dev/urandom > "$T/large"
 code=$(rq "$big" -T "$T/large"); rq "$big" >/dev/null; check "  a 12 MB artifact too (http $code)" cmp -s "$T/body" "$T/large"
 code=$(rq "$big" -T "$T/large" --limit-rate 1M -m 1); check "  an upload that is cut off stores nothing new" bash -c '[ "$(grep -c "^PUT.*$1" "$2")" = 1 ]' _ "$big" "$MOCK_LOG"
 svc stop >/dev/null
-sstart TT_CACHE_WRITE=1 TT_CACHE_REMOTE_BODY_LIMIT=4 "$CREDF"="$RWF"; code=$(rq "$h" -X PUT --data-binary hello); check "an artifact over the limit is refused (http $code)" test "$code" = 413; svc stop >/dev/null
+sstart TT_CACHE_WRITE=1 TT_CACHE_REMOTE_BODY_LIMIT=4 "$KEY"="$RW"; code=$(rq "$h" -X PUT --data-binary hello); check "an artifact over the limit is refused (http $code)" test "$code" = 413; svc stop >/dev/null
 # lifetime and outage
-sleep 300 & s=$!; sstart "$CREDF"="$ROF" TT_CACHE_OWNER_PID=$s; kill $s; wait $s 2>/dev/null; check "the run that started it is gone: so is the service" sgone "$pid"
-sstart "$CREDF"="$ROF" TT_CACHE_DEADLINE=$(( $(date +%s) + 2 )); sleep 4; check "it survives the start budget, breaker closed" bash -c 'kill -0 "$1" && test -z "$2"' _ "$pid" "$(svc env)"
+sleep 300 & s=$!; sstart "$KEY"="$RO" TT_CACHE_OWNER_PID=$s; kill $s; wait $s 2>/dev/null; check "the run that started it is gone: so is the service" sgone "$pid"
+sstart "$KEY"="$RO" TT_CACHE_DEADLINE=$(( $(date +%s) + 2 )); sleep 4; check "it survives the start budget, breaker closed" bash -c 'kill -0 "$1" && test -z "$2"' _ "$pid" "$(svc env)"
 kill $MOCK; for _ in $(seq 40); do [ -z "$(svc env)" ] || break; sleep 0.25; done
 check "storage outage: env now exports TURBO_CACHE=local:rw" grep -q 'TURBO_CACHE=local:rw' <<<"$(svc env)"
 s=$(date +%s%3N); code=$(rq "$h"); s=$(( $(date +%s%3N) - s )); check "  and lookups miss at once (http $code, $s ms)" test "$code" = 404 -a "$s" -lt 500
 TT_CACHE_SIDECAR_LOG=$T/kept svc stop >/dev/null; check "  the kept log says so, without a credential" bash -c 'grep -q "storage is down" "$1" && ! grep -qE "sig=|dummy" "$1"' _ "$T/kept"
-name='' ; sstart "$CREDF"="$ROF"; check "a later start in the job starts nothing" bash -c '! grep -q TURBO_API <<<"$1" && grep -q "earlier in this job" <<<"$1"' _ "$out"
-clearjob; s=$(date +%s%3N); sstart "$CREDF"="$ROF"; s=$(( $(date +%s%3N) - s )); check "storage unreachable: no service, in $s ms" bash -c '! grep -q TURBO_API <<<"$1" && [ "$2" -lt 6000 ]' _ "$out" "$s"
+name='' ; sstart "$KEY"="$RO"; check "a later start in the job starts nothing" bash -c '! grep -q TURBO_API <<<"$1" && grep -q "earlier in this job" <<<"$1"' _ "$out"
+clearjob; s=$(date +%s%3N); sstart "$KEY"="$RO"; s=$(( $(date +%s%3N) - s )); check "storage unreachable: no service, in $s ms" bash -c '! grep -q TURBO_API <<<"$1" && [ "$2" -lt 6000 ]' _ "$out" "$s"
 python3 "$HERE/mock-blob.py" "$PORT" "$MOCK_LOG" & MOCK=$!; sleep 0.5; clearjob
 }
 
@@ -382,11 +377,11 @@ case $1 in
 esac
 EOF
 chmod +x "$T/bin/sccache"; export SC_LOG=$T/sc.log PATH="$T/bin:$PATH" TT_CACHE_TOOLS_DIR=$T/none; : > "$SC_LOG"; ctl reset=1; newjob 20
-r=$(env "$CRED=$RO" bash -c ". '$TT/sccache.env.sh'; echo \"uds=\${SCCACHE_SERVER_UDS:-} az=\${SCCACHE_AZURE_RW_MODE:-}\"" 2>/dev/null)
+r=$(env "$KEY=$RO" bash -c ". '$TT/sccache.env.sh'; echo \"uds=\${SCCACHE_SERVER_UDS:-} az=\${SCCACHE_AZURE_RW_MODE:-}\"" 2>/dev/null)
 [ "$BACKEND" = azure ] || r="$r$(cut -d' ' -f2 "$SC_LOG.remote")"      # S3: the mode is the server's, not in the shell
 check "job-owned UDS endpoint, remote RO ($r)" grep -Eq 'uds=/.+/tt-sccache\..+/s az=READ_ONLY' <<<"$r"; check "  nothing foreign stopped (fresh endpoint)" bash -c '! grep -q stop-server "$1"' _ "$SC_LOG"
 check "  fresh server started on that endpoint" grep -Eq '^--start-server uds=set port=none az=1' "$SC_LOG"
-: > "$SC_LOG"; r=$(SC_FAIL_AZ=1 env "$CRED=$RO" bash -c ". '$TT/sccache.env.sh'; echo \"az=\${SCCACHE_AZURE_CONNECTION_STRING:+set}\"" 2>/dev/null)
+: > "$SC_LOG"; r=$(SC_FAIL_AZ=1 env "$KEY=$RO" bash -c ". '$TT/sccache.env.sh'; echo \"az=\${SCCACHE_AZURE_CONNECTION_STRING:+set}\"" 2>/dev/null)
 check "azure init fails => remote disabled for the job, local server started" bash -c 'grep -q "^az=$" <<<"$1" && grep -Eq "start-server.* az=0" "$2"' _ "$r" "$SC_LOG"
 # sccache-wrap: which compiles may share their entry between folders.  The stub shows what the real sccache would get
 local c=$T/co d=$T/co/target/debug/deps h=$T/ch both; mkdir -p "$d" "$h" "$T/crate/src" "$T/gen"
@@ -420,11 +415,11 @@ r=$(crate $both --extern "m=$d/libm-$H.so"); check "wrapper: a macro that reads 
 r=$(crate $both); check "  a crate that does not use it still shares" grep -qF "[$c:$h]" <<<"$r"
 echo "meta -$H" > "$d/libdep-1.rmeta"; r=$(crate $both --extern "dep=$d/libdep-1.rmeta"); check "  a crate that gets it through a dependency does not" grep -qF '[]' <<<"$r"
 if [ "$BACKEND" = s3 ]; then
-  r=$(AWS_SESSION_TOKEN=mine AWS_ACCESS_KEY_ID=MINE TT_CACHE_WRITE=1 env "$CRED=$RO" bash -c ". '$TT/sccache.env.sh'; echo \"\$AWS_ACCESS_KEY_ID \$AWS_SESSION_TOKEN \${SCCACHE_BUCKET:-unset}\"" 2>/dev/null)
+  r=$(AWS_SESSION_TOKEN=mine AWS_ACCESS_KEY_ID=MINE TT_CACHE_WRITE=1 env "$KEY=$RO" bash -c ". '$TT/sccache.env.sh'; echo \"\$AWS_ACCESS_KEY_ID \$AWS_SESSION_TOKEN \${SCCACHE_BUCKET:-unset}\"" 2>/dev/null)
   check "S3: the shell keeps its own AWS_* and gets no bucket ($r)" test "$r" = "MINE mine unset"
   check "  the server has the cache key and no foreign token" grep -qx 's3 READ_ONLY AKIARO none' "$SC_LOG.remote"
-  TT_CACHE_WRITE=1 env "$CRED=$RW" bash -c ". '$TT/sccache.env.sh'" 2>/dev/null; check "S3: trusted CI with a RW key writes" grep -q '^s3 READ_WRITE AKIARW dummy/token' "$SC_LOG.remote"
-  env -u TF_BUILD TT_CACHE_WRITE=1 "$CRED=$RW" bash -c ". '$TT/sccache.env.sh'" 2>/dev/null; check "S3: a developer shell with a RW key + flag reads only" grep -q '^s3 READ_ONLY' "$SC_LOG.remote"
+  TT_CACHE_WRITE=1 env "$KEY=$RW" bash -c ". '$TT/sccache.env.sh'" 2>/dev/null; check "S3: trusted CI with a RW key writes" grep -q '^s3 READ_WRITE AKIARW dummy/token' "$SC_LOG.remote"
+  env -u TF_BUILD TT_CACHE_WRITE=1 "$KEY=$RW" bash -c ". '$TT/sccache.env.sh'" 2>/dev/null; check "S3: a developer shell with a RW key + flag reads only" grep -q '^s3 READ_ONLY' "$SC_LOG.remote"
 fi
 run_sccache_real
 }
@@ -437,7 +432,7 @@ local tools; tools=$(TT_CACHE_TOOLS_DIR=$T/tools bash "$TT/install-sccache.sh" 2
 ctl reset=1; newjob 21; mkdir -p "$T/crate"; echo 'pub fn f() -> u32 { 42 }' > "$T/crate/lib.rs"
 sc_run() { # <credential> [VAR=value...]: compile once with a fresh server and an empty local disk cache -> its stats
   rm -rf "$T/crate/out" "$T/scdisk"; mkdir -p "$T/crate/out"
-  env "$CRED=$1" "${@:2}" TT_CACHE_TOOLS_DIR="$tools" SCCACHE_DIR="$T/scdisk" PATH="$tools:$PATH" bash -c '. "$1/sccache.env.sh"; cd "$2" || exit 1
+  env "$KEY=$1" "${@:2}" TT_CACHE_TOOLS_DIR="$tools" SCCACHE_DIR="$T/scdisk" PATH="$tools:$PATH" bash -c '. "$1/sccache.env.sh"; cd "$2" || exit 1
     sccache rustc --crate-name c --crate-type lib --emit=metadata,link,dep-info --out-dir out lib.rs || echo COMPILE-FAILED
     sleep 1; sccache --show-stats; sccache --stop-server >/dev/null 2>&1' _ "$TT" "$T/crate" 2>&1; }
 out=$(sc_run "$RW" TT_CACHE_WRITE=1); check "real sccache: trusted CI compiles and uploads" bash -c 'grep -Eq "^Cache misses  *1( |$)" <<<"$1" && curl -s "$2/__stat" | grep -q "sccache/[0-9a-f]/"' _ "$out" "http://127.0.0.1:$PORT"
@@ -448,11 +443,11 @@ out=$(sc_run "$RO"); check "  a reader's miss compiles and uploads nothing" bash
 
 run_infra() {
 echo "== infra scripts"
-local -x TT_CACHE_BACKEND=azure
+unset "${!TT_CACHE_STORAGE_@}"; export TT_CACHE_STORAGE_FILE=$T/no-file       # each script gets its own below
 local -x TT_CACHE_SUBSCRIPTION=test-subscription TT_CACHE_ACCOUNT=teststorage TT_CACHE_RESOURCE_GROUP=test-group
 local -x TT_CACHE_KV=test-vault TT_CACHE_SUBSCRIPTION_NAME="$TT_CACHE_SUBSCRIPTION"
-check "azure: a token without a configured endpoint leaves the cache local" \
-  env -u TT_CACHE_AZURE_ACCOUNT -u TT_CACHE_AZURE_BLOB_ENDPOINT TT_CACHE_AZURE_SAS='sp=rl&sig=test' bash -eu -c \
+check "a key without a storage URL leaves the cache local" \
+  env TT_CACHE_STORAGE_KEY_SECRET='sp=rl&sig=test' bash -eu -c \
   '. "$1"; tt_load_sas; test "$TT_CACHE_ACTIVE_BACKEND" = none && test -z "$TT_CACHE_ENDPOINT" && test -z "$TT_CACHE_SAS"' _ "$TT/lib.sh"
 mkdir -p "$T/fake"; export FAKE_DIR=$T/fake
 cat > "$T/fake/az" <<'EOF'
@@ -472,11 +467,11 @@ cat > "$T/fake/az" <<'EOF'
 printf '%s' "$AZ_TOKEN"
 EOF
 for tc in '?sv=1&sp=rl&se=2999&sig=a:OK' 'sv=1&se=2999&sp=lr&sig=a:OK' 'sv=1&sp=rwl&sig=a:BAD' 'sv=1&sp=r&sig=a:BAD' 'sv=1&sig=a:BAD' '?sp=rl&sig=a:OK'; do
-  tok=${tc%:*}; want=${tc##*:}; dd=$T/devdir.$RANDOM; o=$dd/dev.sas
-  PATH="$T/fake:$PATH" AZ_TOKEN=$tok TT_CACHE_DEV_SAS_FILE=$o bash "$REPO/tt-cache/login.sh" >/dev/null 2>&1; rc=$?
-  if [ "$want" = OK ]; then check "login.sh accepts '${tok%%&sig*}'" bash -c 'test "$1" = 0 && test -f "$2" && ! grep -q "^?" "$2" && [ "$(stat -c %a "$2")" = 600 ]' _ "$rc" "$o"
+  tok=${tc%:*}; want=${tc##*:}; dd=$T/devdir.$RANDOM; o=$dd/storage
+  PATH="$T/fake:$PATH" AZ_TOKEN=$tok TT_CACHE_STORAGE_URL=https://acc.blob.core.windows.net/cache TT_CACHE_STORAGE_FILE=$o bash "$REPO/tt-cache/login.sh" >/dev/null 2>&1; rc=$?
+  if [ "$want" = OK ]; then check "login.sh accepts '${tok%%&sig*}'" bash -c 'test "$1" = 0 && grep -q "^TT_CACHE_STORAGE_READ_KEY_SECRET=[^?]" "$2" && grep -qx TT_CACHE_STORAGE_URL=https://acc.blob.core.windows.net/cache "$2" && [ "$(stat -c %a "$2")" = 600 ]' _ "$rc" "$o"
   else check "login.sh refuses '${tok%%&sig*}'" bash -c 'test "$1" != 0 && ! test -f "$2"' _ "$rc" "$o"; fi
-  check "  no temp files left" test "$(ls -A "$dd" | grep -vc '^dev.sas$')" = 0
+  check "  no temp files left" test "$(ls -A "$dd" | grep -vc '^storage$')" = 0
 done
 cat > "$T/fake/az" <<'EOF'
 #!/usr/bin/env bash
@@ -511,36 +506,39 @@ case "$*" in
 esac
 EOF
 chmod +x "$T/fake/aws"
-aws_setup() { rm -f "$T"/fake/{lifecycle,bucket,blocked}; AWS_MODE=$1 PATH="$T/fake:$PATH" TT_CACHE_S3_REGION=eu-west-1 bash "$REPO/infra/aws/setup.sh" >/dev/null 2>&1; }
+aws_setup() { rm -f "$T"/fake/{lifecycle,bucket,blocked}; AWS_MODE=$1 PATH="$T/fake:$PATH" TT_CACHE_STORAGE_URL=https://s3.eu-west-1.amazonaws.com/cache bash "$REPO/infra/aws/setup.sh" >/dev/null 2>&1; }
 aws_setup new; check "aws setup: new bucket in its region, public access blocked, one lifecycle rule" bash -c 'grep -q LocationConstraint=eu-west-1 "$1/bucket" && [ -e "$1/blocked" ] && jq -e ".Rules|length==1 and .[0].Expiration.Days==14" "$1/lifecycle" >/dev/null' _ "$T/fake"
 aws_setup ok; check "aws setup: foreign lifecycle rules kept, ours replaced, bucket not recreated" bash -c 'jq -e "([.Rules[]|.ID]==[\"theirs\",\"tt-cache-expire\"]) and .Rules[1].Expiration.Days==14" "$1/lifecycle" >/dev/null && [ ! -e "$1/bucket" ]' _ "$T/fake"
 for m in null denied; do aws_setup $m; rc=$?; check "aws setup: lifecycle read '$m' aborts (rc=$rc), rules not written" test "$rc" != 0 -a ! -e "$T/fake/lifecycle"; done
-pol() { bash "$REPO/infra/aws/setup.sh" policy "$1"; }
+pol() { TT_CACHE_STORAGE_URL=https://s3.eu-west-1.amazonaws.com/cache bash "$REPO/infra/aws/setup.sh" policy "$1"; }
 check "aws policies: the reader's has no write action, the writer's has" bash -c '! grep -q "Put\|Delete\|Abort" <<<"$1" && grep -q GetObject <<<"$1" && grep -q PutObject <<<"$2"' _ "$(pol reader)" "$(pol writer)"
-aws_login() { o=$T/s3dev.$RANDOM/dev.s3; PATH="$T/fake:$PATH" AWS_KEYS=$1 TT_CACHE_BACKEND=s3 TT_CACHE_S3_ENDPOINT=http://127.0.0.1:$PORT TT_CACHE_S3_DEV_FILE=$o bash "$REPO/tt-cache/login.sh" >/dev/null 2>&1; }
+s3login() { o=$T/s3dev.$RANDOM/storage; PATH="$T/fake:$PATH" TT_CACHE_STORAGE_URL=http://127.0.0.1:$PORT/cache TT_CACHE_STORAGE_FILE=$o bash "$REPO/tt-cache/login.sh" "$@" >/dev/null 2>&1; }
+aws_login() { AWS_KEYS=$1 s3login --profile cache; }
 local rokeys=$'AWS_ACCESS_KEY_ID=AKIARO\nAWS_SECRET_ACCESS_KEY=dummyro+/secret' rwkeys=$'AWS_ACCESS_KEY_ID=AKIARW\nAWS_SECRET_ACCESS_KEY=dummyrw+/secret\nAWS_SESSION_TOKEN=dummy/token+rw=='
-aws_login "$rokeys"; rc=$?; check "S3 login: read-only keys accepted, stored as ro, mode 600" bash -c 'test "$1" = 0 && grep -qx TT_CACHE_S3_ACCESS=ro "$2" && [ "$(stat -c %a "$2")" = 600 ] && [ "$(ls -A "$(dirname "$2")")" = dev.s3 ]' _ "$rc" "$o"
+aws_login "$rokeys"; rc=$?; check "S3 login: read-only keys accepted, stored as ro, mode 600" bash -c 'test "$1" = 0 && grep -qx TT_CACHE_STORAGE_READ_KEY_ID=AKIARO "$2" && [ "$(stat -c %a "$2")" = 600 ] && [ "$(ls -A "$(dirname "$2")")" = storage ]' _ "$rc" "$o"
 aws_login "$rwkeys"; rc=$?; check "S3 login: keys that may write are refused, nothing stored or uploaded" bash -c 'test "$1" != 0 && [ -z "$(ls -A "$(dirname "$2")")" ] && ! curl -s "$3/__stat" | grep -q access-check' _ "$rc" "$o" "http://127.0.0.1:$PORT"
 aws_login "${rokeys/dummyro/wrong}"; rc=$?; check "S3 login: keys the bucket rejects are refused" test "$rc" != 0 -a ! -e "$o"
-key_login() { o=$T/s3dev.$RANDOM/dev.s3; printf '%s\n' "$@" | PATH="$T/fake:$PATH" AWS_KEYS= TT_CACHE_BACKEND=s3 TT_CACHE_S3_ENDPOINT=http://127.0.0.1:$PORT TT_CACHE_S3_DEV_FILE=$o bash "$REPO/tt-cache/login.sh" --keys >/dev/null 2>&1; }
-key_login AKIARO dummyro+/secret; rc=$?; check "S3 login --keys: a typed read-only key is stored as ro, no aws CLI" bash -c 'test "$1" = 0 && grep -qx TT_CACHE_S3_ACCESS=ro "$2" && [ "$(stat -c %a "$2")" = 600 ]' _ "$rc" "$o"
+key_login() { s3login --keys <<<"$1"$'\n'"$2"; }
+key_login AKIARO dummyro+/secret; rc=$?; check "S3 login --keys: a typed read-only key is stored as ro, no aws CLI" bash -c 'test "$1" = 0 && grep -qx TT_CACHE_STORAGE_READ_KEY_ID=AKIARO "$2" && [ "$(stat -c %a "$2")" = 600 ]' _ "$rc" "$o"
 key_login "" ""; rc=$?; check "S3 login --keys: nothing typed, no file" test "$rc" != 0 -a ! -e "$o"
-s3check() { out=$(TT_CACHE_S3_ENDPOINT=http://127.0.0.1:$PORT TT_CACHE_S3_CREDENTIALS=$1 TT_CACHE_S3_CREDENTIALS_RO=$2 bash "$REPO/tt-cache/s3-check.sh" 2>&1); }
-s3check "$rwkeys" "$rokeys"; rc=$?; check "s3-check: a good bucket passes and keeps no test object" bash -c 'test "$1" = 0 && ! grep -q FAIL <<<"$2" && ! grep -q secret <<<"$2" && ! curl -s "$3/__stat" | grep -q access-check && [ "$(curl -s "$3/__uploads")" = "[]" ]' _ "$rc" "$out" "http://127.0.0.1:$PORT"
-s3check "$rwkeys" "$rwkeys"; rc=$?; check "s3-check: a 'read-only' key that may write fails" bash -c 'test "$1" != 0 && grep -q "FAIL  read-only key: an upload is refused" <<<"$2"' _ "$rc" "$out"
-s3check "${rwkeys/dummyrw/wrong}" "$rokeys"; rc=$?; check "s3-check: a wrong secret stops with the server's reason" bash -c 'test "$1" != 0 && grep -q SignatureDoesNotMatch <<<"$2"' _ "$rc" "$out"
+s3check() { # <secret of the write key> <id and secret of the read-only key>
+  out=$(TT_CACHE_STORAGE_URL=http://127.0.0.1:$PORT/cache TT_CACHE_STORAGE_KEY_ID=AKIARW TT_CACHE_STORAGE_KEY_TOKEN=dummy/token+rw== TT_CACHE_STORAGE_KEY_SECRET=$1 \
+    TT_CACHE_STORAGE_READ_KEY_ID=$2 TT_CACHE_STORAGE_READ_KEY_SECRET=$3 TT_CACHE_STORAGE_READ_KEY_TOKEN=${4:-} bash "$REPO/tt-cache/s3-check.sh" 2>&1); }
+s3check dummyrw+/secret AKIARO dummyro+/secret; rc=$?; check "s3-check: a good bucket passes and keeps no test object" bash -c 'test "$1" = 0 && ! grep -q FAIL <<<"$2" && ! grep -q secret <<<"$2" && ! curl -s "$3/__stat" | grep -q access-check && [ "$(curl -s "$3/__uploads")" = "[]" ]' _ "$rc" "$out" "http://127.0.0.1:$PORT"
+s3check dummyrw+/secret AKIARW dummyrw+/secret dummy/token+rw==; rc=$?; check "s3-check: a 'read-only' key that may write fails" bash -c 'test "$1" != 0 && grep -q "FAIL  read-only key: an upload is refused" <<<"$2"' _ "$rc" "$out"
+s3check wrong+/secret AKIARO dummyro+/secret; rc=$?; check "s3-check: a wrong secret stops with the server's reason" bash -c 'test "$1" != 0 && grep -q SignatureDoesNotMatch <<<"$2"' _ "$rc" "$out"
 aws_login ""; rc=$?; check "S3 login: no profile, no file" test "$rc" != 0 -a ! -e "$o"
 }
 
 run_timeouts() {
 echo "== timeouts (Turborepo's time limits follow the planned artifacts)"
-export TT_CACHE_WRITE=0; unset "$CRED" TT_CACHE_STORE_DIR   # a reader, whatever earlier scopes exported
+export TT_CACHE_WRITE=0; unset "$KEY" TT_CACHE_STORE_DIR   # a reader, whatever earlier scopes exported
 local big small miss hf out el s0 v
 [ -x "$SERVICE" ] || { bad "service: build it first (cargo build --release --locked --manifest-path crates/Cargo.toml)"; return; }
 newjob 40; ctl reset=1; : > "$MOCK_LOG"
 big=$(printf 'a%.0s' {1..64}); small=$(printf 'b%.0s' {1..64}); miss=$(printf 'c%.0s' {1..64})
 head -c 9000000 /dev/zero > "$T/big"; plant "turbo/$big" "$T/big"; printf x > "$T/small"; plant "turbo/$small" "$T/small"
-out=$(env "$CREDF=$ROF" TT_CACHE_TURBO_WATCHDOG=0 "$SERVICE" service start 2>/dev/null); evx "$out"
+out=$(env "$KEY=$RO" TT_CACHE_TURBO_WATCHDOG=0 "$SERVICE" service start 2>/dev/null); evx "$out"
 check "lookups => 3 s until the planned artifacts are known" test "$TURBO_REMOTE_CACHE_TIMEOUT" = 3
 sizes() { "$SERVICE" service sizes "${1:-$hf}" 2>&1; }
 hf=$T/hashes; printf '%s\n%s\n%s\nnot-a-hash;rm\n' "$small" "$miss" "$big" > "$hf"
@@ -577,14 +575,14 @@ json.dump({"schemaVersion": 2, "mediaType": "application/vnd.oci.image.index.v1+
 open(os.path.join(root, "oci-layout"), "w").write('{"imageLayoutVersion":"1.0.0"}')
 PYL
 }
-bk() { env "$CRED=$SAS" "$SERVICE" layers "$@" 2>&1; }
+bk() { env "$KEY=$SAS" "$SERVICE" layers "$@" 2>&1; }
 
 run_buildkit() {
 echo "== buildkit (BuildKit type=local layout <-> buildkit/ prefix)"
 [ -x "$SERVICE" ] || { bad "buildkit: build it first (cargo build --release --locked --manifest-path crates/Cargo.toml)"; return; }
 export TT_CACHE_WRITE=1 TT_CACHE_BUILDKIT_DISK_RESERVE=0; unset TT_CACHE_STORE_DIR; newjob 50; ctl reset=1; : > "$MOCK_LOG"   # reserve 0: independent of this machine's free disk (the reserve case sets its own)
 L=$T/bk-src; rm -rf "$L"; mklayout "$L"; nblobs=$(ls "$L/blobs/sha256" | wc -l)
-SAS=$RW; out=$(env -u TF_BUILD "$CRED=$RW" TT_CACHE_WRITE=1 "$SERVICE" layers save img-a "$L" 2>&1)
+SAS=$RW; out=$(env -u TF_BUILD "$KEY=$RW" TT_CACHE_WRITE=1 "$SERVICE" layers save img-a "$L" 2>&1)
 check "save outside trusted CI (developer shell, RW SAS + flag): refused" grep -q 'not a writer' <<<"$out"; check "  no PUT sent" test "$(puts)" = 0
 SAS=$RO; out=$(bk save img-a "$L"); check "save with a read-only SAS: refused" grep -q 'not a writer' <<<"$out"; check "  no PUT sent" test "$(puts)" = 0
 SAS=$RW; : > "$MOCK_LOG"; out=$(bk save img-a "$L"); check "trusted save: every blob uploaded" grep -q "saved: $nblobs/$nblobs blobs" <<<"$out"
@@ -659,9 +657,11 @@ for v in ${TT_CACHE_E2E_DOTNET:-10}; do
   [ ${#PARTS_PIDS[@]} = 0 ] || wait "${PARTS_PIDS[@]}"; PARTS_PIDS=()
   ctl reset=1; newjob dn$v
   # S3: a read-only session key, as a developer's SSO login gives (the task signs with its token)
-  [ "$BACKEND" = azure ] || { ROF=$T/ro-session.cred; printf 'AWS_ACCESS_KEY_ID=AKIAST\nAWS_SECRET_ACCESS_KEY=dummyst+/secret\nAWS_SESSION_TOKEN=dummy/token+st==\nTT_S3_ACCESS=ro\n' > "$ROF"; }
+  if [ "$BACKEND" = azure ]; then printf 'TT_CACHE_STORAGE_READ_KEY_SECRET=%s\n' "$READ" > "$T/ro.settings"
+  else printf 'TT_CACHE_STORAGE_READ_KEY_ID=AKIAST\nTT_CACHE_STORAGE_READ_KEY_SECRET=dummyst+/secret\nTT_CACHE_STORAGE_READ_KEY_TOKEN=dummy/token+st==\n' > "$T/ro.settings"; fi
+  { cat "$T/ro.settings"; printf 'TT_CACHE_STORAGE_KEY_SECRET=%s\n' "$RW"; env | grep -E '^TT_CACHE_STORAGE_KEY_(ID|TOKEN|EXPIRES)='; } > "$T/rw.settings"
   [ -z "$remote" ] || env -u TF_BUILD -u TT_CACHE_WRITE python3 -B "$HERE/dncache_e2e.py" --work "$T/dotnet$v-remote" --sdk "$v" --only remote --backend "$BACKEND" \
-    --endpoint "http://127.0.0.1:$PORT" --ro "$ROF" --rw "$RWF" > "$T/dn$v-remote.log" 2>&1
+    --endpoint "http://127.0.0.1:$PORT" --ro "$T/ro.settings" --rw "$T/rw.settings" > "$T/dn$v-remote.log" 2>&1
   for p in $parts $remote; do
     out=$(cat "$T/dn$v-$p.log")
     echo "$out" | grep -E '^ *(ok|FAIL)|^==' | sed 's/^/  /'

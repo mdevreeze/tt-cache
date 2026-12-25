@@ -1,0 +1,33 @@
+name: Get the cache service
+description: The Rust program that serves this repository's own cache. It is needed before that cache can be used, so GitHub's cache keeps the program itself.
+inputs:
+  build:
+    description: Build and store the program when it is not there. Without it the program is only fetched.
+    default: 'false'
+runs:
+  using: composite
+  steps:
+    - id: fetch
+      uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      with:
+        path: crates/target/release/tt-cache
+        key: cache-service-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('crates/**') }}
+    - if: inputs.build == 'true' && steps.fetch.outputs.cache-hit != 'true'
+      shell: bash
+      run: cargo build --release --locked --manifest-path crates/Cargo.toml
+    - if: inputs.build == 'true' && steps.fetch.outputs.cache-hit != 'true'
+      uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      with:
+        path: crates/target/release/tt-cache
+        key: ${{ steps.fetch.outputs.cache-primary-key }}
+    # out of the checkout: bin/tt-cache would use a program there, and the suites that do not test it must not see it
+    - id: place
+      shell: bash
+      run: |
+        set -euo pipefail
+        if [ -x crates/target/release/tt-cache ]; then
+          mkdir -p "$RUNNER_TEMP/cache-service"
+          mv crates/target/release/tt-cache "$RUNNER_TEMP/cache-service/tt-cache"
+          rm -rf crates/target
+        fi
+        echo "TT_CACHE_CI_SERVICE=$RUNNER_TEMP/cache-service/tt-cache" >> "$GITHUB_ENV"

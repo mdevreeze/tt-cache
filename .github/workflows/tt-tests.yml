@@ -1,50 +1,94 @@
 name: tt-cache tests
 
-# The generator, Rust and mock-storage suites, on every push to every branch.  Dummy tokens and a local Azure Blob and S3 mock only: no secrets,
-# no live storage.  The long .NET compile cache suite has its own workflow, tt-dotnet-tests.yml.
+# The generator, Rust and mock-storage suites, on every push to every branch.  The tests use dummy tokens and a local
+# Azure Blob and S3 mock only.  Their results go through this repository's own cache on real storage (ci/AGENTS.md): a suite whose inputs did
+# not change is replayed, not run.  The long .NET compile cache suite has its own workflow, tt-dotnet-tests.yml.
 # A test that a suite skips because something is missing fails the job: a skip must not look like a pass.
 on:
   push:
   workflow_dispatch:
+    inputs:
+      fresh:
+        description: Run every suite and replace the stored results
+        type: boolean
+        default: false
 
 permissions:
   contents: read
 
 # no concurrency group: a newer push must not cancel the tests of an older one
 
+env:
+  TT_CACHE_CI_FRESH: ${{ inputs.fresh }}
+
 jobs:
-  rust:
-    name: Rust
+  service:
+    name: Cache service
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     steps:
-      - uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6.0.3: v4 cannot check out a SHA-256 repository
+      - uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6.0.3
         with:
           persist-credentials: false
-      - run: cargo test --release --locked
-        working-directory: tt-dotnet/native
-      - run: cargo test --locked
-        working-directory: crates
-      - run: cargo clippy --all-targets --locked -- -D warnings
-        working-directory: crates
+      - uses: ./.github/actions/cache-service
+        with:
+          build: 'true'
+
+  rust:
+    name: Rust
+    needs: service
+    if: ${{ !cancelled() }}       # without the service the suite runs without its cache
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6.0.3
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/cache-service
+      - name: Reuse the result if nothing the suite reads has changed
+        id: lookup
+        # the storage of this repository's own cache. GitHub gives the key to no pull request from a fork: that run has no cache and writes nothing
+        env: &storage
+          TT_CACHE_STORAGE_URL: ${{ vars.TT_CACHE_STORAGE_URL }}
+          TT_CACHE_STORAGE_KEY_ID: ${{ secrets.TT_CACHE_STORAGE_KEY_ID }}
+          TT_CACHE_STORAGE_KEY_SECRET: ${{ secrets.TT_CACHE_STORAGE_KEY_SECRET }}
+        run: ci/suite.sh lookup rust
+      - name: Tests and lints
+        if: steps.lookup.outputs.done != 'true'
+        env: *storage
+        run: ci/suite.sh run rust
 
   generator:
     name: Generator (${{ matrix.part }}/4)
+    needs: service
+    if: ${{ !cancelled() }}       # without the service the suite runs without its cache
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     strategy:
       fail-fast: false
       matrix:
         part: [1, 2, 3, 4]
+    env:
+      LABEL: ${{ matrix.part }}/4
+      TT_CACHE_TEST_PART: ${{ matrix.part }}/4
     steps:
       - uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6.0.3
         with:
           persist-credentials: false
+      - uses: ./.github/actions/cache-service
+      - name: Reuse the result if nothing the suite reads has changed
+        id: lookup
+        env: *storage
+        run: ci/suite.sh lookup generator
       - uses: ./.github/actions/test-setup
+        if: steps.lookup.outputs.done != 'true'
       - name: Check compile cache targets on Python 3.11
-        if: matrix.part == 1
+        if: matrix.part == 1 && steps.lookup.outputs.done != 'true'
+        env:
+          TT_CACHE_TEST_PART: ''
         run: uv run --no-project --python 3.11 tt-gen/test/run.sh -k P5_CompileCacheTargets
       - name: Provide what single tests need
+        if: steps.lookup.outputs.done != 'true'
         env:
           TURBO_VERSION: 2.11.13     # TURBO_VERSION in tt-gen/gen.py
         run: |
@@ -67,15 +111,14 @@ jobs:
           # unprivileged user namespaces, for `tt-cache verify`
           sudo sysctl -q -w kernel.apparmor_restrict_unprivileged_userns=0
       - name: Generator and staging suite
-        env:
-          TT_CACHE_TEST_PART: ${{ matrix.part }}/4
-        run: |
-          set -euo pipefail
-          tt-gen/test/run.sh 2>&1 | tee "$RUNNER_TEMP/generator.log"
-          if grep -E "\.\.\. skipped '" "$RUNNER_TEMP/generator.log"; then echo '::error::tests were skipped, see above'; exit 1; fi
+        if: steps.lookup.outputs.done != 'true'
+        env: *storage
+        run: ci/suite.sh run generator
 
   mock-storage:
     name: Mock storage (${{ matrix.backend }})
+    needs: service
+    if: ${{ !cancelled() }}       # without the service the suite runs without its cache
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     strategy:
@@ -85,22 +128,28 @@ jobs:
           - { backend: azure, dotnet: '' }          # its dotnet scope: tt-dotnet-tests.yml
           - { backend: s3, dotnet: dotnet }         # only the part that touches storage
           - { backend: r2, dotnet: dotnet }         # S3 with the limits of Cloudflare R2
+    env:
+      LABEL: ${{ matrix.backend }}
+      TT_CACHE_E2E_BACKEND: ${{ matrix.backend }}
+      TT_CACHE_CI_SCOPES: store nuget buildkit timeouts service sccache infra ${{ matrix.dotnet }}
     steps:
       - uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6.0.3
         with:
           persist-credentials: false
+      - uses: ./.github/actions/cache-service
+      - name: Reuse the result if nothing the suite reads has changed
+        id: lookup
+        env: *storage
+        run: ci/suite.sh lookup mock-storage
       - uses: ./.github/actions/test-setup
-      - name: Build the cache service
-        run: cargo build --release --locked --manifest-path crates/Cargo.toml
-      - name: Every scope on this backend
-        env:
-          TT_CACHE_E2E_BACKEND: ${{ matrix.backend }}
-          DOTNET_SCOPE: ${{ matrix.dotnet }}
+        if: steps.lookup.outputs.done != 'true'
+      - name: Give the suite the cache service
+        if: steps.lookup.outputs.done != 'true'
         run: |
-          set -uo pipefail
-          failed=0
-          for scope in store nuget buildkit timeouts service sccache infra $DOTNET_SCOPE; do      # one after another: some checks measure time
-            tt-cache/test/e2e.sh "$scope" 2>&1 | tee "$RUNNER_TEMP/$scope.log" || { echo "::error::$scope failed"; failed=1; }
-            if grep -E '^ *skip ' "$RUNNER_TEMP/$scope.log"; then echo "::error::$scope skipped checks, see above"; failed=1; fi
-          done
-          exit "$failed"
+          [ -x "$TT_CACHE_CI_SERVICE" ] || cargo build --release --locked --manifest-path crates/Cargo.toml --target-dir "$RUNNER_TEMP/target"
+          [ -x "$TT_CACHE_CI_SERVICE" ] || install -D "$RUNNER_TEMP/target/release/tt-cache" "$TT_CACHE_CI_SERVICE"
+          echo "TT_CACHE_E2E_SERVICE=$TT_CACHE_CI_SERVICE" >> "$GITHUB_ENV"
+      - name: Every scope on this backend
+        if: steps.lookup.outputs.done != 'true'
+        env: *storage
+        run: ci/suite.sh run mock-storage
