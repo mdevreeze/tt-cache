@@ -2,6 +2,13 @@
 
 One entry per decision, newest first. Each entry says what was decided, why, and what it changes. Superseded entries stay, marked as such.
 
+## 2026-12-25 · The Docker layer cache moves to Rust
+
+Part of the third step of the Rust program (2026-12-23). `tt-cache layers` replaces `buildkit.sh`, with the same names in the storage. It is a
+command and not a door in the cache service: BuildKit runs in a daemon or container that cannot reach a service on this computer's loopback
+address, and image builds do not go through `tt-cache run`. A layer that was stored without a checksum is uploaded once more, and an index without
+one counts as a miss.
+
 ## 2026-12-25 · The package stores move to Rust
 
 Second step of the Rust program (2026-12-23). `tt-cache store` replaces `store.sh` and `restore-stores.sh`. Cache keys, archives and restore
