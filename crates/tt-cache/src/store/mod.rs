@@ -9,27 +9,22 @@ mod job_store;
 use std::{path::Path, time::Duration};
 
 use futures_util::future::join_all;
-use tokio::{
-    signal::unix::{SignalKind, signal},
-    time::sleep,
-};
-use tokio_util::sync::CancellationToken;
 use tt_cache_model::PackageTool;
 
-use crate::env::Env;
+use crate::{env::Env, stop::stop_after};
 use job_store::{JobStore, Log};
 
 /// For all restores together. A run that waits longer than this is better off without them.
 const MAX_RESTORE: u64 = 30;
-/// What is under way gets this long to clean up after itself.
-const CLEAN_UP: Duration = Duration::from_secs(2);
 
 /// False when the command line is wrong.
 pub async fn run(action: &str, args: &[String]) -> bool {
     let env = Env::read();
     match (action, args) {
         ("restore-all" | "save-all", [repository, manifest, logs]) => {
-            let Ok(()) = std::env::set_current_dir(repository) else { return true };
+            let Ok(()) = std::env::set_current_dir(repository) else {
+                return true;
+            };
             let stores = planned(&env, manifest.as_ref(), logs.as_ref());
             if action == "restore-all" {
                 // 0 is "no restores", not "no limit"
@@ -47,7 +42,9 @@ pub async fn run(action: &str, args: &[String]) -> bool {
             true
         }
         ("restore" | "save" | "bench", [tool, lockfiles @ ..]) if !lockfiles.is_empty() => {
-            let Ok(tool) = tool.parse::<PackageTool>() else { return false };
+            let Ok(tool) = tool.parse::<PackageTool>() else {
+                return false;
+            };
             let store = JobStore { env: &env, tool, lockfiles: lockfiles.iter().map(Into::into).collect(), log: Log::to_stderr(tool) };
             match action {
                 "restore" => {
@@ -70,23 +67,6 @@ fn restore_budget(env: &Env) -> u64 {
 
 fn save_budget(env: &Env) -> u64 {
     env.number("TT_CACHE_SAVE_BUDGET", 120)
-}
-
-/// Tells the work to stop after `seconds`, or when somebody ends this process. Work that does not listen is cut off soon after.
-fn stop_after(seconds: u64) -> CancellationToken {
-    let stop = CancellationToken::new();
-    let (told, mut ended, mut interrupted) = (stop.clone(), signal(SignalKind::terminate()).ok(), signal(SignalKind::interrupt()).ok());
-    tokio::spawn(async move {
-        tokio::select! {
-            () = sleep(Duration::from_secs(seconds)) => {}
-            Some(_) = async { ended.as_mut()?.recv().await } => {}
-            Some(_) = async { interrupted.as_mut()?.recv().await } => {}
-        }
-        told.cancel();
-        sleep(CLEAN_UP).await;
-        std::process::exit(0);
-    });
-    stop
 }
 
 /// The stores that the generated manifest has lockfiles for. Each has a log of its own.

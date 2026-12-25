@@ -1,6 +1,6 @@
 use std::fmt;
 
-use crate::{PackageTool, StoreKey};
+use crate::{Digest, PackageTool, StoreKey};
 
 #[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
 #[error("not a valid cache name")]
@@ -27,6 +27,27 @@ impl fmt::Display for TurboHash {
     }
 }
 
+/// Names the layer cache of one image: letters, digits, `.`, `_` and `-`.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub struct LayersName(String);
+
+impl LayersName {
+    pub fn parse(text: &str) -> Result<Self, InvalidName> {
+        let valid = (1..=200).contains(&text.len()) && text.bytes().all(|b| b.is_ascii_alphanumeric() || b"._-".contains(&b));
+        valid.then(|| Self(text.to_owned())).ok_or(InvalidName)
+    }
+
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
+impl fmt::Display for LayersName {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
 /// Where an object lies in the container or bucket: `<kind>/<key>`. There is one constructor per kind of cache, so no caller can name another
 /// tool's objects.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
@@ -39,6 +60,16 @@ impl ObjectName {
 
     pub fn store(tool: PackageTool, key: &StoreKey) -> Self {
         Self(format!("{tool}/{key}.tar.zst"))
+    }
+
+    /// One blob of a Docker image, shared by every image that has it.
+    pub fn layer(digest: &Digest) -> Self {
+        Self(format!("buildkit/blobs/sha256/{digest}"))
+    }
+
+    /// Which blobs the cache of one image consists of.
+    pub fn layers_index(name: &LayersName) -> Self {
+        Self(format!("buildkit/index/{name}.json"))
     }
 
     pub fn as_str(&self) -> &str {
@@ -55,7 +86,6 @@ impl fmt::Display for ObjectName {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::Digest;
 
     #[test]
     fn a_store_key_cannot_leave_its_folder() {
@@ -64,6 +94,14 @@ mod tests {
         assert_eq!(ObjectName::store(PackageTool::Nuget, &key).as_str(), format!("nuget/{}-linux-x86_64.tar.zst", "ab".repeat(16)));
         for bad in ["", "../x", "Linux", "a/b", "a b"] {
             assert!(StoreKey::new(&inputs, bad, "x86_64").is_err() && StoreKey::new(&inputs, "linux", bad).is_err(), "{bad}");
+        }
+    }
+
+    #[test]
+    fn a_layer_cache_cannot_leave_its_folder() {
+        assert_eq!(ObjectName::layers_index(&LayersName::parse("web-1.0_a").unwrap()).as_str(), "buildkit/index/web-1.0_a.json");
+        for bad in ["", "a/b", "a b", "a?b", "é", &"a".repeat(201)] {
+            assert_eq!(LayersName::parse(bad), Err(InvalidName), "{bad}");
         }
     }
 

@@ -1490,10 +1490,27 @@ dependencies = [
  "time",
  "tokio",
  "tokio-util",
+ "tt-cache-layers",
  "tt-cache-model",
  "tt-cache-service",
  "tt-cache-storage",
  "tt-cache-stores",
+]
+
+[[package]]
+name = "tt-cache-layers"
+version = "0.1.0"
+dependencies = [
+ "futures-util",
+ "rustix",
+ "serde_json",
+ "sha2",
+ "tempfile",
+ "thiserror",
+ "tokio",
+ "tokio-util",
+ "tt-cache-model",
+ "tt-cache-storage",
 ]
 
 [[package]]

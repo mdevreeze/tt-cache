@@ -13,6 +13,8 @@
 #   tt-cache summary                  print the summary of the last run
 #   tt-cache store restore|save|bench pnpm|uv|nuget <lockfile>...
 #                               one package store, without a run (tt-cache/README.md); bench measures whether restoring it is worth it
+#   tt-cache layers key|restore|save ...
+#                               the layer cache of a Docker build (tt-cache/README.md)
 # Env: TT_CACHE_BACKEND=azure (default) | s3 (TT_CACHE_S3_BUCKET, TT_CACHE_S3_REGION, TT_CACHE_S3_CREDENTIALS_FILE, ...: tt-cache/README.md)
 #      TT_CACHE_AZURE_SAS_FILE (default ~/.config/turboturbo/dev.sas), TT_CACHE_WRITE=1 (needs a SAS with 'w'), TT_CACHE_OFF=1 (local only)
 #      TT_CACHE_SAS_RO[_FILE]: the read-only SAS - CI needs it next to the write SAS (a run whose writes are disabled reads with it)
@@ -39,12 +41,12 @@ SERVICE=$TT_CACHE_HOME/libexec/tt-cache
 [ -x "$SERVICE" ] || SERVICE=$TT_CACHE_HOME/crates/target/release/tt-cache
 not_built() { echo "tt-cache $1: the Rust part is not built, so $2 (cargo build --release --locked --manifest-path $TT_CACHE_HOME/crates/Cargo.toml)" >&2; }
 case ${1:-} in
-  store) [ -x "$SERVICE" ] || { not_built store "nothing is done"; exit 0; }; exec "$SERVICE" "$@" ;;
+  store | layers) [ -x "$SERVICE" ] || { not_built "$1" "nothing is done"; exit 0; }; exec "$SERVICE" "$@" ;;
   gen) [ "${2:-}" = --check ] || locked "$@"; shift; exec python3 -I "$TT_CACHE_HOME/tt-gen/gen.py" --root "$ROOT" "$@" ;;
   verify) locked "$@"; shift; exec python3 -I "$TT_CACHE_HOME/tt-gen/verify.py" --root "$ROOT" "$@" ;;
   summary) exec python3 -I "$TT_CACHE_HOME/tt-gen/summary.py" "$ROOT" ;;
   run) locked "$@"; shift ;;
-  *) sed -n '2,25p' "${BASH_SOURCE[0]}" >&2; exit 2 ;;
+  *) sed -n '2,27p' "${BASH_SOURCE[0]}" >&2; exit 2 ;;
 esac
 
 MATERIALIZE=

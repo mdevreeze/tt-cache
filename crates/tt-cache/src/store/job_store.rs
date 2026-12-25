@@ -7,13 +7,16 @@ use std::{
 };
 
 use serde_json::json;
-use time::OffsetDateTime;
 use tokio_util::sync::CancellationToken;
 use tt_cache_model::{ObjectName, PackageTool, StoreKey};
-use tt_cache_storage::{Limits, Split, Storage, StorageError, Writer};
+use tt_cache_storage::{Storage, StorageError, Writer};
 use tt_cache_stores::{Manifest, NotRestored, NotSaved, Private, Saved, StoreDir, Toolchain, pack, restore, save};
 
-use crate::{access, env::Env, job::Job};
+use crate::{
+    env::Env,
+    job::Job,
+    remote::{self, NoStorage},
+};
 
 /// Settings that change what a package manager puts in its store.
 const SETTINGS: [&str; 6] =
@@ -152,7 +155,9 @@ impl JobStore<'_> {
         let no = |why: &str| (None, why.to_owned());
         let refused = |why: &str| (Some("no-marker"), format!("save refused: {why}"));
         let job = Job::open(self.env).ok_or_else(|| no("no job temp dir; save refused"))?;
-        let Some((storage, writer)) = self.open("save", &job) else { return Ok(()) };
+        let Some((storage, writer)) = self.open("save", &job) else {
+            return Ok(());
+        };
         let writer = writer.map_err(|why| no(&format!("save skipped: {why}; nothing packed")))?;
 
         let variable = self.variable();
@@ -163,7 +168,9 @@ impl JobStore<'_> {
             );
             (Some("no-env"), why)
         })?;
-        let Some(key) = self.key(stop).await else { return Ok(()) };
+        let Some(key) = self.key(stop).await else {
+            return Ok(());
+        };
         let dir = StoreDir::of_caller(&job.dir, self.tool, &key, exported).map_err(|why| refused(&why.to_string()))?;
         if self.is_broad(&dir) {
             return Err(refused(&format!("{} is or contains the home folder, the repository or the current folder", dir.display())));
@@ -226,29 +233,19 @@ impl JobStore<'_> {
 
     /// `None` when this run has no shared cache, or the storage failed earlier in this job.
     pub fn open(&self, action: &'static str, job: &Job) -> Option<(Storage, Result<Writer, String>)> {
-        let without = |status, why: &str| {
-            self.log.say(&format!("{why}; skipping {action}"));
-            self.report(&Report::new(action, status));
-        };
-        let (target, credential, writer) = access::for_one_command(self.env, OffsetDateTime::now_utc()).map_err(|why| without("no-sas", &why)).ok()?;
-        if job.storage_is_down() {
-            without("breaker", "circuit breaker open (remote failed earlier in this job)");
-            return None;
+        match remote::open(self.env, job) {
+            Ok(open) => Some(open),
+            Err(why) => {
+                let status = match why {
+                    NoStorage::Access(_) => "no-sas",
+                    NoStorage::Down => "breaker",
+                    NoStorage::Client(_) => "error",
+                };
+                self.log.say(&format!("{why}; skipping {action}"));
+                self.report(&Report::new(action, status));
+                None
+            }
         }
-        let seconds = |name, default: u64| Duration::from_secs(self.env.number(name, default).max(1));
-        let (idle, split) = (seconds("TT_CACHE_SPEED_TIME", 8), Split::default());
-        let limits = Limits {
-            connect: seconds("TT_CACHE_CONNECT_TIMEOUT", 5),
-            idle,
-            least: self.env.number("TT_CACHE_SPEED_LIMIT", 100 << 10) * idle.as_secs(),
-            split: Split {
-                from_bytes: self.env.number("TT_CACHE_PAR_THRESHOLD", split.from_bytes),
-                connections: self.env.number("TT_CACHE_PAR_PARTS", split.connections),
-            },
-            ..Limits::default()
-        };
-        let storage = Storage::remote(target, credential, limits).map_err(|e| without("error", &e.to_string())).ok()?;
-        Some((storage, writer))
     }
 
     pub async fn key(&self, stop: &CancellationToken) -> Option<StoreKey> {
@@ -331,7 +328,9 @@ impl JobStore<'_> {
 
     /// A second look at a folder that is about to be published.
     fn is_broad(&self, dir: &Path) -> bool {
-        let Ok(dir) = dir.canonicalize() else { return true };
+        let Ok(dir) = dir.canonicalize() else {
+            return true;
+        };
         let kept = [Some(self.repository()), self.env.path("HOME"), std::env::current_dir().ok()];
         kept.into_iter().flatten().any(|kept| kept.canonicalize().is_ok_and(|kept| kept.starts_with(&dir)))
     }
