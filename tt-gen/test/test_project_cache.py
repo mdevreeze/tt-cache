@@ -38,7 +38,7 @@ class ProjectCache(unittest.TestCase):
             (app / "Bar.cs").write_text("public class Bar : Foo {}")
             (root / "All.slnx").write_text('<Solution><Project Path="Lib/Lib.csproj"/><Project Path="App/App.csproj"/></Solution>')
             gen = root / ".turboturbo"
-            work = gen / "pkgs/sln-all/work/build"
+            work = gen / "local/node_modules/pkgs/sln-all/work/build"
             work.mkdir(parents=True)
 
             def build(*, remove_native=False, keep_state=False):
@@ -46,13 +46,13 @@ class ProjectCache(unittest.TestCase):
                     for name in ("bin", "obj"):
                         shutil.rmtree(folder / name, ignore_errors=True)
                 if not keep_state:
-                    shutil.rmtree(gen / "state", ignore_errors=True)
+                    shutil.rmtree(gen / "local/node_modules/state", ignore_errors=True)
                 run("dotnet", "restore", "All.slnx", "-p:NuGetAudit=false", "-nr:false")
                 hook = run(sys.executable, "-I", TOOL, "prepare", "--gen", gen, "--work", work,
                            "--project-cache", "on").splitlines()[-1]
                 self.assertTrue(hook.endswith(".targets"), hook)
                 if remove_native:
-                    library, = (gen / "state").rglob("*.so")
+                    library, = (gen / "local/node_modules/state").rglob("*.so")
                     library.unlink()
                 return run("dotnet", "msbuild", "All.slnx", "-graph", "-v:normal", "-p:Configuration=Release",
                            "-p:TtProjectGraph=true", "-nr:false", AfterMicrosoftNETSdkTargets=hook,
@@ -132,7 +132,7 @@ class ProjectCache(unittest.TestCase):
             self.assertIn("tt-cache project cache: saved", build())
             self.assertIn("tt-cache project cache: hit", build())
             assembly = Path(packages.name) / "fixture/1.0.0/lib/net10.0/Lib.dll"
-            batches = list((gen / "state/dncache/digests").rglob("*.tsv"))
+            batches = list((gen / "local/node_modules/state/dncache/digests").rglob("*.tsv"))
             self.assertTrue(any(str(assembly) in f.read_text() for f in batches))
             # A second prepare must ignore the prior build's memo even with identical size and mtime.
             stamp = assembly.stat()

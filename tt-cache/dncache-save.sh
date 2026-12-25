@@ -1,18 +1,18 @@
 #!/usr/bin/env bash
 # Upload this run's new .NET compile-cache entries:  dncache-save.sh <.turboturbo> <local entries dir>
 #   Only a writer (lib.sh tt_writer: TT_CACHE_WRITE=1 + trusted CI + a credential with 'w'). Uploads the keys listed in
-#   <gen>/state/dncache/spool (entries compiled in this run of a cacheable solution build) to cache/dotnet/<key>.zip with
+#   <gen>/local/node_modules/state/dncache/spool (entries compiled in this run of a cacheable solution build) to cache/dotnet/<key>.zip with
 #   If-None-Match:* (an existing entry is never replaced). Every entry passes the output secret scan first (tt-gen/dncache.py scan);
-#   a flagged entry is skipped. Never fails the build: exit 0; result in <gen>/state/dncache/upload.json.
+#   a flagged entry is skipped. Never fails the build: exit 0; result in <gen>/local/node_modules/state/dncache/upload.json.
 set +x
 set -uo pipefail
 HERE=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 # shellcheck source=lib.sh
 . "$HERE/lib.sh"
 GEN=${1:?usage: dncache-save.sh <gen> <local dir>}; LOCAL=${2:?usage: dncache-save.sh <gen> <local dir>}
-SPOOL=$GEN/state/dncache/spool
+SPOOL=$GEN/local/node_modules/state/dncache/spool
 up=0 had=0 failed=0 flagged=0
-report() { printf '{"uploaded":%s,"existed":%s,"failed":%s,"flagged":%s}\n' "$up" "$had" "$failed" "$flagged" > "$GEN/state/dncache/upload.json" 2>/dev/null; exit 0; }
+report() { printf '{"uploaded":%s,"existed":%s,"failed":%s,"flagged":%s}\n' "$up" "$had" "$failed" "$flagged" > "$GEN/local/node_modules/state/dncache/upload.json" 2>/dev/null; exit 0; }
 trap report TERM INT
 [ -d "$SPOOL" ] || exit 0
 tt_load_sas

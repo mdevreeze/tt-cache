@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """tt-cache's per-project CoreCompile cache for a .NET solution build (solution mode).  stdlib only.
 
-  dncache.py prepare --gen <.turboturbo> --work <$W: .turboturbo/pkgs/<slug>/work/build> [--cwd <dir>] [--cache off]
+  dncache.py prepare --gen <.turboturbo> --work <$W: .turboturbo/local/node_modules/pkgs/<slug>/work/build> [--cwd <dir>] [--cache off]
       called by the generated solution build step right before `dotnet build`.  Prints the path of a .targets file <hook>.targets
       (nothing when the cache is off, reason on stderr).  The step exports two ENVIRONMENT properties, the lowest precedence MSBuild
       has (a project's own value always wins): CustomBeforeMicrosoftCommonTargets = <hook>.before.targets, imported right after the
@@ -57,6 +57,8 @@ from pathlib import Path
 from xml.sax.saxutils import quoteattr
 
 HERE = Path(__file__).resolve().parent
+sys.path.insert(0, str(HERE))
+from layout import LOCAL  # noqa: E402
 SRC = HERE.parent / "tt-dotnet" / "TtCompileCache.cs"
 SOURCES = (SRC, SRC.with_name("Native.cs"))              # the MSBuild task
 NATIVE = SRC.with_name("native")                        # its optional native library (a Rust crate)
@@ -91,7 +93,7 @@ def mark(gen, phase: str):
     """a phase boundary for the run profile (stage.py mark)"""
     import time
     try:
-        with open(os.path.join(gen, "state", "profile.tsv"), "a", encoding="utf-8") as f:
+        with open(os.path.join(gen, LOCAL, "state", "profile.tsv"), "a", encoding="utf-8") as f:
             f.write(f"{phase}\t{time.time():.3f}\n")
     except (OSError, TypeError):
         pass
@@ -350,7 +352,7 @@ def task_uncached(gen: Path, slug: str) -> str | None:
             return json.loads(p.read_text())
         except (OSError, ValueError):
             return {}
-    why = (load(gen / "state" / "uncached.json") or {}).get(f"@tt-cache/{slug}#build")
+    why = (load(gen / LOCAL / "state" / "uncached.json") or {}).get(f"@tt-cache/{slug}#build")
     return why or (((load(gen / "manifest.json") or {}).get("projects", {}).get(slug) or {}).get("uncached") or {}).get("build")
 
 
@@ -913,12 +915,12 @@ def write_tracked(state: Path, files: list[str]) -> Path:
 
 def protects(gen: Path) -> bool:
     """a local `tt-cache run` (decided by gen.py taint): the compiler must not write a git-tracked file.  CI's checkout is disposable"""
-    return (gen / "state" / "protect-tracked").is_file()
+    return (gen / LOCAL / "state" / "protect-tracked").is_file()
 
 
 def plain_guard(gen: Path, cwd: str) -> str:
     """the hook when tt-cache's task is not available: no cache, the tracked files are still protected"""
-    state = gen.resolve() / "state" / "dncache"
+    state = gen.resolve() / LOCAL / "state" / "dncache"
     state.mkdir(parents=True, exist_ok=True)
     for f in state.glob("writes.*"):                      # of an interrupted build
         f.unlink(missing_ok=True)
@@ -953,7 +955,7 @@ def plain_guard(gen: Path, cwd: str) -> str:
 def is_dev(gen: Path, slug: str) -> bool:
     """this build keeps the existing bin/ and obj/ (decided by `tt-cache run`: gen.py dev_builds)"""
     try:
-        return slug in json.loads((gen / "state" / "dev.json").read_text())
+        return slug in json.loads((gen / LOCAL / "state" / "dev.json").read_text())
     except (OSError, ValueError, TypeError):
         return False
 
@@ -992,7 +994,7 @@ def prepare(gen: Path, slug: str, cwd: str, cache: bool = True, project_cache: b
     if dll is None:
         return ""
     gen = gen.resolve()
-    state = gen / "state" / "dncache"
+    state = gen / LOCAL / "state" / "dncache"
     state.mkdir(parents=True, exist_ok=True)
     dll = run_copy(dll, state)
     if dll is None:
@@ -1069,7 +1071,7 @@ def prepare(gen: Path, slug: str, cwd: str, cache: bool = True, project_cache: b
 
 def stats(gen: Path) -> dict:
     """per-run counts from the events the MSBuild task appended (one file per build process)"""
-    ev = gen / "state" / "dncache" / "events"
+    ev = gen / LOCAL / "state" / "dncache" / "events"
     nodes: dict[str, dict] = {}
     errors: list[str] = []
     for f in sorted(ev.glob("*.log")) if ev.is_dir() else []:
@@ -1117,7 +1119,7 @@ def stats(gen: Path) -> dict:
             s["uncached"] += 1
             r = re.sub(r"^cache error: (\w+).*", r"cache error \1", n.get("detail", ""))
             s["reasons"][r] = s["reasons"].get(r, 0) + 1
-    spool = gen / "state" / "dncache" / "spool"
+    spool = gen / LOCAL / "state" / "dncache" / "spool"
     s["queued"] = len(list(spool.iterdir())) if spool.is_dir() else 0
     return s
 
@@ -1185,7 +1187,7 @@ def flush(gen: Path) -> list[str]:
     moved into the local dir by rename, in parallel: by the native library (ttdn_write_entry), else, or for what it does not do,
     here (write_entry).  A recompile repairs a corrupt local entry.  Never fails: a problem is a save-error in the stats."""
     from concurrent.futures import ThreadPoolExecutor
-    state = gen / "state" / "dncache"
+    state = gen / LOCAL / "state" / "dncache"
     pend = state / "pending"
     local = Path(os.environ.get("TT_CACHE_DNCACHE_DIR") or gen / ".dncache")
     if not pend.is_dir():

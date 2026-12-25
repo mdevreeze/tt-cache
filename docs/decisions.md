@@ -15,6 +15,15 @@ than compiling.
 Michael does not want the names of a vendor in the setup. `TT_CACHE_STORAGE_URL`, `TT_CACHE_STORAGE_KEY_ID` and `TT_CACHE_STORAGE_KEY_SECRET` (and `READ_KEY` for
 the read-only key) replace the names per provider in the instructions, and the provider follows from the address. The older names keep working.
 
+## 2026-12-25 · The known issues of the CI pilot are fixed
+
+Michael asked to fix the nine issues that were accepted on 2026-12-08 before wider use. Two fixes change what people see:
+
+- A task that builds in place now fails before the build when its output folder has files that tt-cache did not create. Before, it saved them and put them
+  back, so a killed run left them overwritten. What tt-cache's own `pnpm install`, a failed build or an interrupted build wrote is recorded as its own.
+- The plan was to move the runtime state to `.git/` or the user cache. It is in `.turboturbo/local/node_modules/` instead: other tools skip that name, a
+  sandbox that protects `.git/` can still write there, and it goes away with the checkout. The first run moves the state of an older version.
+
 ## 2026-12-25 · The Rust cache service replaces the Docker container and the reader
 
 First step of the Rust program (2026-12-23). `turbo-server.sh`, the `ducktors/turborepo-remote-cache` container and `turbo-reader.py` are gone: one
@@ -31,7 +40,7 @@ so they stay in the old private repository. Commit hashes and branch names in th
 ## 2026-12-25 · Plan documents are removed
 
 Michael asked to remove the finished phase documents and keep the important decisions here. What still applies to using tt-cache is in
-[reference.md](reference.md), including the known issues. The entries dated 2026-12-08, 2026-12-18 (tracked outputs), 2026-12-21 (input check) and
+[reference.md](reference.md). The entries dated 2026-12-08, 2026-12-18 (tracked outputs), 2026-12-21 (input check) and
 2026-12-23 (other folders, build processes) were added from those documents. The full texts and raw timings are only in the Git history of the earlier private repository.
 
 ## 2026-12-23 · The command is called `tt-cache`
@@ -216,8 +225,8 @@ Michael chose GPT-6.3 Astra to resume implementation after the Claude run reache
 
 ## 2026-12-08 · CI-only pilot with known issues
 
-Michael accepted the generator for a CI-only pilot. The open issues of that review are to be fixed before developers use it widely. They are listed under
-[known issues](reference.md#known-issues).
+Michael accepted the generator for a CI-only pilot. The open issues of that review are to be fixed before developers use it widely. They were
+fixed on 2026-12-25.
 
 ## 2026-12-05 · Threat model: accidents, not attackers
 **Decision:** tt defends against accidents and normal use. Anyone who can write the checkout or `.turboturbo/` is trusted. Still mandatory: never touch user files, never cache secrets, honest declared-input keys, safe recovery from interrupted runs. Contract: "Turborepo standard + verify".

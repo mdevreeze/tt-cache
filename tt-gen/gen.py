@@ -30,6 +30,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import docinclude  # noqa: E402
+from layout import LOCAL  # noqa: E402
 
 GEN_DIR = ".turboturbo"
 TURBO_VERSION = "2.11.13"          # pinned: `$TURBO_ROOT$/../` inputs are relied on
@@ -53,6 +54,8 @@ CONTENT_SCAN_MAX = 1 << 20
 STAGE_FILE = Path(__file__).resolve().parent / "stage.py"
 DOCINCLUDE_FILE = Path(__file__).resolve().parent / "docinclude.py"
 REDIRECT_PROPS = Path(__file__).resolve().parent / "redirect.props"
+LOCK_TARGETS = REDIRECT_PROPS.with_name("no-new-lock.targets")
+LAYOUT_FILE = REDIRECT_PROPS.with_name("layout.py")
 # build products / caches that live inside a project dir and must never be inputs (per language; rust: see RUST_ROOT_EXCLUDES)
 EXCLUDES = {"js": ["node_modules", ".turbo", "coverage"], "rust": [], "dotnet": ["bin", "obj", "node_modules"],
             "py": [".venv", "__pycache__", ".pytest_cache", "*.egg-info", ".mypy_cache", ".ruff_cache", "dist"]}
@@ -333,8 +336,7 @@ def secret_negations(base: str) -> list[str]:
             + [f"!{base}/**/{ci(n)}" for n in NEVER_INPUT] + [f"!{base}/**/{ci(d)}/**" for d in SECRET_DIRS])
 
 
-ROOT_SCRATCH = [f"{GEN_DIR}/shared/**", f"{GEN_DIR}/.dncache/**", ".git/**", "**/.turbo/**", "**/node_modules/**", f"{GEN_DIR}/pkgs/*/out/**", f"{GEN_DIR}/pkgs/*/work/**",
-                f"{GEN_DIR}/*", f"{GEN_DIR}/state/*", f"{GEN_DIR}/state/begin/**", f"{GEN_DIR}/state/timings/**"]
+ROOT_SCRATCH = [f"{GEN_DIR}/.dncache/**", ".git/**", "**/.turbo/**", "**/node_modules/**", f"{GEN_DIR}/pkgs/*/out/**", f"{GEN_DIR}/*", f"{GEN_DIR}/state/*"]
 
 
 NPM_PLACEHOLDER = re.compile(r'^\s*echo\s+["\']?Error: no test specified["\']?\s*&&\s*exit\s+1\s*$')  # `npm init` stub: not a task
@@ -2201,7 +2203,13 @@ def ts_effective(tsconfig: Path) -> tuple[dict, Path | None]:
     return co, out
 
 
-SCRIPT_OUTDIR = re.compile(r"--outDir[ =]+([^\s;&|]+)")
+SCRIPT_OUTDIR = re.compile(r"""--outDir[ =]+((?:"(?:\\.|[^"\\])*"|'[^']*'|\\.|[^\s;&|"'\\])+)""")
+
+
+def script_outdir(script: str) -> str | None:
+    """the --outDir of a package script as the shell passes it on: quotes and backslashes resolved, spaces kept"""
+    m = SCRIPT_OUTDIR.search(script)
+    return "".join(shlex.split(m.group(1))) if m else None
 
 
 def discover_js(ctx: Ctx) -> list[Project]:
@@ -2229,10 +2237,9 @@ def discover_js(ctx: Ctx) -> list[Project]:
         refuse = None
         # the compiler writes where the EFFECTIVE config says (extends chain applied, or an --outDir in the script), not where tt-cache
         # would like: an outDir outside the project or holding tracked (owned) files is refused before anything runs
-        flag = next((m.group(1) for t in ("build", "bundle") if t in scripts for m in [SCRIPT_OUTDIR.search(scripts[t])] if m),
-                    None)
+        flag = next((o for t in ("build", "bundle") if t in scripts for o in [script_outdir(scripts[t])] if o), None)
         if flag:
-            ts_out = (d / flag.strip("'\"")).resolve()
+            ts_out = (d / flag).resolve()
         outdir = None
         if ts_out is not None and not co.get("noEmit"):
             r = os.path.relpath(ts_out, d.resolve()).replace(os.sep, "/")
@@ -2433,7 +2440,7 @@ def expand_spec(root: Path, spec: str) -> list[str]:
 def refused_captures(gen: Path) -> dict[str, str]:
     """{slug: reason} for builds of this run whose outputs were refused at capture (stage.py)"""
     out = {}
-    d = gen / "state" / "refused"
+    d = gen / LOCAL / "state" / "refused"
     for f in sorted(d.glob("*")) if d.is_dir() else []:
         out[f.name.rsplit(".", 1)[0]] = f.read_text("utf-8").strip()
     return out
@@ -2467,15 +2474,15 @@ def slug_of(tid: str) -> tuple[str, str]:
 def recall(root: Path, dry: Path) -> int:
     """state/recalled.json = {slug: why} for remembered refusals whose task inputs are unchanged (read by taint_run)"""
     gen = root / GEN_DIR
-    mem = load_json(gen / "state" / REFUSALS)
+    mem = load_json(gen / LOCAL / "state" / REFUSALS)
     tasks = dry_tasks(dry)
     out = {}
     for tid, e in sorted(mem.items()):
         t = tasks.get(tid)
         if t is not None and isinstance(e, dict) and e.get("inputs") == input_digest(t):
             out[slug_of(tid)[0]] = str(e.get("why", "refused"))
-    (gen / "state").mkdir(exist_ok=True)
-    write_if_changed(gen / "state" / "recalled.json", jdump(out))
+    (gen / LOCAL / "state").mkdir(parents=True, exist_ok=True)
+    write_if_changed(gen / LOCAL / "state" / "recalled.json", jdump(out))
     for slug, why in out.items():
         print(f"tt-cache: remembered refusal, runs uncached up front: {slug}: {why}", file=sys.stderr)
     return 0
@@ -2484,16 +2491,16 @@ def recall(root: Path, dry: Path) -> int:
 def memorize(root: Path, dry: Path) -> int:
     """record this run's refused captures with their tasks' own input hash (state/refusals.json survives runs)"""
     gen = root / GEN_DIR
-    mem = load_json(gen / "state" / REFUSALS)
+    mem = load_json(gen / LOCAL / "state" / REFUSALS)
     tasks = dry_tasks(dry)
-    d = gen / "state" / "refused"
+    d = gen / LOCAL / "state" / "refused"
     for f in sorted(d.glob("*")) if d.is_dir() else []:
         slug, _, task = f.name.rpartition(".")
         tid = next((k for k in tasks if slug_of(k) == (slug, task)), None)
         if tid is None:
             continue
         mem[tid] = {"inputs": input_digest(tasks[tid]), "why": f.read_text("utf-8").strip()}
-    write_if_changed(gen / "state" / REFUSALS, jdump(dict(sorted(mem.items()))))
+    write_if_changed(gen / LOCAL / "state" / REFUSALS, jdump(dict(sorted(mem.items()))))
     return 0
 
 
@@ -2506,7 +2513,7 @@ def load_json(p: Path) -> dict:
 
 
 def recalled_refusals(gen: Path) -> dict[str, str]:
-    return load_json(gen / "state" / "recalled.json")
+    return load_json(gen / LOCAL / "state" / "recalled.json")
 
 
 # ------------------------------------------------------------------------------------------------ local developer mode (.NET solution)
@@ -2534,10 +2541,10 @@ def mark_protected(gen: Path, env):
     """state/protect-tracked: a solution build of this run must not let the compiler write a git-tracked file (dncache.py prepare).
     Every local run, with or without the cache and an earlier build.  Not in CI, whose checkout is disposable, and not in the private
     copy `tt-cache verify` rebuilds in, where every file was just added to a new index (TT_CACHE_VERIFY_COPY)"""
-    f = gen / "state" / "protect-tracked"
+    f = gen / LOCAL / "state" / "protect-tracked"
     f.unlink(missing_ok=True)
     if not in_ci(env) and env.get("TT_CACHE_VERIFY_COPY") != "1":
-        f.parent.mkdir(exist_ok=True)
+        f.parent.mkdir(parents=True, exist_ok=True)
         f.write_text("")
 
 
@@ -2586,7 +2593,7 @@ def stamped_with_head(root: Path, pr: dict) -> bool:
 def dev_builds(root: Path, projs: dict) -> dict[str, dict]:
     """{slug: {"stamped": bool}} of the solution builds that run in developer mode in this `tt-cache run` (state/dev.json)"""
     gen = root / GEN_DIR
-    f = gen / "state" / "dev.json"
+    f = gen / LOCAL / "state" / "dev.json"
     if f.is_file():
         return load_json(f)
     out: dict[str, dict] = {}
@@ -2594,10 +2601,10 @@ def dev_builds(root: Path, projs: dict) -> dict[str, dict]:
         ledger = None
         for slug, pr in projs.items():
             if pr.get("dirs") and "build" in pr["tasks"] and (pr.get("modes") or {}).get("build") == "inplace":
-                ledger = load_json(gen / "state" / "created.json") if ledger is None else ledger
+                ledger = load_json(gen / LOCAL / "state" / "created.json") if ledger is None else ledger
                 if existing_build(root, pr, ledger):
                     out[slug] = {"stamped": stamped_with_head(root, pr)}
-    f.parent.mkdir(exist_ok=True)
+    f.parent.mkdir(parents=True, exist_ok=True)
     write_if_changed(f, jdump(out))
     return out
 
@@ -2726,7 +2733,7 @@ def doc_includes(root: Path, projs: dict, generated: set[str]) -> tuple[dict[str
 
 def write_doc_state(gen: Path, state: dict[str, dict], obj: dict[str, list[str]]):
     d = gen / "state" / "docs"
-    write_if_changed(gen / "state" / "docobj.json", jdump(obj))      # no task input: only where stage.py recompile_docs looks
+    write_if_changed(gen / LOCAL / "state" / "docobj.json", jdump(obj))      # no task input: only where stage.py recompile_docs looks
     for slug, v in state.items():
         write_if_changed(d / f"{slug}.json", jdump(v))
     for f in d.glob("*") if d.is_dir() else []:
@@ -2814,8 +2821,8 @@ def taint_run(root: Path) -> int:
         for t in projs[slug]["tasks"]:
             if slug in direct or t != "lint":
                 unc[f"{projs[slug]['package']}#{t}"] = why
-    (gen / "state").mkdir(exist_ok=True)
-    uj, rj = gen / "state" / "uncached.json", gen / "state" / "run.turbo.json"
+    (gen / LOCAL / "state").mkdir(parents=True, exist_ok=True)
+    uj, rj = gen / LOCAL / "state" / "uncached.json", gen / LOCAL / "state" / "run.turbo.json"
     for slug, pr in sorted(projs.items()):                    # what `tt-cache gen` already refused
         for reason, ts in group_by_reason(pr.get("uncached", {})).items():
             print(f"UNCACHED: {slug} ({', '.join(ts)}): {reason}", file=sys.stderr)
@@ -2898,12 +2905,12 @@ def clean_check(root: Path) -> int:
         outs.append(store + "/**")
     wants = os.environ.get("TT_CACHE_WRITE") == "1"
     if not wants:                                               # a developer build keeps obj/ on purpose: nothing to warn about
-        dev = load_json(gen / "state" / "dev.json")
+        dev = load_json(gen / LOCAL / "state" / "dev.json")
         outs += [f"{d}/**" for slug, pr in (man.get("projects") or {}).items() if slug in dev for d in pr.get("intermediates", [])]
     bad = unclean_paths(root, outs)
     clean = bad == []
-    (gen / "state").mkdir(exist_ok=True)
-    write_if_changed(gen / "state" / "clean.json", jdump({"clean": clean, "count": len(bad or []), "paths": (bad or [])[:CLEAN_SHOW],
+    (gen / LOCAL / "state").mkdir(parents=True, exist_ok=True)
+    write_if_changed(gen / LOCAL / "state" / "clean.json", jdump({"clean": clean, "count": len(bad or []), "paths": (bad or [])[:CLEAN_SHOW],
                                                         "wanted": wants, "writes": wants and clean}))
     if clean:
         return 0
@@ -2923,11 +2930,11 @@ def new_refusals(gen: Path) -> list[str]:
     """refusals (state/refused/<slug>.<task>) of tasks that were NOT already uncached in this pass - neither at run time
     (state/uncached.json) nor statically by `tt-cache gen` (manifest `uncached`): only those need a retry, an uncached task hands off
     run-locally"""
-    unc = set(load_json(gen / "state" / "uncached.json"))
+    unc = set(load_json(gen / LOCAL / "state" / "uncached.json"))
     man = load_json(gen / "manifest.json")
     for pr in (man.get("projects") or {}).values():
         unc |= {f"{pr['package']}#{t}" for t in (pr.get("uncached") or {})}
-    d = gen / "state" / "refused"
+    d = gen / LOCAL / "state" / "refused"
     out = []
     for n in sorted(os.listdir(d)) if d.is_dir() else []:
         slug, _, t = n.rpartition(".")
@@ -3177,12 +3184,12 @@ def tt_version() -> str:
     """the generator + staging + policy code that wrote the manifest: `tt-cache run` refuses a manifest from another tt-cache (an upgrade
     must regenerate, so an override the new tt-cache treats differently - or rejects - is never silently kept)"""
     return sha256_text("\0".join(x.read_text("utf-8") for x in (Path(__file__).resolve(), STAGE_FILE, DOCINCLUDE_FILE, POLICY_FILE,
-                                                                 REDIRECT_PROPS)))[:16]
+                                                                 REDIRECT_PROPS, LOCK_TARGETS, LAYOUT_FILE)))[:16]
 
 
 def stage_version() -> str:
     """the staging code (and the secret policy it embeds) is part of every key through state/fp/<slug>.json"""
-    return sha256_text("\0".join(x.read_text("utf-8") for x in (STAGE_FILE, DOCINCLUDE_FILE, POLICY_FILE, REDIRECT_PROPS)))[:16]
+    return sha256_text("\0".join(x.read_text("utf-8") for x in (STAGE_FILE, DOCINCLUDE_FILE, POLICY_FILE, REDIRECT_PROPS, LOCK_TARGETS)))[:16]
 
 
 def wrap(p: Project, t: str, v: dict) -> str:
@@ -3501,7 +3508,7 @@ def verify(root: Path) -> int:
     sha = sha256_text(json.dumps(cur, sort_keys=True))
     if sha == man.get("graphSha"):
         return 0
-    ok = root / GEN_DIR / "state" / "graph-verified.json"
+    ok = root / GEN_DIR / LOCAL / "state" / "graph-verified.json"
     try:
         seen = json.loads(ok.read_text("utf-8"))
     except (OSError, ValueError):
@@ -3607,8 +3614,8 @@ def main(argv):
         if write_if_changed(base / f, c):
             n += 1
     m = json.loads(files["manifest.json"])
-    (base / "state").mkdir(exist_ok=True)
-    (base / "state" / "graph-verified.json").unlink(missing_ok=True)
+    (base / LOCAL / "state").mkdir(parents=True, exist_ok=True)
+    (base / LOCAL / "state" / "graph-verified.json").unlink(missing_ok=True)
     print(f"tt-cache gen: {len(m['projects'])} projects ({', '.join(m['langs'])}); {n} file(s) written to {GEN_DIR}/")
     for w in m["warnings"] + [x.strip() for x in extra]:
         print(f"  warning: {w}", file=sys.stderr)
