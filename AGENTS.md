@@ -14,6 +14,7 @@ Start with [bin/tt-cache](bin/tt-cache) to follow a command from the CLI.
 | MSBuild hooks, incremental builds or per-project C# cache hits | [.NET compile cache](tt-dotnet/AGENTS.md) |
 | A small reproduction across JS, Python, Rust and .NET | [Mock monorepo](fixtures/mock-monorepo/README.md) |
 | Azure and S3 provisioning and credentials | Infrastructure scripts for [Azure](infra/azure/) and [AWS](infra/aws/), and [cache setup](tt-cache/README.md) |
+| CI, and how it uses our own cache | [CI](ci/AGENTS.md) |
 | Hosted benchmark runs | [Workflow](.github/workflows/tt-bench.yml) and [results](docs/reference.md#measurements) |
 | Behavior, settings, limits and known issues | [Reference](docs/reference.md) |
 | Design history and scope | [Decision log](docs/decisions.md) |

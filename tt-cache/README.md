@@ -21,6 +21,20 @@ warning that names both. The prefix is the only change, except `TT_NO_CACHE` (no
 `TT_CACHE_BACKGROUND_SAVE_BUDGET`). To move a repository: call `tt-cache` instead of `tt`, run `tt-cache gen`, commit the result, and
 change `@tt/` to `@tt-cache/` in Turbo filters. Everything is rebuilt once.
 
+## Storage settings
+
+The same names work for every provider:
+
+| Variable | Meaning |
+|---|---|
+| `TT_CACHE_STORAGE_URL` | the address with the bucket or container behind it, such as `https://<account id>.r2.cloudflarestorage.com/<bucket>` or `https://<account>.blob.core.windows.net/cache` |
+| `TT_CACHE_STORAGE_KEY_ID`, `TT_CACHE_STORAGE_KEY_SECRET` | the key that may write, for trusted CI. Azure has no key ID: the secret is the SAS |
+| `TT_CACHE_STORAGE_READ_KEY_ID`, `TT_CACHE_STORAGE_READ_KEY_SECRET` | the key that may only read |
+| `TT_CACHE_STORAGE_REGION` | the region, for AWS |
+
+A `*.blob.core.windows.net` address is Azure and every other one S3; for an emulator or proxy say it with `TT_CACHE_BACKEND=azure` or `s3`. These names win over the
+ones of a provider below, which still work and which add files, expiring keys and roles. A run without the right to write needs the read-only key.
+
 ## Azure configuration
 
 - Set `TT_CACHE_AZURE_ACCOUNT` to your storage account name, or `TT_CACHE_AZURE_BLOB_ENDPOINT` to a custom endpoint. Without either, builds use local caches.
@@ -79,11 +93,10 @@ supports in part; and an upload refused with 429 (R2 takes one write per second 
    A new bucket is private. Do not turn on its `r2.dev` address or a custom domain: tt-cache does not use them.
 2. Two R2 API tokens in the dashboard (R2, *Manage API tokens*), each limited to this bucket: **Object Read & Write** for trusted CI and
    **Object Read only** for everyone else. Each shows an access key ID and a secret access key. The tokens enforce who may write.
-3. Settings, for CI and developers: `TT_CACHE_BACKEND=s3`, `TT_CACHE_S3_BUCKET=<bucket>` and `TT_CACHE_S3_ENDPOINT=https://<account id>.r2.cloudflarestorage.com`
-   (`<account id>.eu.r2...` for an EU bucket; the URL with `/<bucket>` behind it works too).
-4. Check it, with one file per key (the format of `TT_CACHE_S3_CREDENTIALS` above): `TT_CACHE_S3_CREDENTIALS_FILE=rw TT_CACHE_S3_CREDENTIALS_RO_FILE=ro tt-cache/s3-check.sh`
-5. CI: put the write key in the secret `TT_CACHE_S3_CREDENTIALS` of trusted jobs only, with `TT_CACHE_S3_ACCESS=rw`, and the read-only key in
-   `TT_CACHE_S3_CREDENTIALS_RO`, with `TT_CACHE_S3_ACCESS=ro`. R2 keys do not expire by themselves unless you give the token an end date.
+3. Settings, for CI and developers: `TT_CACHE_STORAGE_URL=https://<account id>.r2.cloudflarestorage.com/<bucket>` (`<account id>.eu.r2...` for an EU bucket).
+4. Check it with both keys in the four `TT_CACHE_STORAGE_*KEY*` variables: `tt-cache/s3-check.sh`
+5. CI: put the write key in the secrets `TT_CACHE_STORAGE_KEY_ID` and `TT_CACHE_STORAGE_KEY_SECRET` of trusted jobs only, and the read-only key in
+   `TT_CACHE_STORAGE_READ_KEY_ID` and `TT_CACHE_STORAGE_READ_KEY_SECRET`. R2 keys do not expire by themselves unless you give the token an end date.
 6. Developers: `tt-cache/login.sh` asks for the read-only key, refuses one that may write, and stores it. No AWS CLI is needed.
 
 ## Usage

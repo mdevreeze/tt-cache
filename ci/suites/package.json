@@ -1,0 +1,11 @@
+{
+  "name": "suites",
+  "version": "0.0.0",
+  "private": true,
+  "scripts": {
+    "rust": "bash ../suites.sh rust",
+    "generator": "bash ../suites.sh generator",
+    "mock-storage": "bash ../suites.sh mock-storage",
+    "dotnet-cache": "bash ../suites.sh dotnet-cache"
+  }
+}

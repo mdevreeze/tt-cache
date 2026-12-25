@@ -16,4 +16,5 @@ Use `tt-cache/test/e2e.sh store` for a focused run against the [local mock](test
 Other scopes are `nuget` (the fixed NuGet store path, needs SDK 10 through mise), `service` and `timeouts` (the cache service; build it first), `sccache`, `buildkit`, `infra`, `dotnet` and `all`.
 Keep tests off live storage.
 `TT_CACHE_E2E_DOTNET_PART=1/4` runs one of four parts of the `dotnet` scope.
-[CI](../.github/workflows/tt-tests.yml) runs the scopes on every push, and the long `dotnet` scope [on pull requests and `main`](../.github/workflows/tt-dotnet-tests.yml). It fails when a test is skipped.
+[CI](../.github/workflows/tt-tests.yml) runs the scopes on every push, and the long `dotnet` scope [on pull requests and `main`](../.github/workflows/tt-dotnet-tests.yml). It fails when a test is skipped,
+and [reuses a result](../ci/AGENTS.md) while nothing the suite reads has changed.

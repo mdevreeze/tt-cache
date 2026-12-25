@@ -9,6 +9,8 @@ set +x
 set -uo pipefail
 # shellcheck source=old-names.sh
 . "$(dirname "${BASH_SOURCE[0]}")/old-names.sh"
+# shellcheck source=storage-names.sh
+. "$(dirname "${BASH_SOURCE[0]}")/storage-names.sh"
 if [ "${TT_CACHE_BACKEND:-azure}" = s3 ]; then
   # shellcheck source=lib.sh
   . "$(dirname "${BASH_SOURCE[0]}")/lib.sh"

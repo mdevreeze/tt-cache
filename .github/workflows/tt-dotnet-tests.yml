@@ -1,12 +1,18 @@
 name: tt-cache .NET tests
 
 # The .NET compile cache suite against the local mock.  It takes about 60 runner minutes, so it runs for pull requests and on main only,
-# not on every push as tt-tests.yml does.  No secrets, no live storage, and a skipped test fails the job.
+# not on every push as tt-tests.yml does.  A skipped test fails the job.
+# The results go through this repository's own cache on real storage (ci/AGENTS.md): without a change to what the suite reads, it is replayed.
 on:
   push:
     branches: [main]
   pull_request:
   workflow_dispatch:
+    inputs:
+      fresh:
+        description: Run every suite and replace the stored results
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -16,24 +22,51 @@ concurrency:
   group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.run_id }}
   cancel-in-progress: true
 
+env:
+  TT_CACHE_CI_FRESH: ${{ inputs.fresh }}
+
 jobs:
+  service:
+    name: Cache service
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6.0.3
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/cache-service
+        with:
+          build: 'true'
+
   dotnet-cache:
     name: Mock storage (.NET compile cache ${{ matrix.part }}/4)
+    needs: service
+    if: ${{ !cancelled() }}       # without the service the suite runs without its cache
     runs-on: ubuntu-24.04
     timeout-minutes: 45
     strategy:
       fail-fast: false
       matrix:
         part: [1, 2, 3, 4]
+    env:
+      LABEL: ${{ matrix.part }}/4
+      TT_CACHE_E2E_DOTNET_PART: ${{ matrix.part }}/4
     steps:
       - uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6.0.3
         with:
           persist-credentials: false
+      - uses: ./.github/actions/cache-service
+      - name: Reuse the result if nothing the suite reads has changed
+        id: lookup
+        # the storage of this repository's own cache. GitHub gives the key to no pull request from a fork: that run has no cache and writes nothing
+        env: &storage
+          TT_CACHE_STORAGE_URL: ${{ vars.TT_CACHE_STORAGE_URL }}
+          TT_CACHE_STORAGE_KEY_ID: ${{ secrets.TT_CACHE_STORAGE_KEY_ID }}
+          TT_CACHE_STORAGE_KEY_SECRET: ${{ secrets.TT_CACHE_STORAGE_KEY_SECRET }}
+        run: ci/suite.sh lookup dotnet-cache
       - uses: ./.github/actions/test-setup
+        if: steps.lookup.outputs.done != 'true'
       - name: Compile cache suite, dev-reuse-worker included
-        env:
-          TT_CACHE_E2E_DOTNET_PART: ${{ matrix.part }}/4
-        run: |
-          set -euo pipefail
-          tt-cache/test/e2e.sh dotnet 2>&1 | tee "$RUNNER_TEMP/dotnet.log"
-          if grep -E '^ *skip ' "$RUNNER_TEMP/dotnet.log"; then echo '::error::checks were skipped, see above'; exit 1; fi
+        if: steps.lookup.outputs.done != 'true'
+        env: *storage
+        run: ci/suite.sh run dotnet-cache

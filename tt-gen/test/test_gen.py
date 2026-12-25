@@ -3110,6 +3110,44 @@ class S3_CredentialsKeepTheTrustModel(unittest.TestCase):
         self.assertTrue(url.endswith("X-Amz-Signature=aeeed9bbccd4d02ee5c0109b86d86835f995330da4c265957d157751f604d404"), url)
 
 
+class R_StorageNames(unittest.TestCase):
+    """TT_CACHE_STORAGE_*: one set of names for every provider, turned into the names of the provider that the URL shows"""
+    URL = "https://abc.r2.cloudflarestorage.com/cache"
+
+    def lib(self, code, **env):
+        e = {k: v for k, v in os.environ.items() if not k.startswith(("TT_", "AWS_"))}
+        r = run("bash", "-uc", f'. "{REPO}/tt-cache/lib.sh"; tt_load_sas; {code}', env={**e, "TT_CACHE_S3_DEV_FILE": "/nonexistent", **env})
+        return r.stdout.strip()
+
+    def test_the_url_shows_the_provider(self):
+        where = 'echo "$TT_CACHE_ACTIVE_BACKEND $TT_CACHE_ENDPOINT $TT_CACHE_CONTAINER_NAME ${TT_CACHE_REGION:-}"'
+        self.assertEqual(self.lib(where, TT_CACHE_STORAGE_URL=self.URL + "/"), "s3 https://abc.r2.cloudflarestorage.com cache auto")
+        self.assertEqual(self.lib(where, TT_CACHE_STORAGE_URL="https://s3.eu-west-1.amazonaws.com/cache", TT_CACHE_STORAGE_REGION="eu-west-1"),
+                         "s3 https://s3.eu-west-1.amazonaws.com cache eu-west-1")
+        self.assertEqual(self.lib(where, TT_CACHE_STORAGE_URL="https://acc.blob.core.windows.net/cache"), "azure https://acc.blob.core.windows.net cache")
+        self.assertEqual(self.lib(where, TT_CACHE_STORAGE_URL="http://127.0.0.1:1/acc/cache", TT_CACHE_BACKEND="azure"), "azure http://127.0.0.1:1/acc cache")
+        self.assertEqual(self.lib(where, TT_CACHE_STORAGE_URL="https://abc.r2.cloudflarestorage.com").split()[0], "none", "no bucket in the URL")
+
+    def test_the_keys(self):
+        key = dict(TT_CACHE_STORAGE_URL=self.URL, TT_CACHE_STORAGE_KEY_ID="AK", TT_CACHE_STORAGE_KEY_SECRET="SK\n")
+        read = dict(TT_CACHE_STORAGE_READ_KEY_ID="RK", TT_CACHE_STORAGE_READ_KEY_SECRET="RS")
+        show = 'tt_sas_readonly && echo ro; tt_sas_field ak; echo; tt_sas_field sk'
+        self.assertEqual(self.lib(show, **key).split(), ["AK", "SK"])
+        self.assertEqual(self.lib("tt_load_sas_ro; " + show, **key, **read).split(), ["ro", "RK", "RS"])
+        self.assertEqual(self.lib(show, TT_CACHE_STORAGE_URL=self.URL, **read).split(), ["ro", "RK", "RS"], "a reader has only the read key")
+        forged = {**key, "TT_CACHE_STORAGE_KEY_SECRET": "SK\nTT_CACHE_S3_ACCESS=ro"}
+        self.assertNotIn("ro", self.lib(show, **forged).split(), "a value cannot say what the key may do")
+        self.assertEqual(self.lib('echo "$TT_CACHE_SAS"', TT_CACHE_STORAGE_URL="https://acc.blob.core.windows.net/cache",
+                                  TT_CACHE_STORAGE_KEY_SECRET="?sp=racwl&sig=x"), "sp=racwl&sig=x")
+
+    def test_no_second_name_reaches_the_environment_or_a_trace(self):
+        e = {k: v for k, v in os.environ.items() if not k.startswith("TT_")}
+        r = run("bash", "-xc", f'. "{REPO}/tt-cache/storage-names.sh"; env', env={**e, "TT_CACHE_STORAGE_URL": self.URL, "TT_CACHE_STORAGE_KEY_ID": "AK",
+                                                                                 "TT_CACHE_STORAGE_KEY_SECRET": "hush"})
+        self.assertEqual(r.stdout.count("hush"), 1)
+        self.assertNotIn("hush", r.stderr)
+
+
 class R_OldNames(unittest.TestCase):
     """the command was `tt` and its settings TT_*: a CI that still sets those keeps its cache, and hears about it"""
     def lib(self, code, **env):

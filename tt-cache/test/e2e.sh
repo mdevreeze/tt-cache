@@ -23,7 +23,7 @@ if [ "$BACKEND" = s3 ]; then
   RO=$'AWS_ACCESS_KEY_ID=AKIARO\nAWS_SECRET_ACCESS_KEY=dummyro+/secret\nTT_S3_ACCESS=ro'
   CRED=TT_CACHE_S3_CREDENTIALS CREDF=TT_CACHE_S3_CREDENTIALS_FILE ROCREDF=TT_CACHE_S3_CREDENTIALS_RO_FILE DEVF=TT_CACHE_S3_DEV_FILE EP=TT_CACHE_S3_ENDPOINT NAME="S3 credential"
 fi
-for v in "${!TT_CACHE_S3_@}" "${!AWS_@}"; do unset "$v"; done
+for v in "${!TT_CACHE_S3_@}" "${!TT_CACHE_STORAGE_@}" "${!AWS_@}"; do unset "$v"; done
 export TT_CACHE_BACKEND=$BACKEND TT_CACHE_S3_BUCKET=cache
 [ "${MOCK_R2:-}" != 1 ] || export TT_CACHE_S3_REGION=auto
 # only the suite's own dummy credentials, ever: the defaults (~/.config/turboturbo/dev.*, the RO fallback) point at files that do not exist

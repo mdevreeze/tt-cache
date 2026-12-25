@@ -67,7 +67,7 @@ fn target(env: &Env, backend: Backend) -> Result<Target, String> {
             let endpoint = env
                 .owned("TT_CACHE_AZURE_BLOB_ENDPOINT")
                 .or_else(|| env.get("TT_CACHE_AZURE_ACCOUNT").map(|account| format!("https://{account}.blob.core.windows.net")))
-                .ok_or("set TT_CACHE_AZURE_ACCOUNT or TT_CACHE_AZURE_BLOB_ENDPOINT to enable the remote cache")?;
+                .ok_or("set TT_CACHE_STORAGE_URL, TT_CACHE_AZURE_ACCOUNT or TT_CACHE_AZURE_BLOB_ENDPOINT to enable the remote cache")?;
             Target::azure(&endpoint, env.get("TT_CACHE_AZURE_CONTAINER").unwrap_or("cache")).map_err(|e| format!("azure: {e}"))
         }
         Backend::S3 => {
@@ -194,5 +194,47 @@ mod tests {
         assert!(run(&keys).err().unwrap().contains("no S3 credential"));
         let ci: Vec<_> = keys.into_iter().chain([("TT_CACHE_S3_ACCESS", "ro"), ("GITHUB_ACTIONS", "true")]).collect();
         assert!(run(&ci).is_ok());
+    }
+
+    const URL: (&str, &str) = ("TT_CACHE_STORAGE_URL", "https://abc.r2.cloudflarestorage.com/cache/");
+    const KEY: [(&str, &str); 2] = [("TT_CACHE_STORAGE_KEY_ID", "AK"), ("TT_CACHE_STORAGE_KEY_SECRET", "s\n")];
+    const READ_KEY: [(&str, &str); 2] = [("TT_CACHE_STORAGE_READ_KEY_ID", "RK"), ("TT_CACHE_STORAGE_READ_KEY_SECRET", "r")];
+
+    #[test]
+    fn the_general_names_find_the_provider() {
+        let access = run(&[URL, KEY[0], KEY[1], ASKED, CI]).unwrap();
+        assert!(access.writer.is_some());
+        assert_eq!(access.target, Target::s3(Some("https://abc.r2.cloudflarestorage.com"), "cache", None, None).unwrap());
+
+        let azure = ("TT_CACHE_STORAGE_URL", "https://acc.blob.core.windows.net/cache");
+        let access = run(&[azure, ("TT_CACHE_STORAGE_KEY_SECRET", "sp=racwl&sig=rw"), ASKED, CI]).unwrap();
+        assert!(access.writer.is_some());
+        assert_eq!(access.target, Target::azure("https://acc.blob.core.windows.net", "cache").unwrap());
+
+        let emulator = ("TT_CACHE_STORAGE_URL", "http://127.0.0.1:10000/account/cache");
+        let access = run(&[emulator, ("TT_CACHE_BACKEND", "azure"), ("TT_CACHE_STORAGE_READ_KEY_SECRET", "sp=rl&sig=ro")]).unwrap();
+        assert_eq!(access.target, Target::azure("http://127.0.0.1:10000/account", "cache").unwrap());
+    }
+
+    #[test]
+    fn the_general_names_keep_the_writer_rules() {
+        for pairs in [&[URL, READ_KEY[0], READ_KEY[1], ASKED, CI][..], &[URL, KEY[0], KEY[1], READ_KEY[0], READ_KEY[1]]] {
+            let access = run(pairs).unwrap();
+            assert!(access.writer.is_none() && !access.credential.can_write());
+        }
+        assert!(run(&[URL, KEY[0], KEY[1]]).err().unwrap().contains("no read-only"));
+        assert!(run(&[URL, ASKED, CI]).err().unwrap().contains("no S3 credential"));
+        assert!(run(&[("TT_CACHE_STORAGE_URL", "https://abc.r2.cloudflarestorage.com"), KEY[0], KEY[1]]).err().unwrap().contains("BUCKET"));
+        // a value cannot add a line that says what the key may do
+        let forged = [URL, KEY[0], ("TT_CACHE_STORAGE_KEY_SECRET", "s\nTT_CACHE_S3_ACCESS=ro")];
+        assert!(run(&forged).err().unwrap().contains("no read-only"));
+    }
+
+    #[test]
+    fn the_general_names_win() {
+        let old = [("TT_CACHE_S3_BUCKET", "old"), ("TT_CACHE_S3_CREDENTIALS", "AWS_ACCESS_KEY_ID=x\nAWS_SECRET_ACCESS_KEY=y\nTT_CACHE_S3_ACCESS=ro")];
+        let pairs: Vec<_> = old.into_iter().chain([URL, KEY[0], KEY[1], ASKED, CI]).collect();
+        let access = run(&pairs).unwrap();
+        assert!(access.writer.is_some() && matches!(access.target, Target::S3 { bucket, .. } if bucket == "cache"));
     }
 }

@@ -4,11 +4,14 @@
 
 # shellcheck source=old-names.sh
 . "$(dirname "${BASH_SOURCE[0]:-$0}")/old-names.sh"
+# shellcheck source=storage-names.sh
+. "$(dirname "${BASH_SOURCE[0]:-$0}")/storage-names.sh"
 
 tt_log() { echo "[tt-cache] $*" >&2; }
 tt_now_ms() { date +%s%3N; }
 
 # ---- backend ------------------------------------------------------------------------------
+# TT_CACHE_STORAGE_URL and its key names (storage-names.sh) work for both backends and are turned into the names below.
 # TT_CACHE_BACKEND=azure (default) | s3. Both keep the same names (<container or bucket>/<prefix>/<key>), checks and writer rules.
 #   azure  TT_CACHE_AZURE_ACCOUNT | TT_CACHE_AZURE_BLOB_ENDPOINT, TT_CACHE_AZURE_CONTAINER; credential: a SAS
 #   s3     TT_CACHE_S3_BUCKET (required), TT_CACHE_S3_REGION (else AWS_REGION, us-east-1), TT_CACHE_S3_ENDPOINT (S3-compatible servers); credential: an access key
@@ -21,7 +24,7 @@ case $TT_CACHE_ACTIVE_BACKEND in
     TT_CACHE_ENDPOINT=${TT_CACHE_AZURE_BLOB_ENDPOINT:-${TT_CACHE_AZURE_ACCOUNT:+https://$TT_CACHE_AZURE_ACCOUNT.blob.core.windows.net}}
     TT_CACHE_ENDPOINT=${TT_CACHE_ENDPOINT%/}
     if [ -z "$TT_CACHE_ENDPOINT" ]; then
-      tt_log "azure: set TT_CACHE_AZURE_ACCOUNT or TT_CACHE_AZURE_BLOB_ENDPOINT to enable the remote cache"
+      tt_log "azure: set TT_CACHE_STORAGE_URL, TT_CACHE_AZURE_ACCOUNT or TT_CACHE_AZURE_BLOB_ENDPOINT to enable the remote cache"
       TT_CACHE_ACTIVE_BACKEND=none
     fi
     TT_CACHE_CONTAINER_NAME=${TT_CACHE_AZURE_CONTAINER:-cache} ;;

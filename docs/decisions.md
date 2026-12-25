@@ -2,6 +2,18 @@
 
 One entry per decision, newest first. Each entry says what was decided, why, and what it changes. Superseded entries stay, marked as such.
 
+## 2026-12-25 · CI runs on our own cache
+
+Michael asked to use tt-cache in this repository's CI, with a bucket on Cloudflare R2. The test suites are the time in CI, not compiling, so each one is a
+Turborepo task whose result is stored: it is replayed while nothing it reads has changed ([ci/](../ci/AGENTS.md)). Every branch of this repository
+may write, because the merge to `main` should reuse what the pull request ran. Forks get no key. The suites use the cache service and
+sccache, not `tt-cache run`, which plans from project metadata and has no place for a script that tests the whole repository.
+
+## 2026-12-25 · One set of storage settings for every provider
+
+Michael does not want the names of a vendor in the setup. `TT_CACHE_STORAGE_URL`, `TT_CACHE_STORAGE_KEY_ID` and `TT_CACHE_STORAGE_KEY_SECRET` (and `READ_KEY` for
+the read-only key) replace the names per provider in the instructions, and the provider follows from the address. The older names keep working.
+
 ## 2026-12-25 · The Rust cache service replaces the Docker container and the reader
 
 First step of the Rust program (2026-12-23). `turbo-server.sh`, the `ducktors/turborepo-remote-cache` container and `turbo-reader.py` are gone: one
