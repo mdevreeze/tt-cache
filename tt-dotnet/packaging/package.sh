@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
-# Build the install package of tt-cache: tt-cache's own files plus the native .NET compile-cache library built from exactly those files.
+# Build the install package of tt-cache: tt-cache's own files plus its Rust program and the native .NET
+# compile-cache library, built from exactly those files.
 # Needs git and docker or podman.  Publishes nothing.  See README.md next to this script.
 #   package.sh [--ref <commit>] [--out <dir>] [--check-reproducible]
 set -euo pipefail
@@ -11,10 +12,10 @@ BUILD_IMAGE=quay.io/pypa/manylinux_2_28_x86_64@sha256:70ef1f19865cfe172f19bc340a
 RUST_VERSION=1.100.1
 RUSTUP_VERSION=1.29.4
 RUSTUP_SHA256=dd881cd289f588cae10e098b675fe77e2dc66cba7246a2ef2381f33a0f363c13          # rustup-init, x86_64-unknown-linux-gnu
-GLIBC_MAX=2.28                  # the newest glibc symbol version the library may refer to (the build image's own)
+GLIBC_MAX=2.28                  # the newest glibc symbol version the library and the program may refer to (the build image's own)
 PINS
 
-usage() { sed -n '2,4p' "${BASH_SOURCE[0]}" >&2; exit 2; }
+usage() { sed -n '2,5p' "${BASH_SOURCE[0]}" >&2; exit 2; }
 ref=HEAD out='' twice=''
 while [ $# -gt 0 ]; do
   case $1 in
@@ -42,7 +43,7 @@ work=$(mktemp -d "${TMPDIR:-/tmp}/tt-package.XXXXXX")
 trap 'rm -rf -- "$work"' EXIT
 mkdir "$work/src"
 # committed files only: what is in the working tree does not reach the package
-git -C "$repo" archive "$commit" bin tt-gen tt-cache tt-dotnet LICENSE | tar -x -C "$work/src"
+git -C "$repo" archive "$commit" bin crates tt-gen tt-cache tt-dotnet LICENSE | tar -x -C "$work/src"
 recipe=$work/src/tt-dotnet/packaging
 [ -f "$recipe/package.sh" ] && [ -f "$recipe/build.sh" ] \
   || { echo "package.sh: $commit has no packaging recipe" >&2; exit 1; }

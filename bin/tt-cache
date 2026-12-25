@@ -14,7 +14,7 @@
 # Env: TT_CACHE_BACKEND=azure (default) | s3 (TT_CACHE_S3_BUCKET, TT_CACHE_S3_REGION, TT_CACHE_S3_CREDENTIALS_FILE, ...: tt-cache/README.md)
 #      TT_CACHE_AZURE_SAS_FILE (default ~/.config/turboturbo/dev.sas), TT_CACHE_WRITE=1 (needs a SAS with 'w'), TT_CACHE_OFF=1 (local only)
 #      TT_CACHE_SAS_RO[_FILE]: the read-only SAS - CI needs it next to the write SAS (a run whose writes are disabled reads with it)
-#      TT_CACHE_BUDGET (10 s: sidecar + sccache start-up, shared), TT_CACHE_STORE_RESTORE_BUDGET (30 s, hard cap 30, 0 = skip the restores: ONE deadline for
+#      TT_CACHE_BUDGET (10 s: cache service + sccache start-up, shared), TT_CACHE_STORE_RESTORE_BUDGET (30 s, hard cap 30, 0 = skip the restores: ONE deadline for
 #      all store restores, run in parallel), TT_CACHE_BACKGROUND_SAVE_BUDGET (30 s; saves
 #      never change the exit code), TT_CACHE_AUTO_GEN=1 (regenerate .turboturbo/ when it is stale instead of refusing)
 #      TT_CACHE_DEV=0 (locally: build a .NET solution from clean outputs, as CI does, instead of keeping the existing bin/ and obj/),
@@ -66,13 +66,16 @@ python3 -I "$TT_CACHE_HOME/tt-gen/gen.py" --root "$ROOT" prerun || exit 2
 
 # 0a. Overlap a reader's startup with store restore, install and checks. A possible writer waits for clean-check.
 # Keep the token and shell exports in a pipe, never in a checkout file that an install script could replace.
+# The cache service is a Rust program: from the install package, or built in this checkout. Without it turbo runs on its local cache.
 STARTED_SERVER=0 SIDECAR_PID=
-unset TT_CACHE_DNCACHE_PRIVATE TT_CACHE_DNCACHE_SAS_FILE  # cleanup owns only paths created by this run
+SERVICE=$TT_CACHE_HOME/libexec/tt-cache
+[ -x "$SERVICE" ] || SERVICE=$TT_CACHE_HOME/crates/target/release/tt-cache
+[ -x "$SERVICE" ] || [ "${TT_CACHE_OFF:-0}" = 1 ] || echo "tt-cache run: the cache service is not built, so turbo uses its local cache only (cargo build --release --locked --manifest-path $TT_CACHE_HOME/crates/Cargo.toml)" >&2
+service() { [ ! -x "$SERVICE" ] || "$SERVICE" service "$@"; }
 sidecar_start() {
   local budget=${TT_CACHE_BUDGET:-10}
   SIDECAR_DEADLINE=$(( $(date +%s) + budget ))
-  exec {SIDECAR_FD}< <(TT_CACHE_OWNER_PID=$$ TT_CACHE_DEADLINE=$SIDECAR_DEADLINE timeout "$((budget + 2))" \
-    "$TT_CACHE_HOME/tt-cache/turbo-server.sh" start 2>"$GEN/state/turbo-server.log")
+  exec {SIDECAR_FD}< <(TT_CACHE_OWNER_PID=$$ TT_CACHE_DEADLINE=$SIDECAR_DEADLINE service start 2>"$GEN/state/turbo-server.log")
   SIDECAR_PID=$!
 }
 sidecar_collect() {
@@ -85,7 +88,7 @@ sidecar_collect() {
 }
 cleanup() {
   sidecar_collect
-  [ "$STARTED_SERVER" = 1 ] && TT_CACHE_SIDECAR_LOG="$GEN/state/turbo-server-errors.log" "$TT_CACHE_HOME/tt-cache/turbo-server.sh" stop >/dev/null 2>&1
+  [ "$STARTED_SERVER" = 1 ] && TT_CACHE_SIDECAR_LOG="$GEN/state/turbo-server-errors.log" service stop >/dev/null 2>&1
   [ -n "${TT_CACHE_DNCACHE_SAS_FILE:-}" ] && rm -f -- "$TT_CACHE_DNCACHE_SAS_FILE"
   [ -n "${TT_CACHE_DNCACHE_PRIVATE:-}" ] && rm -rf -- "$TT_CACHE_DNCACHE_PRIVATE"
   return 0
@@ -141,13 +144,13 @@ python3 -I "$TT_CACHE_HOME/tt-gen/gen.py" --root "$ROOT" taint || exit 2
 decide
 python3 -I "$TT_CACHE_HOME/tt-gen/gen.py" --root "$ROOT" clean-check; case $? in 0) ;; 10) export TT_CACHE_WRITE=0 ;; *) exit 2 ;; esac
 
-# 3b. caches: turbo remote sidecar (started in 0a, used only now), sccache (ONE short shared budget) - after the decisive checks
+# 3b. caches: the cache service for turbo (started in 0a, used only now), sccache (ONE short shared budget) - after the decisive checks
 mark "tt-cache: cache start-up"
 if [ "${TT_CACHE_OFF:-0}" != 1 ]; then
   [ -n "$SIDECAR_PID" ] || sidecar_start
   sidecar_collect
   export TT_CACHE_DEADLINE=$SIDECAR_DEADLINE
-  eval "$("$TT_CACHE_HOME/tt-cache/turbo-server.sh" env 2>/dev/null)"
+  eval "$(service env 2>/dev/null)"
   TT_CACHE_CHECKOUT=$(pwd -P); export TT_CACHE_CHECKOUT    # what the rust tasks remap to /tt
   # shellcheck disable=SC1091
   . "$TT_CACHE_HOME/tt-cache/sccache.env.sh"
@@ -190,7 +193,7 @@ if [ "$STARTED_SERVER" = 1 ] && [ "${TURBO_CACHE:-}" != local:rw ]; then
   if [ -s "$GEN/state/dry.json" ] || size_dry "$@"; then
     python3 -I -c 'import json,sys;[print(t["hash"]) for t in json.load(open(sys.argv[1])).get("tasks",[]) if t.get("hash")]' \
       "$GEN/state/dry.json" > "$GEN/state/planned-hashes.txt" 2>/dev/null || : > "$GEN/state/planned-hashes.txt"
-    eval "$("$TT_CACHE_HOME/tt-cache/turbo-server.sh" sizes "$GEN/state/planned-hashes.txt" 2>>"$GEN/state/turbo-server.log")"
+    eval "$(service sizes "$GEN/state/planned-hashes.txt" 2>>"$GEN/state/turbo-server.log")"
   fi
   unset TT_CACHE_SIZE_DEADLINE_MS
   echo "tt-cache: remote request timeout ${TURBO_REMOTE_CACHE_TIMEOUT:-?}s, upload ${TURBO_REMOTE_CACHE_UPLOAD_TIMEOUT:-?}s (sized in $(awk -v a="$TS" -v b="$(date +%s.%N)" 'BEGIN{printf "%.1f", b-a}')s)" >&2
@@ -271,7 +274,7 @@ T1=$(date +%s.%N)
 export TT_CACHE_WALL_SEC
 TT_CACHE_WALL_SEC=$(awk -v a="$T0" -v b="$T1" 'BEGIN{printf "%.2f", b-a}')
 # the EFFECTIVE cache mode (what turbo really ran with; a tripped breaker shows as local only), for the summary
-if [ "${TT_CACHE_OFF:-0}" = 1 ]; then echo off; else eval "$("$TT_CACHE_HOME/tt-cache/turbo-server.sh" env 2>/dev/null)"; echo "${TURBO_CACHE:-local:rw}"; fi \
+if [ "${TT_CACHE_OFF:-0}" = 1 ]; then echo off; else eval "$(service env 2>/dev/null)"; echo "${TURBO_CACHE:-local:rw}"; fi \
   > "$GEN/state/cache-mode"
 mark "tt-cache: summary"
 python3 -I "$TT_CACHE_HOME/tt-gen/summary.py" "$ROOT"

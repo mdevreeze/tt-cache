@@ -18,16 +18,21 @@ export RUSTFLAGS="--remap-path-prefix=$CARGO_HOME=/cargo --remap-path-prefix=/sr
 cargo fetch --quiet --locked --manifest-path /src/tt-dotnet/native/Cargo.toml
 "$py" -B -I /src/tt-gen/dncache.py native-build --out /tmp/native
 lib=/tmp/native/libtt_dncache_native.so
+cargo fetch --quiet --locked --manifest-path /src/crates/Cargo.toml
+cargo build --release --locked --offline --manifest-path /src/crates/Cargo.toml --target-dir /tmp/program
+program=/tmp/program/release/tt-cache
 
 # every version counts, the weak ones too: with a weak statx@GLIBC_2.28 the library fails an immediate-binding load on glibc 2.27
-glibc=$(objdump -T "$lib" | grep -oE 'GLIBC_[0-9]+(\.[0-9]+)+' | sed 's/GLIBC_//' | sort -uV | tail -n 1)
+glibc=$(objdump -T "$lib" "$program" | grep -oE 'GLIBC_[0-9]+(\.[0-9]+)+' | sed 's/GLIBC_//' | sort -uV | tail -n 1)
 [ -n "$glibc" ] && [ "$(printf '%s\n%s\n' "$glibc" "$GLIBC_MAX" | sort -V | tail -n 1)" = "$GLIBC_MAX" ] \
-  || { echo "build.sh: the library needs glibc ${glibc:-?}, newer than $GLIBC_MAX" >&2; exit 1; }
+  || { echo "build.sh: the package needs glibc ${glibc:-?}, newer than $GLIBC_MAX" >&2; exit 1; }
 
 name=turboturbo-${TT_CACHE_COMMIT:0:12}
 root=/tmp/stage/$name
 bundle=$root/tt-dotnet/prebuilt/$(uname -m)-linux
 mkdir -p "$root"
+mkdir "$root/libexec"
+cp "$program" "$root/libexec/tt-cache"
 cp -R /src/bin /src/tt-gen /src/tt-cache /src/tt-dotnet /src/LICENSE "$root/"
 # tt-dotnet/native stays: its sources are what the stamp is checked against, on every run
 rm -rf "$root"/tt-{gen,cache,dotnet}/test "$root/tt-dotnet/packaging"
@@ -35,8 +40,8 @@ find "$root" -name AGENTS.md -delete
 mkdir -p "$bundle"
 cp "$lib" /tmp/native/tt-dncache-native.json "$bundle/"
 
-# the licenses of what is linked into the library, from the sources and the toolchain that just built it
-"$py" -B -I /notices.py /src/tt-dotnet/native/Cargo.toml "$root"
+# the licenses of what is linked into the library and the program, from the sources and the toolchain that just built it
+"$py" -B -I /notices.py "$root" /src/tt-dotnet/native/Cargo.toml /src/crates/tt-cache/Cargo.toml
 
 # the check tt-cache itself makes before it loads the library, from the packaged files
 "$py" -B -I - "$root" "$bundle" <<'PY'
@@ -51,7 +56,7 @@ PY
 GLIBC=$glibc "$py" -B -I - "$bundle/tt-dncache-native.json" > "$root/PACKAGE.json" <<'PY'
 import json, os, sys
 stamp = json.load(open(sys.argv[1]))
-print(json.dumps({"commit": os.environ["TT_CACHE_COMMIT"], "native": stamp, "native_needs_glibc": os.environ["GLIBC"],
+print(json.dumps({"commit": os.environ["TT_CACHE_COMMIT"], "native": stamp, "needs_glibc": os.environ["GLIBC"],
                   "rust": os.environ["RUST_VERSION"], "build_image": os.environ["BUILD_IMAGE"]}, indent=2))
 PY
 cat "$root/PACKAGE.json" >&2

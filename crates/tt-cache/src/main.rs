@@ -1,0 +1,29 @@
+//! `tt-cache`: for now only its cache service. `bin/tt-cache` still plans and runs, and calls this program.
+//!
+//! A cache that cannot be used is a warning, never a failed build: `start`, `stop`, `env` and `sizes` always succeed.
+
+mod access;
+mod env;
+mod job;
+mod service;
+
+use std::process::ExitCode;
+
+const USAGE: &str = "usage: tt-cache service start|stop|env|sizes <hash-file>";
+
+#[tokio::main]
+async fn main() -> ExitCode {
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    match args.iter().map(String::as_str).collect::<Vec<_>>()[..] {
+        ["service", "start"] => service::start(&env::Env::read()),
+        ["service", "serve"] => service::serve().await,
+        ["service", "stop"] => service::stop(&env::Env::read()),
+        ["service", "env"] => service::env(&env::Env::read()),
+        ["service", "sizes", file] => service::sizes(&env::Env::read(), file.as_ref()).await,
+        _ => {
+            eprintln!("{USAGE}");
+            return ExitCode::from(2);
+        }
+    }
+    ExitCode::SUCCESS
+}

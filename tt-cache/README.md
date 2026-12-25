@@ -6,7 +6,7 @@ Every script is **fail-soft**: unreachable storage, missing/expired/read-only SA
 
 | Layer | Script | Blob prefix |
 |---|---|---|
-| Turbo remote cache | `turbo-server.sh start\|stop` (upstream `ducktors/turborepo-remote-cache` 3.0.4 pinned by digest, per-job sidecar on a random loopback port; without Docker `turbo-reader.py`, read-only) | `turbo/<hash>` |
+| Turbo remote cache | the cache service, `tt-cache service start\|stop` (Rust, [crates/](../crates/)): a process of its own on a random loopback port | `turbo/<hash>` |
 | Rust compiles | `. tt-cache/sccache.env.sh` (sccache pinned **0.21.0**; `install-sccache.sh` = sha256-verified download) | `sccache/` |
 | pnpm / uv / nuget stores | `store.sh restore\|save\|bench <tool> <lockfile...>` | `<tool>/<key>.tar.zst` |
 | .NET compile outputs (solution mode, per project/TFM) | `dncache.env.sh` (sourced by `bin/tt-cache`), `dncache-save.sh` (CI writer upload); MSBuild side: `tt-gen/dncache.py` + `tt-dotnet/TtCompileCache.cs` | `dotnet/<key>.zip` |
@@ -89,45 +89,46 @@ supports in part; and an upload refused with 429 (R2 takes one write per second 
 ## Usage
 ```sh
 export TT_CACHE_AZURE_SAS_FILE=~/.config/turboturbo/dev.sas        # CI: ci.sas + TT_CACHE_WRITE=1
-eval "$(tt-cache/turbo-server.sh start)"                      # exports TURBO_API/TOKEN/TEAM/CACHE/timeouts + TT_CACHE_TURBO_NAME
+service=crates/target/release/tt-cache                        # in the install package: libexec/tt-cache
+eval "$($service service start)"                              # exports TURBO_API/TOKEN/TEAM/CACHE/timeouts + TT_CACHE_TURBO_NAME
 . tt-cache/sccache.env.sh                                     # safe under set -e; always returns 0
 eval "$(tt-cache/store.sh restore pnpm pnpm-lock.yaml)"       # exports npm_config_store_dir / UV_CACHE_DIR / NUGET_PACKAGES
 eval "$(tt-cache/store.sh restore uv   py/analytics/uv.lock)"
 eval "$(tt-cache/store.sh restore nuget dotnet/App/packages.lock.json dotnet/Lib/packages.lock.json)"
 # ... build ...   (CI only, see "Saving off the critical path"; save from this same environment)
-tt-cache/turbo-server.sh stop
+$service service stop
 ```
 
 ### turbo
-- The sidecar is a *writer* only when `TT_CACHE_WRITE=1` and the SAS has `w`. Otherwise `start` prints `TURBO_CACHE=remote:r,local:rw`, so turbo
-  reads the remote cache but never uploads — even with an RW SAS (verified: RW SAS without the flag => 0 new blobs; control without
-  `TURBO_CACHE` => uploads). Do not pass `--cache=` on the turbo command line (it overrides the env var).
-- **Without Docker** (no CLI, no daemon, or the image cannot be pulled) `start` serves turbo with [turbo-reader.py](turbo-reader.py), a loopback
-  process that needs only python3. It reads the same blobs, on Azure and on S3, and has no code that writes: an upload gets 403. It only ever gets a read-only
-  SAS, over a pipe, so the SAS is in no command line and no environment. A trusted CI writer without Docker reads through it too, uploads no turbo artifacts and
-  says so. `TT_CACHE_TURBO_SERVER=docker` or `reader` picks one; the default is `auto`. `stop`, the watchdog and the breaker treat both alike.
-- Container name, host port (docker-assigned) and `TURBO_TOKEN` are random per `start`; concurrent jobs never collide. `stop` uses `TT_CACHE_TURBO_NAME`.
+- [The cache service](../crates/) serves turbo on loopback, on Azure and on S3, without Docker. It alone holds the storage credential, which
+  it gets over a pipe, so the credential is in no command line and not in its environment. Every start has its own port and token.
+- **It is not in the checkout as a binary.** The [install package](../tt-dotnet/packaging/README.md) has it. In a checkout, build it once with
+  `cargo build --release --locked --manifest-path crates/Cargo.toml`. Without it, `tt-cache run` says so and turbo uses its local cache only.
+- It is a *writer* only when `TT_CACHE_WRITE=1`, the run is trusted CI and the credential may write. Otherwise it takes the read-only credential, or
+  does not start when there is none, prints `TURBO_CACHE=remote:r,local:rw` and answers an upload with 403. Do not pass `--cache=` on the turbo
+  command line (it overrides the env var).
+- An upload waits in a private file until it is complete, then goes to the storage with its SHA-256. A download is checked against it: the last
+  part is held back until the checksum is right, so turbo never gets a damaged artifact whole. Artifacts from before the service have no checksum and are passed on as they are.
+- Limit per artifact: `TT_CACHE_REMOTE_BODY_LIMIT` (bytes, default 2 GiB).
 - Keep secrets out of turbo's hash/artifacts: `.env*` must be neither an input nor an output. In `turbo.json`:
   `"globalDependencies": []` (do not list `.env*`), per task `"inputs": ["$TURBO_DEFAULT$", "!.env*", "!**/.env*"]` and
   `"outputs": ["dist/**", "!**/.env*", "!**/*.pem", "!**/*.key"]`; pass env via `env`/`passThroughEnv`, never by globbing the file.
   The turbo remote cache is **developer-readable**: anything a task output glob matches is published.
 
 ### Mid-build outage — timeouts, breaker, measured worst case
-- `store.sh`/`sccache.env.sh`/`turbo-server.sh start`: connect timeout 5 s, transfers abort when slower than 100 KB/s for 8 s (`TT_CACHE_SPEED_*`),
+- `store.sh`/`sccache.env.sh`: connect timeout 5 s, transfers abort when slower than 100 KB/s for 8 s (`TT_CACHE_SPEED_*`),
   absolute cap 600 s. **Circuit breaker**: the first outage-like failure (000/5xx/401/403/429) writes `remote-down` in the job temp dir
   (`$RUNNER_TEMP/tt-cache`, else `$TMPDIR/tt-cache-$UID`; expires after 600 s); all later cache calls in the job skip the remote at once
   (measured: first failing call 5.1 s, second **0.02 s**; a stalled download aborted after 4 s with `TT_CACHE_SPEED_TIME=4`).
-- docker is bounded: `run` 60 s, `rm` 15 s, readiness 10 s, probes 5 s.
-- turbo has no breaker of its own, and ONE request timeout per run that covers a whole download. tt-cache sizes it: `tt-cache run` HEADs the
-  planned task hashes (`turbo-server.sh sizes`, <= 5 s) and sets 3 s + largest planned hit / 4 MiB/s (cap 600; only lookups or small
+- The cache service: connect timeout 5 s, 10 s without a byte ends a transfer, and one probe (at most 5 s, `TT_CACHE_PROBE_TIME`) before it starts.
+- turbo has no breaker of its own, and ONE request timeout per run that covers a whole download. tt-cache sizes it: `tt-cache run` asks the
+  service for the sizes of the planned artifacts (`service sizes`, one deadline for all) and sets 3 s + largest planned hit / 4 MiB/s (cap 600; only lookups or small
   hits => 3 s); uploads (writer only) 15 s + max(largest hit, 1 GiB hint) / 4 MiB/s. Fixed overrides: `TT_CACHE_REMOTE_CACHE_TIMEOUT`,
   `TT_CACHE_REMOTE_CACHE_UPLOAD_TIMEOUT`. Slower transfers fail and the task builds (fail-soft). Lower than ~2 s turns
-  hits of large artifacts into misses (40 MB artifact: 1 s => miss, 2 s => hit in 2.1 s on this link). Measured with the account blackholed
-  *after* sidecar start (3 independent tasks, 1 at a time): turbo gives up on the remote itself after ~3 tasks — 3 tasks 20.2 s, 11 tasks 20.4 s
-  (timeout 1 s: 12.2 s; 5 s: 28.2 s for 3 tasks). A **watchdog** (on by default, `TT_CACHE_TURBO_WATCHDOG=0` to disable) probes every 3 s and
-  removes the sidecar after 2 failures, which trips the job breaker and makes turbo's requests fail instantly: 11 tasks 10.4 s.
-  **Remaining worst case: ~10 s (watchdog) to ~20 s (without) per `turbo run` invocation**, plus up to the upload timeout (15 s) at the end of
-  a writer run.  After the breaker is open, later `turbo-server.sh start` calls in the job start nothing, so later `turbo run`s are local-only at no cost.
+  hits of large artifacts into misses (40 MB artifact: 1 s => miss, 2 s => hit in 2.1 s on this link).
+- After two failures in a row, of requests or of the probe it sends every 3 s (`TT_CACHE_WATCHDOG_INTERVAL`; `TT_CACHE_TURBO_WATCHDOG=0` turns the
+  probe off), the service opens the breaker and stops asking the storage. It keeps running and answers every lookup with a miss at once, so turbo
+  builds and goes on with its local cache. Later starts in the job start nothing.
 
 ## store.sh
 - **Key** = first 32 hex of sha256 over a framed manifest + `-<os>-<arch>`. Manifest lines (tab separated): `lock <repo-relative path> <sha256>`

@@ -1053,12 +1053,6 @@ class R5_9_BenchAndE2E(unittest.TestCase):
         self.assertEqual(sorted(x.name for x in dst.iterdir()), ["a.txt", "link"])
         self.assertTrue((dst / "link").is_symlink())
 
-    def test_e2e_never_asserts_on_containers_host_wide(self):
-        text = (REPO / "tt-cache/test/e2e.sh").read_text()
-        self.assertNotIn("docker ps", text)
-        self.assertIn("TT_CACHE_E2E_STARTED", text)
-
-
 
 # ------------------------------------------------------------------------------------------------ review round 3
 def roots(ctx, pdir, files):
@@ -2643,26 +2637,6 @@ class P3_AndroidEnv(unittest.TestCase):
                 os.environ.update(env)
 
 
-class P3_SidecarBodyLimit(unittest.TestCase):
-    def test_the_sidecar_accepts_artifacts_larger_than_the_image_default(self):
-        src = (REPO / "tt-cache" / "turbo-server.sh").read_text()
-        self.assertIn('BODY=${TT_CACHE_REMOTE_BODY_LIMIT:-2147483648}', src)
-        self.assertIn('-e BODY_LIMIT="$BODY"', src)
-
-
-class P3_SidecarErrorLog(unittest.TestCase):
-    def test_kept_sidecar_errors_never_carry_a_sas_or_token(self):
-        src = (REPO / "tt-cache" / "turbo-server.sh").read_text()
-        cmd = re.search(r"\| (sed -E -e .*?)\\\n\s+\| cut", src, re.S).group(1).replace("\\\n", " ")
-        line = ('{"level":50,"url":"https://a/cache/x?sv=1&sig=S1G&se=2","authorization":"Bearer T0K",'
-                '"c":"BlobEndpoint=b;SharedAccessSignature=sv=1&sig=S2G","h":"Bearer T1K"}')
-        out = subprocess.run(["bash", "-c", cmd], input=line, capture_output=True, text=True).stdout
-        for v in ("S1G", "T0K", "S2G", "T1K"):
-            self.assertNotIn(v, out)
-        self.assertIn('"level":50', out)
-        self.assertIn('TT_CACHE_SIDECAR_LOG="$GEN/state/turbo-server-errors.log"', (REPO / "bin" / "tt-cache").read_text())
-
-
 # ------------------------------------------------------------------------------------------ round 4 pilot review (findings 1-9)
 APP_ON_SVC = NETLIB % ("", '<ItemGroup><ProjectReference Include="../Svc/Svc.csproj" /></ItemGroup>')
 
@@ -3021,40 +2995,6 @@ class F7_SizingDeadline(unittest.TestCase):
         self.assertIn("TT_CACHE_SIZE_DEADLINE_MS", sz)
         self.assertIn('timeout "$SB"', sz, "the sizing dry run shares the deadline (was 120 s)")
         self.assertNotIn("dry_run \"$@\"", sz)
-        ts = (REPO / "tt-cache/turbo-server.sh").read_text()
-        self.assertNotIn("$((n % 16)) = 0", ts, "no per-batch budget")
-
-
-    def sizes(self, curl, tr=None, budget="1", n=5):
-        td = Path(tempfile.mkdtemp(prefix="tt-sizes-"))
-        self.addCleanup(shutil.rmtree, td, True)
-        (td / "bin").mkdir()
-        (td / "bin/curl").write_text("#!/bin/bash\n" + curl)
-        if tr:
-            (td / "bin/tr").write_text("#!/bin/bash\n" + tr)
-        for f in (td / "bin").iterdir():
-            f.chmod(0o755)
-        hf = td / "hashes"
-        hf.write_text("".join(f"{i:016x}\n" for i in range(n)))
-        env = {k: v for k, v in os.environ.items() if not k.startswith(("TT_", "TURBO_"))}
-        env.update(PATH=f"{td / 'bin'}:{os.environ['PATH']}", TT_CACHE_AZURE_SAS="sv=1&sp=rl&sig=x", TT_CACHE_JOB_DIR=str(td / "job"),
-                   TT_CACHE_SIZE_BUDGET=budget, TT_CACHE_AZURE_BLOB_ENDPOINT="http://127.0.0.1:9")
-        t0 = time.monotonic()
-        r = run("bash", str(REPO / "tt-cache/turbo-server.sh"), "sizes", str(hf), env=env)
-        return r, time.monotonic() - t0
-
-    def test_parsing_the_responses_shares_the_deadline(self):
-        # review #7: response parsing after the HEAD wait had no deadline
-        head = 'o=; while [ $# -gt 0 ]; do [ "$1" = -o ] && o=$2; shift; done; printf "Content-Length: 10\\r\\n" > "$o"; printf 200\n'
-        r, el = self.sizes(head, tr="sleep 0.8; exec /usr/bin/tr \"$@\"\n")
-        self.assertLess(el, 2.5, r.stderr)
-        self.assertNotIn("TURBO_REMOTE_CACHE_TIMEOUT", r.stdout)
-        self.assertIn("deadline reached while reading", r.stderr)
-
-    def test_a_stalled_head_without_headers_is_silent(self):
-        r, _ = self.sizes('printf 200\n', budget="5", n=2)        # a code, but no .hdr written
-        self.assertNotIn("No such file", r.stderr)
-        self.assertIn("TURBO_REMOTE_CACHE_TIMEOUT", r.stdout)
 
 
 class T10_DotnetBuildsDoNotEmbedTheCommit(unittest.TestCase):
@@ -3101,8 +3041,7 @@ class F8_WritesNeedTrustedCI(unittest.TestCase):
         self.assertTrue(self.trusted(**gh, GITHUB_EVENT_PATH=ev("o/r", "o/r", False)))
         self.assertFalse(self.trusted(TF_BUILD="True", BUILD_REASON="PullRequest"), "ADO PR without the fork flag")
         self.assertTrue(self.trusted(TF_BUILD="True", BUILD_REASON="PullRequest", SYSTEM_PULLREQUEST_ISFORK="False"))
-        for f in ("turbo-server.sh", "sccache.env.sh"):
-            self.assertNotIn('"${TT_CACHE_WRITE:-0}" = 1 ] && tt_sas_can_write', (REPO / "tt-cache" / f).read_text(), f)
+        self.assertNotIn('"${TT_CACHE_WRITE:-0}" = 1 ] && tt_sas_can_write', (REPO / "tt-cache/sccache.env.sh").read_text())
         self.assertIn("tt_trusted_ci", (REPO / "tt-cache/store.sh").read_text())
 
 
@@ -3417,13 +3356,6 @@ class R6_5_EffectiveCacheMode(unittest.TestCase):
         self.assertIn("not a writer", self.line("remote:r,local:rw", wanted=True, clean=True))
         self.assertIn("remote reads OFF", self.line("local:rw", wanted=True, clean=False))
         self.assertIn('> "$GEN/state/cache-mode"', BIN.read_text())
-
-    def test_disabled_writes_fall_back_to_the_read_sas(self):
-        # writes off (clean check) + a RW SAS + a RO SAS: the sidecar starts read-only with the RO SAS (e2e.sh covers the container and turbo-reader.py)
-        src = (REPO / "tt-cache/turbo-server.sh").read_text()
-        self.assertIn('if [ "$writer" = 0 ]; then read_only_sas || exit 0; fi', src)
-        self.assertIn("writer=0; read_only_sas || exit 0", src)        # a writer whose container cannot run
-        self.assertIn("tt_load_sas_ro", src)
 
 
 class R7_ReviewShouldFixes(unittest.TestCase):
@@ -5670,10 +5602,11 @@ class P5_SidecarStartsEarly(unittest.TestCase):
         self.addCleanup(td.cleanup)
         d = Path(td.name)
         log = d / "calls"
-        fake = d / "turbo-server.sh"
+        fake = d / "libexec/tt-cache"
+        fake.parent.mkdir()
         fake.write_text(f'''#!/usr/bin/env bash
-echo "$1 ${{TT_CACHE_WRITE:-0}} ${{TT_CACHE_TURBO_NAME:-}}" >> {log}
-case $1 in start) w=${{TT_CACHE_WRITE:-0}}; c=remote:r,local:rw; [ "$w" = 1 ] && c=remote:rw,local:rw
+echo "$2 ${{TT_CACHE_WRITE:-0}} ${{TT_CACHE_TURBO_NAME:-}}" >> {log}
+case $2 in start) w=${{TT_CACHE_WRITE:-0}}; c=remote:r,local:rw; [ "$w" = 1 ] && c=remote:rw,local:rw
   echo "export TURBO_CACHE=$c"; echo "export TT_CACHE_TURBO_NAME=n$w" ;; esac
 ''')
         fake.chmod(0o755)
@@ -5684,7 +5617,6 @@ case $1 in start) w=${{TT_CACHE_WRITE:-0}}; c=remote:r,local:rw; [ "$w" = 1 ] &&
         e = t.index("  export TT_CACHE_DEADLINE=", c)
         body = (t[a:b] + 'echo "CHECK $SIDECAR_PID"\n[ "$REVOKE" = 1 ] && export TT_CACHE_WRITE=0\n'
                 + t[c:e] + 'echo "USE $TURBO_CACHE $TT_CACHE_TURBO_NAME"\n')
-        body = body.replace('"$TT_CACHE_HOME/tt-cache/turbo-server.sh"', f'"{fake}"')
         (d / "gen/state").mkdir(parents=True)
         for writer, revoke in (("0", "0"), ("1", "0"), ("1", "1")):
             with self.subTest(writer=writer, revoke=revoke):
@@ -5692,7 +5624,7 @@ case $1 in start) w=${{TT_CACHE_WRITE:-0}}; c=remote:r,local:rw; [ "$w" = 1 ] &&
                 w = "0" if revoke == "1" else writer
                 cache = "remote:rw" if w == "1" else "remote:r"
                 r = run("bash", "-uc", "GEN=" + str(d / "gen") + "\n" + body,
-                        env=dict(os.environ, TT_CACHE_WRITE=writer, REVOKE=revoke, TT_CACHE_HOME=str(REPO)))
+                        env=dict(os.environ, TT_CACHE_WRITE=writer, REVOKE=revoke, TT_CACHE_HOME=td.name))
                 self.assertEqual(r.returncode, 0, r.stderr)
                 self.assertRegex(r.stdout, r"CHECK [0-9]+\n" if writer == "0" else "CHECK \n")
                 self.assertIn(f"USE {cache},local:rw n{w}", r.stdout)

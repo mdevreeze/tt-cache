@@ -2,6 +2,14 @@
 
 One entry per decision, newest first. Each entry says what was decided, why, and what it changes. Superseded entries stay, marked as such.
 
+## 2026-12-25 · The Rust cache service replaces the Docker container and the reader
+
+First step of the Rust program (2026-12-23). `turbo-server.sh`, the `ducktors/turborepo-remote-cache` container and `turbo-reader.py` are gone: one
+service in [crates/](../crates/AGENTS.md) reads and, in trusted CI, writes Turborepo's artifacts on Azure and S3, without Docker. It replaces the
+read-only reader of the entry "Share results between folders". The stored artifacts keep their names, and new ones have a checksum. The program is built, not
+committed: it is in the install package, and a checkout without it uses Turborepo's local cache only. `tokio`, `reqwest` and `axum` are used, and
+our own S3 signer in place of the cloud SDKs.
+
 ## 2026-12-25 · Work continues in a public repository, without the old history
 
 Michael asked for a new public repository called `tt-cache` that starts from the current files. The earlier commits refer to private codebases,
