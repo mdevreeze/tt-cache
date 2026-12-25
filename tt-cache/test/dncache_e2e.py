@@ -1505,7 +1505,7 @@ def dev_reuse_edits(fx: Fx, d: Dev, tt, same, one, ext):
 
 
 def dev_reuse_others(fx: Fx, d: Dev, tt, same, one, ext):
-    # a remote that fails trips the breaker for one run, not for the life of the process
+    # a remote that fails twice counts as down for one run, not for the life of the process
     from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
     import threading
     asked = []
@@ -1515,7 +1515,7 @@ def dev_reuse_others(fx: Fx, d: Dev, tt, same, one, ext):
             dotnet = "/dotnet/" in self.path
             if dotnet:
                 asked.append(self.path.split("?")[0])
-            self.send_response(500 if dotnet else 404)
+            self.send_response(500 if dotnet else 200 if "comp=list" in self.path else 404)      # the storage is up when the run starts
             self.send_header("Content-Length", "0")
             self.end_headers()
         do_HEAD = do_GET
@@ -1532,7 +1532,7 @@ def dev_reuse_others(fx: Fx, d: Dev, tt, same, one, ext):
         fx.edit("Core/Calc.cs", "=> 40" if n == 1 else "=> 51", f"=> {50 + n}")
         asked.clear()
         r = tt(TT_CACHE_STORAGE_READ_KEY_SECRET=sas, TT_CACHE_JOB_DIR=str(job), TT_CACHE_STORAGE_URL=f"http://127.0.0.1:{srv.server_port}/cache")
-        same(f"failing remote, run {n}: asked once, then compiled", r, r[1] == 1 and len(asked) == 1)
+        same(f"failing remote, run {n}: asked for both keys of the project, then compiled", r, r[1] == 1 and len(asked) == 2)
     srv.shutdown()
     d.git("reset", "-q", "--hard")
     tt()
