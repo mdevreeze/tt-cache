@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Runs a test suite of this repository through its own cache: Turborepo asks the tt-cache service, which reads and writes the shared storage.
-#   suite.sh lookup <suite>     install Turborepo, then replay the result if the cache has it, else say so. Needs no test toolchain
+#   suite.sh lookup <suite>     replay the result if the cache has it, else say so. Needs no test toolchain
 #   suite.sh run <suite>        run the suite (or replay it) and store the result if it passed
 # TT_CACHE_STORAGE_*: the storage and its key (tt-cache/README.md). Without them, or when the storage is down, the suite just runs.
 # TT_CACHE_CI_SERVICE: the service program. TT_CACHE_CI_FRESH=true: ignore stored results and replace them.
@@ -15,7 +15,7 @@ turbo() { ./node_modules/turbo/bin/turbo "$@"; }
 output() { echo "$1" >> "${GITHUB_OUTPUT:-/dev/null}"; }
 summary() { echo "- **$suite**${LABEL:+ ($LABEL)}: $1" >> "${GITHUB_STEP_SUMMARY:-/dev/null}"; }
 
-[ "$mode" = run ] || npm ci --no-fund --no-audit --loglevel=error || exit 1
+[ -x node_modules/turbo/bin/turbo ] || npm ci --no-fund --no-audit --loglevel=error || exit 1
 service=${TT_CACHE_CI_SERVICE:-$here/../crates/target/release/tt-cache}
 trap '[ -z "${TT_CACHE_TURBO_NAME:-}" ] || "$service" service stop >/dev/null 2>&1' EXIT
 export TT_CACHE_WRITE=1       # counts only in a trusted CI run and with a key that may write
@@ -54,7 +54,7 @@ fi
 rm -f "$plan" "$plan.all" "$plan.covered"
 force=(); [ "${TT_CACHE_CI_FRESH:-}" != true ] || force=(--force)
 SECONDS=0
-turbo run "$suite" --output-logs=full "${force[@]}"; rc=$?
+turbo run "$suite" --output-logs=full --log-order=stream "${force[@]}"; rc=$?
 if [ "$rc" = 0 ]; then summary "ran in $SECONDS s"; else summary "failed after $SECONDS s"; fi
 if [ "$suite" = rust ] && [ "${RUSTC_WRAPPER:-}" = sccache ]; then sccache --show-stats; sccache --stop-server >/dev/null 2>&1; fi
 exit "$rc"

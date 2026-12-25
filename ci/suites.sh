@@ -3,8 +3,11 @@
 # (turbo.json) changed. A test that is skipped because something is missing fails the suite: a skip must not look like a pass.
 set -uo pipefail
 cd "$(dirname "${BASH_SOURCE[0]}")/.." || exit 1
-for v in "${!npm_@}"; do unset "$v"; done          # npm's own settings are not for the package managers under test
+# npm's own settings are not for the package managers under test. Turborepo passes on its TURBO_*: a Turborepo that a test starts would
+# read and write the real shared cache with them
+for v in "${!npm_@}" "${!TURBO_@}"; do unset "$v"; done
 log=$(mktemp) || exit 1; trap 'rm -f "$log"' EXIT
+if env | grep -E '^(TT_CACHE_(STORAGE|S3|AZURE|SAS)|AWS_|TURBO_)' | cut -d= -f1 | grep .; then echo '::error::a test would see the settings of the real cache'; exit 1; fi
 no_skips() { # <pattern> <what>
   ! grep -E "$1" "$log" || { echo "::error::$2 skipped tests, see above"; return 1; }
 }
