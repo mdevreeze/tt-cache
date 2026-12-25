@@ -22,9 +22,9 @@
 //   Nothing is remembered from one build to the next: developer mode runs in MSBuild processes that outlive the build (node reuse, the
 //   MSBuild server) and that serve plain builds and other checkouts too.  Everything a task remembers is in BuildState; no mutable statics.
 //
-// Fail-soft: any problem -> a normal compile.  The remote is read with a read-only SAS or S3 key from a file (never from the environment), with
-// short timeouts and the job's circuit breaker (lib.sh's remote-down marker).  Events (hits, misses, compiles, reasons) are appended
-// to <State>/events/<pid>.log for the tt-cache summary.
+// Fail-soft: any problem -> a normal compile.  The remote is tt-cache's cache service on this computer (crates/), which holds the storage key and
+// only lets a build read; the token for it comes from a file, never from the environment.  Events (hits, misses, compiles, reasons) are
+// appended to <State>/events/<pid>.log for the tt-cache summary.
 using System;
 using System.Collections;
 using System.Collections.Generic;
@@ -33,6 +33,7 @@ using System.IO.Compression;
 using System.Linq;
 using System.Net;
 using System.Net.Http;
+using System.Net.Http.Headers;
 using System.Reflection;
 using System.Reflection.Metadata;
 using System.Reflection.PortableExecutable;
@@ -104,14 +105,14 @@ internal static class Shared
 
 // what the tasks remember during ONE build in one MSBuild process.  MSBuild owns its lifetime: registered for the build, disposed at its
 // end (also after a failed one), so the next build in a reused process starts with nothing: no digest of a file that changed without
-// changing size or time, no list of tracked files, SAS or tripped breaker of another run or checkout
+// changing size or time, no list of tracked files, token or remote that was down of another run or checkout
 internal sealed class BuildState : IDisposable
 {
     private static readonly object Gate = new();
 
     public readonly BuildDigests Digests = new();
     public HttpClient? Http;
-    public string? Sas;
+    public string? Token;
     public bool RemoteDown;
     public readonly Dictionary<string, Dictionary<string, (long, long, byte[])>> Late = new();     // per node: path -> length, time, digest
     public readonly Dictionary<string, Native?> Libraries = new(StringComparer.Ordinal);      // null = did not load
@@ -1747,8 +1748,7 @@ public sealed class Restore : BuildTask
     [Required] public string Local { get; set; } = "";
     public string State { get; set; } = "";
     public string Remote { get; set; } = "";
-    public string SasFile { get; set; } = "";
-    public string JobDir { get; set; } = "";
+    public string TokenFile { get; set; } = "";
     public string Uncached { get; set; } = "";
     public string Replace { get; set; } = "";           // developer mode: the list of the user's own files (see UserFiles); "" = replace nothing
     public bool UpToDate { get; set; }                  // MSBuild skipped CoreCompile: only counted
@@ -1951,69 +1951,24 @@ public sealed class Restore : BuildTask
         try { Shared.AtomicWrite(Shared.EntryPath(Local, key), s => s.Write(data)); } catch (Exception) { }
     }
 
-    private string MarkerPath() => string.IsNullOrEmpty(JobDir) ? "" : Path.Combine(JobDir, "remote-down");
-
-    private bool BreakerOpen()
-    {
-        if (Build.RemoteDown)
-            return true;
-        string m = MarkerPath();
-        try
-        {
-            if (m != "" && File.Exists(m) && long.TryParse(File.ReadAllText(m).Trim(), out long ts)
-                && DateTimeOffset.UtcNow.ToUnixTimeSeconds() - ts < 600)
-                return Build.RemoteDown = true;
-        }
-        catch (Exception)
-        {
-        }
-        return false;
-    }
-
-    private void Trip()
-    {
-        Build.RemoteDown = true;
-        string m = MarkerPath();
-        try { if (m != "") File.WriteAllText(m, DateTimeOffset.UtcNow.ToUnixTimeSeconds().ToString()); } catch (Exception) { }
-    }
-
-    // The URL that reads one entry.  Azure: the SAS as it is.  S3 (tt-cache/lib.sh wrote key id, secret, token and region as ak, sk, st, rg):
-    // a presigned GET (Signature Version 4), the same as tt-cache/s3sign.py makes
-    internal static Uri RemoteUrl(string url, string credential, DateTime? now = null)
-    {
-        var f = credential.Split('&').Select(p => p.Split('=', 2)).Where(p => p.Length == 2).GroupBy(p => p[0]).ToDictionary(g => g.Key, g => g.First()[1]);
-        if (!f.TryGetValue("ak", out var id) || !f.TryGetValue("sk", out var secret) || !f.TryGetValue("rg", out var region))
-            return new Uri($"{url}?{credential}");
-        var uri = new Uri(url);
-        string stamp = (now ?? DateTime.UtcNow).ToString("yyyyMMdd'T'HHmmss'Z'", System.Globalization.CultureInfo.InvariantCulture);
-        string scope = $"{stamp[..8]}/{region}/s3/aws4_request";
-        string query = $"X-Amz-Algorithm=AWS4-HMAC-SHA256&X-Amz-Credential={Uri.EscapeDataString($"{id}/{scope}")}&X-Amz-Date={stamp}&X-Amz-Expires=900"
-                       + (f.TryGetValue("st", out var token) ? $"&X-Amz-Security-Token={Uri.EscapeDataString(token)}" : "") + "&X-Amz-SignedHeaders=host";
-        string canonical = $"GET\n{uri.AbsolutePath}\n{query}\nhost:{uri.Authority}\n\nhost\nUNSIGNED-PAYLOAD";
-        string toSign = $"AWS4-HMAC-SHA256\n{stamp}\n{scope}\n{Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(canonical))).ToLowerInvariant()}";
-        byte[] key = Encoding.UTF8.GetBytes("AWS4" + secret);
-        foreach (string part in scope.Split('/').Append(toSign))
-            key = HMACSHA256.HashData(key, Encoding.UTF8.GetBytes(part));
-        return new Uri($"{url}?{query}&X-Amz-Signature={Convert.ToHexString(key).ToLowerInvariant()}");
-    }
-
     private byte[]? ReadRemote(string key, out string why)
     {
         why = "";
         lock (Build.Digests)
         {
-            if (BreakerOpen())
+            if (Build.RemoteDown)
                 return null;
-            if (Build.Sas is null)
+            if (Build.Token is null)
             {
-                try { Build.Sas = File.ReadAllText(SasFile).Trim().TrimStart('?'); } catch (Exception) { Build.Sas = ""; }
+                try { Build.Token = File.ReadAllText(TokenFile).Trim(); } catch (Exception) { Build.Token = ""; }
             }
-            Build.Http ??= new HttpClient(new SocketsHttpHandler { ConnectTimeout = TimeSpan.FromSeconds(3) })
+            // the service is on this computer: no proxy
+            Build.Http ??= new HttpClient(new SocketsHttpHandler { ConnectTimeout = TimeSpan.FromSeconds(3), UseProxy = false })
             { Timeout = System.Threading.Timeout.InfiniteTimeSpan };   // the per-download deadline below bounds everything
         }
-        if (Build.Sas == "")
+        if (Build.Token == "")
         {
-            why = "no SAS";
+            why = "no token";
             return null;
         }
         // ONE deadline for the whole download: connect, headers AND body.  HttpClient.Timeout stops at the headers with
@@ -2021,16 +1976,14 @@ public sealed class Restore : BuildTask
         using var cts = new System.Threading.CancellationTokenSource(DownloadDeadline());
         try
         {
-            using var resp = Build.Http.GetAsync(RemoteUrl($"{Remote.TrimEnd('/')}/{key}.zip", Build.Sas), HttpCompletionOption.ResponseHeadersRead, cts.Token)
-                                 .GetAwaiter().GetResult();
+            using var request = new HttpRequestMessage(HttpMethod.Get, $"{Remote}/{key}");
+            request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", Build.Token);
+            using var resp = Build.Http.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, cts.Token).GetAwaiter().GetResult();
             if (resp.StatusCode == HttpStatusCode.NotFound)
                 return null;
             if (!resp.IsSuccessStatusCode)
             {
-                int c = (int)resp.StatusCode;
-                if (c >= 500 || c is 401 or 403 or 429)
-                    Trip();
-                why = $"http {c}";
+                why = $"http {(int)resp.StatusCode}";       // the service itself stops asking a storage that keeps failing
                 return null;
             }
             if (resp.Content.Headers.ContentLength > Shared.MaxEntryBytes)
@@ -2055,14 +2008,14 @@ public sealed class Restore : BuildTask
         }
         catch (Exception e) when (e is HttpRequestException or OperationCanceledException or IOException or ObjectDisposedException)
         {
-            Trip();
-            why = e is OperationCanceledException ? "timeout" : e.GetType().Name;   // never the message: it may carry the request URL
+            Build.RemoteDown = true;
+            why = e is OperationCanceledException ? "timeout" : e.GetType().Name;
             return null;
         }
     }
 
     // TT_CACHE_DNCACHE_TIMEOUT (seconds, default 5): the most one remote lookup may take, body included; then the project compiles and
-    // the job's breaker skips the remote for every later lookup
+    // this build process looks nothing up in the remote any more
     private static TimeSpan DownloadDeadline() =>
         TimeSpan.FromSeconds(double.TryParse(Environment.GetEnvironmentVariable("TT_CACHE_DNCACHE_TIMEOUT"), System.Globalization.NumberStyles.Float,
                                              System.Globalization.CultureInfo.InvariantCulture, out double t) && t > 0 ? Math.Min(t, 60) : 5);

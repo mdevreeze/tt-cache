@@ -32,7 +32,7 @@ fn writer() -> Writer {
 impl Service {
     async fn start(storage: Storage, writer: Option<Writer>) -> Self {
         let (events, spool) = (Arc::new(Mutex::new(Vec::new())), TempDir::new().unwrap());
-        let settings = Settings { token: Secret::new(TOKEN), writer, spool_dir: spool.path().to_owned(), max_upload: 1 << 20 };
+        let settings = Settings { turbo_token: Secret::new(TOKEN), dotnet_token: Secret::new("other"), writer, spool_dir: spool.path().to_owned(), max_upload: 1 << 20 };
         let log = events.clone();
         let shared = Arc::new(Shared::new(settings, storage, move |event| log.lock().unwrap().push(event)));
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();

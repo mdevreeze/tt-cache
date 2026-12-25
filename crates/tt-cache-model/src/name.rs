@@ -62,6 +62,11 @@ impl ObjectName {
         Self(format!("{tool}/{key}.tar.zst"))
     }
 
+    /// The outputs of one C# compile. `key` is the checksum of its inputs.
+    pub fn dotnet(key: &Digest) -> Self {
+        Self(format!("dotnet/{key}.zip"))
+    }
+
     /// One blob of a Docker image, shared by every image that has it.
     pub fn layer(digest: &Digest) -> Self {
         Self(format!("buildkit/blobs/sha256/{digest}"))

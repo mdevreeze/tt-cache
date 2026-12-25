@@ -28,9 +28,9 @@
       (TT_CACHE_DNCACHE_NATIVE_DIR).  Needs a Rust toolchain; nothing else here does
   dncache.py scan <zip>...                      prints `ok <zip>` per entry the output secret scan passes, then `done <n>`
 
-Env (set by bin/tt-cache via tt-cache/dncache.env.sh; all optional): TT_CACHE_DNCACHE=0 (off), TT_CACHE_OFF=1 (off), TT_CACHE_DNCACHE_DIR (local
-entries; default <gen>/.dncache), TT_CACHE_DNCACHE_REMOTE (<endpoint>/<container>/dotnet), TT_CACHE_DNCACHE_SAS_FILE (read-only SAS, private
-file), TT_CACHE_DNCACHE_JOB_DIR (the job's circuit-breaker dir).
+Env (all optional): TT_CACHE_DNCACHE=0 (off), TT_CACHE_OFF=1 (off).  Set by the cache service when it starts: TT_CACHE_DNCACHE_DIR (local
+entries; an empty private folder in a run that uploads, otherwise unset: <gen>/.dncache), TT_CACHE_DNCACHE_REMOTE (its address) and
+TT_CACHE_DNCACHE_TOKEN_FILE (what a reader must show there).
 
 Native code (optional: without it the MSBuild task and flush do the same work themselves, with the same keys and entry format):
 prepare and flush use the
@@ -443,7 +443,7 @@ def render_compile(params: list[tuple[str, str]], core_targets: Path) -> str:
     <TtCompileCache.Protect ProjectDirectory="$(MSBuildProjectDirectory)" Tracked="$(_TtDncTracked)" Top="$(_TtDncTop)" Outputs="@(_TtWrite)"
         Condition="'$(_TtDncTracked)' != '' and '$(_TtOn)' == 'true'" />
     <TtCompileCache.Restore Node="$(_TtNode)" ProjectDirectory="$(MSBuildProjectDirectory)" RepoRoot="$(_TtDncRoot)"
-        Local="$(_TtDncLocal)" State="$(_TtDncState)" Replace="$(_TtDncReplace)" Remote="$(_TtDncRemote)" SasFile="$(_TtDncSasFile)" JobDir="$(_TtDncJobDir)"
+        Local="$(_TtDncLocal)" State="$(_TtDncState)" Replace="$(_TtDncReplace)" Remote="$(_TtDncRemote)" TokenFile="$(_TtDncTokenFile)"
         Uncached="$(_TtWhy)" NoStore="$(_TtNoStore)" Hook="$(_TtDncHook);$(_TtDncCompile)" NuGetRoot="$(NuGetPackageRoot)" DotnetRoot="$(_TtDncDotnet)"
         KeepPaths="{"$([MSBuild]::ValueOrDefault('$(TtPathMap)', '').Equals('false', StringComparison.OrdinalIgnoreCase))" if maps else "true"}" MapOnly="$(_TtDncMapOnly)" DigestDir="$(_TtDncDigests)"
         NativeLibrary="$(_TtDncNative)"
@@ -1023,14 +1023,14 @@ def prepare(gen: Path, slug: str, cwd: str, cache: bool = True, project_cache: b
     props = {"_TtDncCode": code, "_TtDncRoot": str(gen.parent) + "/", "_TtDncLocal": os.environ.get("TT_CACHE_DNCACHE_DIR") or str(gen / ".dncache"),
              "_TtDncReplace": owned_list(gen, state) if dev else "",
              "_TtDncState": "" if off else str(state), "_TtDncSpool": "" if why or dev else str(state / "spool"),
-             "_TtDncRemote": os.environ.get("TT_CACHE_DNCACHE_REMOTE", ""), "_TtDncSasFile": os.environ.get("TT_CACHE_DNCACHE_SAS_FILE", ""),
-             "_TtDncJobDir": os.environ.get("TT_CACHE_DNCACHE_JOB_DIR", ""), "_TtDncDigests": str(state / "digests"),
+             "_TtDncRemote": os.environ.get("TT_CACHE_DNCACHE_REMOTE", ""), "_TtDncTokenFile": os.environ.get("TT_CACHE_DNCACHE_TOKEN_FILE", ""),
+             "_TtDncDigests": str(state / "digests"),
              "_TtDncDotnet": str(sdk.parent.parent), "_TtDncMapOnly": "true" if map_only else "false",
              "_TtDncNative": str(native or "")}
     if project_cache:
         # Worker and graph processes share one invocation, even when prepare reuses a state directory.
         props["_TtDncDigests"] = str(state / "digests" / os.urandom(16).hex())
-    if not props["_TtDncSasFile"]:
+    if not props["_TtDncTokenFile"]:
         props["_TtDncRemote"] = ""
     # names the SDK's path, so it is left out of the key: what it does is _TtDncCode and the SDK's own targets file, which are in it
     compile_file = write_hashed(state, "compile-cache.corecompile", compile_text)

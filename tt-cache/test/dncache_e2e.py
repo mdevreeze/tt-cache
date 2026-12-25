@@ -8,7 +8,7 @@ the way tt-cache's solution step builds it: a clean checkout at ONE fixed path (
 `dotnet build` with the generated hook.  Every scenario counts the REAL Csc invocations (from the build log, independent of the
 cache's own events) and compares every file in bin/ and every dll/pdb/xml in obj/ byte for byte with a control build of the same
 sources with the cache off and the same PathMap (MAPPED: tt-cache compiles with one, see "Other checkout folders" in
-docs/reference.md).  The parts roots-* use two checkouts at different paths.  With --endpoint: entries go to the mock Azure Blob through tt-cache/dncache-save.sh (writer only) and a
+docs/reference.md).  The parts roots-* use two checkouts at different paths.  With --endpoint: entries go to the mock Azure Blob through `tt-cache dotnet save` (writer only) and a
 fresh agent (empty local dir) reads them back with the read-only SAS.  Prints `ok`/`FAIL` lines; exit 1 on any failure.
 
 The builds use managed code unless TT_CACHE_DNCACHE_NATIVE_DIR names a stamped native library (`dncache.py native-build`): then every
@@ -29,6 +29,7 @@ from pathlib import Path
 TT = Path(__file__).resolve().parents[2]
 FAILS = 0
 NATIVE = os.environ.get("TT_CACHE_DNCACHE_NATIVE_DIR", "")
+SERVICE = os.environ.get("TT_CACHE_E2E_SERVICE") or str(TT / "crates/target/release/tt-cache")
 LOADED = "tt-cache compile cache: native code loaded"
 NATIVE_BUILDS = 0                 # builds that loaded the library
 
@@ -723,28 +724,34 @@ def _nodes(fx: Fx) -> list[str]:
     return [ln.split("\t")[0] for f in ev.glob("*.log") for ln in f.read_text().splitlines()] if ev.is_dir() else []
 
 
+def service_env(fx: Fx, env: dict) -> dict:
+    """what a run gets from its cache service, which ends with this test"""
+    script = 'eval "$("$1" service start)"; env | grep "^TT_CACHE_DNCACHE"'
+    out = subprocess.run(["bash", "-c", script, "_", SERVICE], capture_output=True, text=True, env={**env, "TT_CACHE_OWNER_PID": str(os.getpid())}).stdout
+    return {"TT_CACHE_DNCACHE_DIR": str(fx.gen / ".dncache"), **dict(ln.split("=", 1) for ln in out.splitlines() if "=" in ln)}
+
+
+def upload(fx: Fx, env: dict, home: Path = TT) -> str:
+    """what bin/tt-cache does with the new entries after a build"""
+    r = subprocess.run([SERVICE, "dotnet", "save", str(fx.gen / "local/node_modules/state/dncache"), env["TT_CACHE_DNCACHE_DIR"]], capture_output=True,
+                       text=True, env={**env, "TT_CACHE_HOME": str(home)})
+    return r.stdout + r.stderr
+
+
 def remote(fx: Fx, a):
     """CI writer uploads (mock blob), a developer/fork reads only, a fresh agent hits from the remote"""
     work = fx.work
     job = work / "job"
     shutil.rmtree(job, ignore_errors=True)
     job.mkdir(mode=0o700)
-    s3 = a.backend == "s3"
     base = {"TT_CACHE_JOB_DIR": str(job), "TT_CACHE_STORAGE_PROVIDER": a.backend, "TT_CACHE_STORAGE_URL": f"{a.endpoint}/cache", "TT_CACHE_STORAGE_FILE": a.ro}
     both_keys = {"TT_CACHE_STORAGE_FILE": a.rw}
 
     def env_sh(extra: dict) -> dict:
-        """what bin/tt-cache exports after sourcing tt-cache/dncache.env.sh"""
-        e = {**fx.env, **base, **extra, "TT_CACHE_GEN": str(fx.gen)}
-        out = subprocess.run(["bash", "-c", f'. "{TT}/tt-cache/dncache.env.sh"; env | grep "^TT_CACHE_DNCACHE"'], capture_output=True,
-                             text=True, env=e).stdout
-        return dict(ln.split("=", 1) for ln in out.splitlines() if "=" in ln)
+        return service_env(fx, {**fx.env, **base, **extra})
 
-    def save(extra: dict) -> str:
-        e = {**fx.env, **base, **extra}
-        r = subprocess.run(["bash", str(TT / "tt-cache/dncache-save.sh"), str(fx.gen), e.get("TT_CACHE_DNCACHE_DIR", "")], capture_output=True,
-                           text=True, env=e)
-        return r.stdout + r.stderr
+    def save(extra: dict, home: Path = TT) -> str:
+        return upload(fx, {**fx.env, **base, **extra}, home)
 
     def blobs() -> list[str]:
         import urllib.request
@@ -752,11 +759,10 @@ def remote(fx: Fx, a):
 
     print("== dotnet compile cache: remote (mock blob)")
     writer = env_sh({**both_keys, "TT_CACHE_WRITE": "1", "TF_BUILD": "True"})
-    check("CI writer: private empty local dir, read-only SAS for MSBuild, writer flag",
-          writer.get("TT_CACHE_DNCACHE_WRITER") == "1" and str(job) in writer.get("TT_CACHE_DNCACHE_DIR", "")
-          and (lambda f: "ak=AKIAST&" in f and "AKIARW" not in f if s3 else f.endswith("sig=dummyro"))(
-              Path(writer.get("TT_CACHE_DNCACHE_SAS_FILE", "/x")).read_text())
-          and oct(Path(writer["TT_CACHE_DNCACHE_SAS_FILE"]).stat().st_mode & 0o777) == "0o600", json.dumps(writer))
+    token = Path(writer.get("TT_CACHE_DNCACHE_TOKEN_FILE", "/x"))
+    check("CI writer: private empty local dir, writer flag, and MSBuild gets a token for the service instead of a storage key",
+          writer.get("TT_CACHE_DNCACHE_WRITER") == "1" and str(job) in writer["TT_CACHE_DNCACHE_DIR"] and not os.listdir(writer["TT_CACHE_DNCACHE_DIR"])
+          and re.fullmatch("[0-9a-f]{32}", token.read_text()) and oct(token.parent.stat().st_mode & 0o777) == "0o700", json.dumps(writer))
     rc, csc, st, _ = fx.build(local=Path(writer["TT_CACHE_DNCACHE_DIR"]), extra_env=writer)
     check(f"CI writer build: {csc} Csc, {st['queued']} entries spooled", rc == 0 and st["queued"] == 4, json.dumps(st))
     dev = env_sh({**both_keys, "TT_CACHE_WRITE": "1"})                 # a developer shell holding a write SAS
@@ -766,10 +772,22 @@ def remote(fx: Fx, a):
     check("  its upload is refused (not a trusted CI run), nothing PUT", not blobs() and "not a writer" in out, out)
     out = save(dict(writer, **both_keys, TT_CACHE_WRITE="1", TF_BUILD="True", SYSTEM_PULLREQUEST_ISFORK="True"))
     check("fork PR: upload refused", not blobs(), out)
+    # an entry whose output has a name that no cache may hold
+    report = fx.gen / "local/node_modules/state/dncache/upload.json"
+    refused = "f" * 64
+    (fx.gen / f"local/node_modules/state/dncache/spool/{refused}").write_text("n\n")
+    entry = Path(writer["TT_CACHE_DNCACHE_DIR"]) / refused[:2] / f"{refused}.zip"
+    entry.parent.mkdir(exist_ok=True)
+    with zipfile.ZipFile(entry, "w") as z:
+        z.writestr("manifest.json", json.dumps({"key": refused, "files": {"0-OutputAssembly": "x"}, "names": {"0-OutputAssembly": "generated.pem"}}))
+        z.writestr("0-OutputAssembly", b"MZ")
+    out = save(dict(writer, **both_keys, TT_CACHE_WRITE="1", TF_BUILD="True"), home=work)
+    check("no secret scan (it cannot run): nothing PUT", not blobs() and '"flagged":5' in report.read_text(), out)
     out = save(dict(writer, **both_keys, TT_CACHE_WRITE="1", TF_BUILD="True"))
-    check("trusted CI writer uploads the 4 new entries under dotnet/", len(blobs()) == 4, out)
+    check("trusted CI writer uploads the 4 new entries under dotnet/, and not the one that the secret scan refuses",
+          len(blobs()) == 4 and f"dotnet/{refused}.zip" not in blobs() and '"flagged":1' in report.read_text(), out)
     out = save(dict(writer, **both_keys, TT_CACHE_WRITE="1", TF_BUILD="True"))
-    check("  a second upload replaces nothing (If-None-Match)", '"existed":4' in (fx.gen / "local/node_modules/state/dncache/upload.json").read_text(), out)
+    check("  a second upload replaces nothing (If-None-Match)", '"existed":4' in report.read_text(), out)
 
     fresh = work / "fresh-agent"
     shutil.rmtree(fresh, ignore_errors=True)
@@ -783,18 +801,19 @@ def remote(fx: Fx, a):
         f.unlink()
     rc, csc, st, sec = fx.build(local=fresh, extra_env=dict(reader, TT_CACHE_DNCACHE_DIR=str(fresh), TT_CACHE_DNCACHE_TIMEOUT="3"))
     subprocess.run(["curl", "-s", a.endpoint + "/__ctl?slow=0"], capture_output=True)
-    check(f"remote stalls: the first lookup times out, the breaker opens, everything compiles ({sec:.0f}s)",
-          rc == 0 and csc == 5 and (job / "remote-down").exists(), json.dumps(st))
+    check(f"remote stalls: the first lookup times out, everything compiles ({sec:.0f}s)",
+          rc == 0 and csc == 5 and st["remote_hits"] == 0 and "remote-error timeout" in st["errors"], json.dumps(st))
     (job / "remote-down").unlink(missing_ok=True)
+    reader = env_sh({})                            # a new service: the first one may have noticed the stall too, and answers with misses from then on
 
     # the remote sends the headers and half an entry, then stalls: the whole download has one deadline (default 5 s), so the
-    # first lookup gives up within it, the breaker opens and every project compiles instead of waiting for the body
+    # first lookup gives up within it and every project compiles instead of waiting for the body
     shutil.rmtree(fresh, ignore_errors=True)
     subprocess.run(["curl", "-s", a.endpoint + "/__ctl?stall_body=60"], capture_output=True)
     rc, csc, st, sec = fx.build(local=fresh, extra_env=dict(reader, TT_CACHE_DNCACHE_DIR=str(fresh)))
     subprocess.run(["curl", "-s", a.endpoint + "/__ctl?stall_body=0"], capture_output=True)
     check(f"remote stalls mid-body: the lookup gives up within its deadline, everything compiles ({sec:.0f}s)",
-          rc == 0 and csc == 5 and (job / "remote-down").exists() and st["remote_hits"] == 0 and sec < 50
+          rc == 0 and csc == 5 and st["remote_hits"] == 0 and sec < 50
           and any(e == "remote-error timeout" for e in st["errors"]), json.dumps(st))
     (job / "remote-down").unlink(missing_ok=True)
 
@@ -1600,19 +1619,15 @@ class Mock:
         return {"TT_CACHE_STORAGE_PROVIDER": "azure", "TT_CACHE_STORAGE_URL": f"{self.url}/cache", "TT_CACHE_STORAGE_FILE": str(self.rw if writer else self.ro)}
 
     def ci(self, fx: Fx, job: str, writer: bool) -> dict:
-        """what bin/tt-cache exports for this run after sourcing tt-cache/dncache.env.sh"""
+        """the settings of this run, with those from its cache service"""
         d = fx.work / job
         shutil.rmtree(d, ignore_errors=True)
         d.mkdir(mode=0o700)
         e = {**self.storage(writer), "TT_CACHE_JOB_DIR": str(d), **({"TT_CACHE_WRITE": "1", "TF_BUILD": "True"} if writer else {})}
-        out = subprocess.run(["bash", "-c", f'. "{TT}/tt-cache/dncache.env.sh"; env | grep "^TT_CACHE_DNCACHE"'], capture_output=True, text=True,
-                             env=dict(fx.env, **e, TT_CACHE_GEN=str(fx.gen))).stdout
-        return {**e, **dict(ln.split("=", 1) for ln in out.splitlines() if "=" in ln)}
+        return {**e, **service_env(fx, {**fx.env, **e})}
 
     def save(self, fx: Fx, env: dict) -> str:
-        r = subprocess.run(["bash", str(TT / "tt-cache/dncache-save.sh"), str(fx.gen), env["TT_CACHE_DNCACHE_DIR"]], capture_output=True, text=True,
-                           env=dict(fx.env, **env))
-        return r.stdout + r.stderr
+        return upload(fx, {**fx.env, **env})
 
 
 WHERE = "[System.Runtime.CompilerServices.CallerFilePath] string p = \"\""

@@ -75,6 +75,8 @@ python3 -I "$TT_CACHE_HOME/tt-gen/gen.py" --root "$ROOT" prerun || exit 2
 # Keep the token and shell exports in a pipe, never in a checkout file that an install script could replace.
 # Without the Rust part turbo runs on its local cache, and the package managers on their own stores.
 STARTED_SERVER=0 SIDECAR_PID=
+unset TT_CACHE_DNCACHE_REMOTE TT_CACHE_DNCACHE_TOKEN_FILE TT_CACHE_DNCACHE_DIR TT_CACHE_DNCACHE_WRITER       # only the service of this run sets them
+[ ! -d "$GEN/.dncache" ] || find "$GEN/.dncache" -name '*.zip' -mtime +14 -delete 2>/dev/null
 [ -x "$SERVICE" ] || [ "${TT_CACHE_OFF:-0}" = 1 ] || not_built run "turbo uses its local cache only and no package store is restored"
 service() { [ ! -x "$SERVICE" ] || "$SERVICE" service "$@"; }
 store() { [ ! -x "$SERVICE" ] || "$SERVICE" store "$@"; }
@@ -95,8 +97,6 @@ sidecar_collect() {
 cleanup() {
   sidecar_collect
   [ "$STARTED_SERVER" = 1 ] && TT_CACHE_SIDECAR_LOG="$STATE/turbo-server-errors.log" service stop >/dev/null 2>&1
-  [ -n "${TT_CACHE_DNCACHE_SAS_FILE:-}" ] && rm -f -- "$TT_CACHE_DNCACHE_SAS_FILE"
-  [ -n "${TT_CACHE_DNCACHE_PRIVATE:-}" ] && rm -rf -- "$TT_CACHE_DNCACHE_PRIVATE"
   return 0
 }
 trap cleanup EXIT
@@ -158,9 +158,6 @@ if [ "${TT_CACHE_OFF:-0}" != 1 ]; then
   TT_CACHE_CHECKOUT=$(pwd -P); export TT_CACHE_CHECKOUT    # what the rust tasks remap to /tt
   # shellcheck disable=SC1091
   . "$TT_CACHE_HOME/tt-cache/sccache.env.sh"
-  # the .NET per-project compile cache of a solution build: local entries, read-only remote, writer flag (no network here)
-  # shellcheck disable=SC1091
-  TT_CACHE_GEN=$GEN . "$TT_CACHE_HOME/tt-cache/dncache.env.sh"
   unset TT_CACHE_DEADLINE
 else
   export TURBO_CACHE=local:rw
@@ -270,7 +267,7 @@ if [ "${TT_CACHE_WRITE:-0}" = 1 ] && [ "${TT_CACHE_OFF:-0}" != 1 ]; then
   store save-all "$ROOT" "$GEN/manifest.json" "$STATE" & PIDS+=($!)
   # new .NET compile-cache entries of this run (the spool lists only those of a cacheable solution build)
   if [ "${TT_CACHE_DNCACHE_WRITER:-0}" = 1 ] && [ -n "$(ls -A "$STATE/dncache/spool" 2>/dev/null)" ]; then
-    timeout -k 2 "${TT_CACHE_BACKGROUND_SAVE_BUDGET:-30}" "$TT_CACHE_HOME/tt-cache/dncache-save.sh" "$GEN" "$TT_CACHE_DNCACHE_DIR" >>"$STATE/dncache-save.log" 2>&1 & PIDS+=($!)
+    timeout -k 2 "${TT_CACHE_BACKGROUND_SAVE_BUDGET:-30}" "$SERVICE" dotnet save "$STATE/dncache" "$TT_CACHE_DNCACHE_DIR" >>"$STATE/dncache-save.log" 2>&1 & PIDS+=($!)
   fi
 fi
 T1=$(date +%s.%N)

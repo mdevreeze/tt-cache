@@ -13,8 +13,9 @@ use crate::spool::Spooled;
 const FAILURES_UNTIL_DOWN: u32 = 2;
 
 pub struct Settings {
-    /// What a tool must show at its door.
-    pub token: Secret,
+    /// What a tool must show at its door. Each has its own, so that a compiler plugin cannot use what Turborepo may do.
+    pub turbo_token: Secret,
+    pub dotnet_token: Secret,
     /// `None`: every upload is refused.
     pub writer: Option<Writer>,
     /// Uploads wait here, private to this user, until they are complete.

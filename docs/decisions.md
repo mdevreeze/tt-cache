@@ -2,6 +2,14 @@
 
 One entry per decision, newest first. Each entry says what was decided, why, and what it changes. Superseded entries stay, marked as such.
 
+## 2026-12-25 · The .NET compile cache reads through the cache service
+
+Part of the third step of the Rust program (2026-12-23). `dncache.env.sh` and `dncache-save.sh` are gone. The MSBuild task no longer signs storage
+requests: it asks the cache service, with a token that only opens the .NET entries and cannot upload. So no storage key, not even a read-only
+one, reaches a process that runs the code of the projects it builds. `tt-cache dotnet save` uploads the new entries after the build, and the
+secret scan stays in Python with the other output checks until Run moves to Rust. Every .NET entry is made once more, because the
+code of the MSBuild task is in its key. Without the Rust program, a build uses its local entries only.
+
 ## 2026-12-25 · The Docker layer cache moves to Rust
 
 Part of the third step of the Rust program (2026-12-23). `tt-cache layers` replaces `buildkit.sh`, with the same names in the storage. It is a

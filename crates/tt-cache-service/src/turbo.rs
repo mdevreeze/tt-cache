@@ -5,12 +5,9 @@ use std::sync::Arc;
 use axum::{
     Router,
     body::Body,
-    extract::{Path, Request, State},
-    http::{
-        StatusCode,
-        header::{AUTHORIZATION, CONTENT_LENGTH, CONTENT_TYPE},
-    },
-    middleware::{self, Next},
+    extract::{Path, State},
+    http::StatusCode,
+    middleware,
     response::{IntoResponse, Response},
     routing::{get, post},
 };
@@ -19,50 +16,40 @@ use tt_cache_storage::StorageError;
 
 use crate::{
     Shared,
-    checked::checked,
+    door::{self, authorized, failed, json, missing, object},
     spool::{SpoolError, Spooled},
 };
 
 pub(crate) fn door(shared: Arc<Shared>) -> Router {
+    let token = shared.settings.turbo_token.clone();
     Router::new()
         .route("/v8/artifacts/status", get(async || json(StatusCode::OK, r#"{"status":"enabled"}"#)))
         .route("/v8/artifacts/events", post(async || json(StatusCode::OK, "{}")))
         .route("/v8/artifacts/{hash}", get(download).head(exists).put(upload))
         .fallback(async || json(StatusCode::NOT_FOUND, "{}"))
-        .layer(middleware::from_fn_with_state(shared.clone(), authorized))
+        .layer(middleware::from_fn_with_state(token, authorized))
         .with_state(shared)
 }
 
-async fn authorized(State(shared): State<Arc<Shared>>, request: Request, next: Next) -> Response {
-    let shown = request.headers().get(AUTHORIZATION).and_then(|v| v.as_bytes().strip_prefix(b"Bearer "));
-    if shown.is_some_and(|token| shared.settings.token.matches(token)) { next.run(request).await } else { json(StatusCode::UNAUTHORIZED, "{}") }
-}
-
 async fn download(State(shared): State<Arc<Shared>>, Path(hash): Path<String>) -> Response {
-    let Ok(hash) = TurboHash::parse(&hash) else { return json(StatusCode::NOT_FOUND, "{}") };
-    let name = ObjectName::turbo(&hash);
-    match shared.get(&name).await {
-        Ok(Some(found)) => {
-            let size = found.stored.size;
-            artifact(size, Body::from_stream(checked(shared, name, found)))
-        }
-        Ok(None) => json(StatusCode::NOT_FOUND, "{}"),
-        Err(error) => failed(&error),
+    match TurboHash::parse(&hash) {
+        Ok(hash) => door::download(shared, ObjectName::turbo(&hash)).await,
+        Err(_) => missing(),
     }
 }
 
 async fn exists(State(shared): State<Arc<Shared>>, Path(hash): Path<String>) -> Response {
     let Ok(hash) = TurboHash::parse(&hash) else { return StatusCode::NOT_FOUND.into_response() };
     match shared.exists(&ObjectName::turbo(&hash)).await {
-        Ok(Some(size)) => artifact(size, Body::empty()),
+        Ok(Some(size)) => object(size, Body::empty()),
         Ok(None) => StatusCode::NOT_FOUND.into_response(),
-        Err(error) => failed(&error),
+        Err(_) => failed(),
     }
 }
 
 async fn upload(State(shared): State<Arc<Shared>>, Path(hash): Path<String>, body: Body) -> Response {
     let Some(writer) = shared.settings.writer else { return json(StatusCode::FORBIDDEN, "{}") };
-    let Ok(hash) = TurboHash::parse(&hash) else { return json(StatusCode::NOT_FOUND, "{}") };
+    let Ok(hash) = TurboHash::parse(&hash) else { return missing() };
     let name = ObjectName::turbo(&hash);
     if shared.storage_is_down() {
         return json(StatusCode::SERVICE_UNAVAILABLE, "{}");
@@ -78,18 +65,6 @@ async fn upload(State(shared): State<Arc<Shared>>, Path(hash): Path<String>, bod
     };
     match shared.put(&writer, &name, &upload).await {
         Ok(()) => json(StatusCode::OK, r#"{"urls":[]}"#),
-        Err(error) => failed(&error),
+        Err(_) => failed(),
     }
-}
-
-fn artifact(size: u64, body: Body) -> Response {
-    ([(CONTENT_TYPE, "application/octet-stream".to_owned()), (CONTENT_LENGTH, size.to_string())], body).into_response()
-}
-
-fn failed(_: &StorageError) -> Response {
-    json(StatusCode::BAD_GATEWAY, "{}")
-}
-
-fn json(status: StatusCode, body: &'static str) -> Response {
-    (status, [(CONTENT_TYPE, "application/json")], body).into_response()
 }

@@ -8,7 +8,7 @@ Every script is **fail-soft**: unreachable storage, missing/expired/read-only SA
 | Turbo remote cache | the cache service, `tt-cache service start\|stop` (Rust, [crates/](../crates/)): a process of its own on a random loopback port | `turbo/<hash>` |
 | Rust compiles | `. tt-cache/sccache.env.sh` (sccache pinned **0.21.0**; `install-sccache.sh` = sha256-verified download) | `sccache/` |
 | pnpm / uv / nuget stores | `tt-cache store restore\|save\|bench <tool> <lockfile...>` (Rust, [crates/](../crates/)) | `<tool>/<key>.tar.zst` |
-| .NET compile outputs (solution mode, per project/TFM) | `dncache.env.sh` (sourced by `bin/tt-cache`), `dncache-save.sh` (CI writer upload); MSBuild side: `tt-gen/dncache.py` + `tt-dotnet/TtCompileCache.cs` | `dotnet/<key>.zip` |
+| .NET compile outputs (solution mode, per project/TFM) | reads through the cache service, `tt-cache dotnet save` (CI writer upload); MSBuild side: `tt-gen/dncache.py` + `tt-dotnet/TtCompileCache.cs` | `dotnet/<key>.zip` |
 
 The lifecycle rule (`infra/azure/setup.sh`) matches `prefixMatch: cache/`, i.e. every blob in the container: all prefixes above expire
 after 14 days. Details of the .NET compile cache: [docs/reference.md](../docs/reference.md#net-solution-builds).
@@ -110,6 +110,9 @@ $service service stop
 - An upload waits in a private file until it is complete, then goes to the storage with its SHA-256. A download is checked against it: the last
   part is held back until the checksum is right, so turbo never gets a damaged artifact whole. Artifacts from before the service have no checksum and are passed on as they are.
 - Limit per artifact: `TT_CACHE_REMOTE_BODY_LIMIT` (bytes, default 2 GiB).
+- The .NET compile cache reads through the same service, at `/dotnet/<key>`, with a token of its own that cannot upload and cannot reach turbo's artifacts.
+  A build process runs the code of the projects it builds, so it gets no storage key. New entries are uploaded after the build, by
+  `tt-cache dotnet save`, and only those that the output secret scan passes.
 - Keep secrets out of turbo's hash/artifacts: `.env*` must be neither an input nor an output. In `turbo.json`:
   `"globalDependencies": []` (do not list `.env*`), per task `"inputs": ["$TURBO_DEFAULT$", "!.env*", "!**/.env*"]` and
   `"outputs": ["dist/**", "!**/.env*", "!**/*.pem", "!**/*.key"]`; pass env via `env`/`passThroughEnv`, never by globbing the file.

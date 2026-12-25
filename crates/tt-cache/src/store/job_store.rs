@@ -16,6 +16,7 @@ use crate::{
     env::Env,
     job::Job,
     remote::{self, NoStorage},
+    shell::quoted,
 };
 
 /// Settings that change what a package manager puts in its store.
@@ -397,12 +398,6 @@ fn line_of(command: &mut Command) -> Option<String> {
     (output.status.success() && !line.is_empty()).then_some(line)
 }
 
-/// For a shell that evaluates it.
-fn quoted(value: &str) -> String {
-    let plain = value.bytes().all(|b| b.is_ascii_alphanumeric() || b"/._-+:@%,=".contains(&b));
-    if plain { value.to_owned() } else { format!("'{}'", value.replace('\'', r"'\''")) }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -414,11 +409,5 @@ mod tests {
         for bad in ["", "{}", r#"{"uv":{"with_cache_ms":1}}"#, r#"{"uv":{"with_cache_ms":null,"fresh_install_ms":9}}"#] {
             assert!(!is_worth_it(bad, PackageTool::Uv, 10.0), "{bad}");
         }
-    }
-
-    #[test]
-    fn exports_survive_a_shell() {
-        assert_eq!(quoted("/tmp/job-1/store"), "/tmp/job-1/store");
-        assert_eq!(quoted("/tmp/it's $HOME"), r"'/tmp/it'\''s $HOME'");
     }
 }

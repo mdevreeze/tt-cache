@@ -4185,7 +4185,7 @@ class P5_CompileCachePrepare(unittest.TestCase):
     @unittest.skipUnless(shutil.which("dotnet"), "no dotnet")
     def test_tt_no_cache_keeps_the_path_map_of_a_cached_run_and_nothing_else(self):
         """tt-cache verify compares a cached run with a TT_CACHE_OFF=1 rebuild byte for byte"""
-        r = self.prepare(TT_CACHE_OFF="1", TT_CACHE_DNCACHE_REMOTE="https://x/cache/dotnet", TT_CACHE_DNCACHE_SAS_FILE="/tmp/sas")
+        r = self.prepare(TT_CACHE_OFF="1", TT_CACHE_DNCACHE_REMOTE="http://127.0.0.1:1/dotnet", TT_CACHE_DNCACHE_TOKEN_FILE="/tmp/token")
         self.assertIn("off (TT_CACHE_OFF", r.stderr)
         t = Path(r.stdout.strip()).read_text()
         self.assertIn("<_TtDncMapOnly>true</_TtDncMapOnly>", t)
@@ -4227,18 +4227,18 @@ class P5_CompileCachePrepare(unittest.TestCase):
         self.assertEqual(loaded(r.stdout).read_bytes(), good, "byte-identical on another agent: same MVID, so the same keys")
 
     @unittest.skipUnless(shutil.which("dotnet"), "no dotnet")
-    def test_an_uncached_solution_build_reads_but_spools_nothing_and_no_sas_means_no_remote(self):
-        r = self.prepare(TT_CACHE_DNCACHE_REMOTE="https://x/cache/dotnet")
+    def test_an_uncached_solution_build_reads_but_spools_nothing_and_no_token_means_no_remote(self):
+        r = self.prepare(TT_CACHE_DNCACHE_REMOTE="http://127.0.0.1:1/dotnet")
         self.assertEqual(r.returncode, 0, r.stderr)
         t = Path(r.stdout.strip()).read_text()
         self.assertIn(f"<_TtDncSpool>{self.gen.resolve()}/local/node_modules/state/dncache/spool</_TtDncSpool>", t)
-        self.assertIn("<_TtDncRemote></_TtDncRemote>", t, "a remote without a read SAS file is not used")
+        self.assertIn("<_TtDncRemote></_TtDncRemote>", t, "a remote without a token file is not used")
         self.assertIn(f"<_TtDncLocal>{self.gen.resolve()}/.dncache</_TtDncLocal>", t)
         (self.gen / "manifest.json").write_text(json.dumps({"projects": {"sln-a": {"uncached": {"build": "secret in x"}}}}))
-        r = self.prepare(TT_CACHE_DNCACHE_REMOTE="https://x/cache/dotnet", TT_CACHE_DNCACHE_SAS_FILE="/tmp/sas")
+        r = self.prepare(TT_CACHE_DNCACHE_REMOTE="http://127.0.0.1:1/dotnet", TT_CACHE_DNCACHE_TOKEN_FILE="/tmp/token")
         t = Path(r.stdout.strip()).read_text()
         self.assertIn("<_TtDncSpool></_TtDncSpool>", t)
-        self.assertIn("<_TtDncRemote>https://x/cache/dotnet</_TtDncRemote>", t)
+        self.assertIn("<_TtDncRemote>http://127.0.0.1:1/dotnet</_TtDncRemote>", t)
         self.assertIn("runs uncached (secret in x)", r.stderr)
 
 
@@ -4605,87 +4605,17 @@ class P5_CompileCacheStatsAndScan(unittest.TestCase):
         r = run(sys.executable, "-I", str(REPO / "tt-gen/dncache.py"), "scan", str(pem), str(noname), str(extra), str(ok))
         self.assertEqual(r.stdout.splitlines(), [f"ok\t{ok}", "done\t4"])
 
-    def save_sh(self, scanner_python):
-        """dncache-save.sh as a CI writer against a fake curl: which entries does it PUT?"""
-        import zipfile
-        d = self.r / "save"
-        (d / "bin").mkdir(parents=True)
-        local = d / "local"
-        spool = self.gen / "local/node_modules/state/dncache/spool"
-        spool.mkdir(parents=True)
-        keys = []
-        for name, data in (("App.dll", b"MZ\x00"), ("generated.pem", b"MZ\x00")):
-            k = hashlib.sha256(name.encode()).hexdigest()
-            (local / k[:2]).mkdir(parents=True, exist_ok=True)
-            with zipfile.ZipFile(local / k[:2] / f"{k}.zip", "w") as z:
-                z.writestr("manifest.json", json.dumps({"key": k, "files": {"0-OutputAssembly": "x"},
-                                                        "names": {"0-OutputAssembly": name}}))
-                z.writestr("0-OutputAssembly", data)
-            (spool / k).write_text("n\n")
-            keys.append(k)
-        (d / "bin/curl").write_text(f'#!/bin/sh\necho "$@" >> {d}/puts\nprintf 201\n')
-        (d / "bin/python3").write_text(f"#!/bin/sh\n{scanner_python} \"$@\"\n")
-        for f in ("curl", "python3"):
-            os.chmod(d / "bin" / f, 0o755)
-        e = {k: v for k, v in os.environ.items() if not k.startswith(("TT_", "TF_", "GITHUB_", "SYSTEM_", "BUILD_"))}
-        e.update(PATH=f"{d}/bin:{e['PATH']}", TT_CACHE_JOB_DIR=str(d / "job"), TT_CACHE_STORAGE_FILE="/nonexistent",
-                 TT_CACHE_STORAGE_URL="https://acct.blob.core.windows.net/cache", TT_CACHE_STORAGE_KEY_SECRET="sv=1&sp=racwl&se=2999-01-01T00%3A00%3A00Z&sig=rw", TT_CACHE_WRITE="1", GITHUB_ACTIONS="true",
-                 GITHUB_EVENT_NAME="push")
-        r = run("bash", str(REPO / "tt-cache/dncache-save.sh"), str(self.gen), str(local), env=e)
-        puts = (d / "puts").read_text() if (d / "puts").exists() else ""
-        return r, keys, puts, json.loads((self.gen / "local/node_modules/state/dncache/upload.json").read_text())
-
-    def test_upload_sends_only_entries_the_scan_vouched_for(self):
-        r, (dll, pem), puts, rep = self.save_sh(sys.executable)
-        self.assertIn(f"/{dll}.zip", puts, r.stdout + r.stderr)
-        self.assertNotIn(f"/{pem}.zip", puts, "generated.pem is refused by name")
-        self.assertEqual((rep["uploaded"], rep["flagged"]), (1, 1))
-
-    def test_upload_nothing_when_the_scanner_fails(self):
-        r, (dll, pem), puts, rep = self.save_sh("exit 1; :")
-        self.assertEqual(puts, "", r.stdout + r.stderr)
-        self.assertEqual((rep["uploaded"], rep["flagged"]), (0, 2))
-        self.assertIn("did not complete", r.stdout + r.stderr)
-
 
 class P5_CompileCacheWiring(unittest.TestCase):
     """bin/tt-cache: the cache env is set up only after the decisive checks; uploads are a writer's, off the critical path"""
 
     def test_bin_tt(self):
         t = (REPO / "bin/tt-cache").read_text()
-        self.assertLess(t.index("clean-check"), t.index("dncache.env.sh"), "writes are decided before the writer flag")
+        self.assertLess(t.index("unset TT_CACHE_DNCACHE_REMOTE"), t.index("sidecar_start"), "only the service of this run sets them")
         self.assertIn('"$STATE/dncache"', t.split("prerun")[0], "a run never reports an earlier run's events")
-        up = t[t.index("dncache-save.sh") - 300:t.index("dncache-save.sh")]
+        up = t[t.index("dotnet save") - 300:t.index("dotnet save")]
         self.assertIn('"${TT_CACHE_DNCACHE_WRITER:-0}" = 1', up)
-        self.assertIn('TT_CACHE_WRITE:-0}" = 1', t[t.index("# 5. saves"):t.index("dncache-save.sh")])
-        self.assertIn('rm -f -- "$TT_CACHE_DNCACHE_SAS_FILE"', t)
-
-    def env_sh(self, **env):
-        td = tempfile.TemporaryDirectory(prefix="tt-p5-")
-        self.addCleanup(td.cleanup)
-        d = Path(td.name)
-        e = {k: v for k, v in os.environ.items() if not k.startswith(("TT_", "TF_", "GITHUB_", "SYSTEM_", "BUILD_"))}
-        e.update(TT_CACHE_JOB_DIR=str(d / "job"), TT_CACHE_GEN=str(d / "gen"), TT_CACHE_STORAGE_FILE="/nonexistent", TT_CACHE_STORAGE_URL="https://acct.blob.core.windows.net/cache",
-                 TT_CACHE_STORAGE_KEY_SECRET="sv=1&sp=racwl&se=2999-01-01T00%3A00%3A00Z&sig=rw",
-                 TT_CACHE_STORAGE_READ_KEY_SECRET="sv=1&sp=rl&se=2999-01-01T00%3A00%3A00Z&sig=ro")
-        e.update(env)
-        out = run("bash", "-c", f'. "{REPO}/tt-cache/dncache.env.sh"; env | grep ^TT_CACHE_DNCACHE; '
-                                'cat "$TT_CACHE_DNCACHE_SAS_FILE"; echo; stat -c %a "$TT_CACHE_DNCACHE_SAS_FILE"', env=e).stdout
-        return out, d
-
-    def test_env_sh(self):
-        out, d = self.env_sh(TT_CACHE_WRITE="1")
-        self.assertNotIn("TT_CACHE_DNCACHE_WRITER", out, "a developer shell with a write SAS stays a reader")
-        self.assertIn(f"TT_CACHE_DNCACHE_DIR={d}/gen/.dncache", out)
-        self.assertIn("TT_CACHE_DNCACHE_REMOTE=https://acct.blob.core.windows.net/cache/dotnet", out)
-        self.assertIn("sig=ro\n600", out, "MSBuild gets the READ-ONLY SAS, in a private file")
-        self.assertNotIn("sig=rw", out)
-        out, d = self.env_sh(TT_CACHE_WRITE="1", TF_BUILD="True")
-        self.assertIn("TT_CACHE_DNCACHE_WRITER=1", out)
-        self.assertIn(f"TT_CACHE_DNCACHE_DIR={d}/job/dncache.", out, "a writer starts from an empty private dir")
-        self.assertIn("sig=ro\n600", out)
-        out, _ = self.env_sh(TT_CACHE_WRITE="1", TF_BUILD="True", SYSTEM_PULLREQUEST_ISFORK="True")
-        self.assertNotIn("TT_CACHE_DNCACHE_WRITER", out, "fork PR")
+        self.assertIn('TT_CACHE_WRITE:-0}" = 1', t[t.index("# 5. saves"):t.index("dotnet save")])
 
 
 def find_turbo():
