@@ -1,6 +1,6 @@
 {
   "generator": "tt-cache gen",
-  "ttVersion": "ee0e0577ba86a361",
+  "ttVersion": "ecc2405c7402be56",
   "turbo": "2.11.13",
   "projects": {
     "dotnet-app": {

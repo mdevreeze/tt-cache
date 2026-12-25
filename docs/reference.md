@@ -7,8 +7,11 @@ What tt-cache promises, the settings that need explaining, and what it does not 
 
 - **Keys come from declared inputs**: project files, lockfiles, toolchains, listed environment variables and the `[[link]]` entries in
   `turboturbo.toml`. tt-cache does not prove what a build reads. `tt-cache verify` samples tasks, rebuilds them without a cache and compares.
-- **tt-cache does not take over files it did not create.** `.turboturbo/state/created.json` lists its own outputs. Anything else at an output path is
-  reported as a `COLLISION`, left or put back as it was, and the task is not cached.
+- **tt-cache does not take over files it did not create.** `created.json` in its local files (below) lists its own outputs. Anything else in the output
+  folder of a task that builds in place is reported as a `COLLISION`, and the task fails before it builds. Old output of a plain build counts too:
+  delete it once, with the command in the message. Local .NET solution builds keep it, see [Local builds](#local-builds).
+- **Local files are in `.turboturbo/local/node_modules/`**: state, logs, build folders and Turborepo's local cache. Prettier, ESLint and TypeScript skip a
+  folder with that name. `.turboturbo/state/` has only the files that Turborepo hashes.
 - **Secrets are not cached.** [policy.json](../tt-gen/policy.json) applies to inputs, outputs and archive members. A task that breaks it runs uncached.
 - **Tasks run in the real project folder.** Products go to a tool-owned folder where the tool has an option for it (Cargo, MSBuild, uv);
   otherwise the task writes its declared outputs in place.
@@ -133,18 +136,10 @@ Measured in December 2026. Compare numbers within a row only: machines and versi
 
 An edit to a public API recompiles every dependent project. On OrchardCore the cache was then no faster than a plain build.
 
-## Known issues
+## Known limits
 
-Accepted for the CI-only pilot on 2026-12-08, to fix before developers use tt-cache widely. The first four are still in the code as of 2026-12-25. The others
-were not checked again.
-
-1. An ignored file at an output path is saved, overwritten by the build and put back. If the run is killed, it stays overwritten until the next run,
-   and a save by an editor during the build can be lost. Planned: refuse before the build.
-2. Runtime state is inside the repository, so tools such as Prettier can list files under `.turboturbo/`. Planned: move it to `.git/` or the user cache.
-3. `tsc --outDir "shared out"`, quoted with a space, is guarded as `shared`.
-4. A leftover process whose command line contains `sccache` is taken for the idle server and not waited for.
-5. A .NET restore can recreate a missing `packages.lock.json` in a referenced project.
-6. The output scan accepts JSON with a quoted `_authToken`, and the log redactor misses folded YAML values.
-7. An output that is a symlink inside the repository blocks the uncached retry.
-8. ESLint can see `.js` files under `.turboturbo/` while consumers run.
-9. After `--materialize`, a Python edit makes the wheel a `COLLISION`.
+- A build that is killed together with everything around it (`kill -9` of the whole run, a crash of the machine) leaves its half-written output.
+  The next run cannot tell it from your files and refuses until you delete it. After Ctrl-C or a failed build this does not happen.
+- The committed files in `.turboturbo/`, such as `manifest.json` and `turbo.json`, are not in Prettier's style. Put `.turboturbo/` in `.prettierignore`.
+- A symlink in the outputs keeps the task out of the cache. A task that reads a copy of those outputs gets the linked file, but no linked folder.
+- A .NET project that builds in place and refers to a project that asks for a `packages.lock.json` but has none fails. Commit the lockfile.

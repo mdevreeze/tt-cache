@@ -151,7 +151,7 @@ class Fx:
         for p in self.projects:
             for d in ("bin", "obj"):
                 shutil.rmtree(self.co / p / d, ignore_errors=True)
-        shutil.rmtree(self.gen / "state", ignore_errors=True)
+        shutil.rmtree(self.gen / "local/node_modules/state", ignore_errors=True)
 
     def build(self, cache=True, local=None, extra_env=None):
         """a fresh agent's solution build: clean, restore, prepare, build.  -> (rc, real Csc count, stats, seconds)"""
@@ -163,9 +163,9 @@ class Fx:
             env["TT_CACHE_E2E_MAP"] = self.mapped
         t0 = time.time()
         self.dotnet("restore", "All.sln", "-nodeReuse:false", env=env)
-        (self.gen / "pkgs/sln-All/work/build").mkdir(parents=True, exist_ok=True)
+        (self.gen / "local/node_modules/pkgs/sln-All/work/build").mkdir(parents=True, exist_ok=True)
         hook = subprocess.run([*self.tool, sys.executable, "-I", str(TT / "tt-gen/dncache.py"), "prepare", "--gen", str(self.gen), "--work",
-                               str(self.gen / "pkgs/sln-All/work/build"), "--cwd", str(self.co)],
+                               str(self.gen / "local/node_modules/pkgs/sln-All/work/build"), "--cwd", str(self.co)],
                               capture_output=True, text=True, env=dict(env, XDG_CACHE_HOME=str(self.xdg))).stdout.strip()
         if cache and not hook:
             raise RuntimeError("prepare printed no hook")
@@ -178,7 +178,7 @@ class Fx:
         r = self.dotnet("build", "All.sln", "--no-restore", *self.reuse, "-v:n", check_rc=False, env=env)
         if hook:
             subprocess.run([sys.executable, "-I", str(TT / "tt-gen/dncache.py"), "flush", "--gen", str(self.gen),
-                            "--work", str(self.gen / "pkgs/sln-All/work/build")], env=env, check=True)
+                            "--work", str(self.gen / "local/node_modules/pkgs/sln-All/work/build")], env=env, check=True)
         sec = time.time() - t0
         (self.work / "last-build.log").write_text(r.stdout)
         # (SDK 10 and later also name the tool in a message when there is no compiler server: that is no second run)
@@ -718,7 +718,7 @@ def custom_task(fx: Fx, part: range):
 
 
 def _nodes(fx: Fx) -> list[str]:
-    ev = fx.gen / "state/dncache/events"
+    ev = fx.gen / "local/node_modules/state/dncache/events"
     return [ln.split("\t")[0] for f in ev.glob("*.log") for ln in f.read_text().splitlines()] if ev.is_dir() else []
 
 
@@ -772,7 +772,7 @@ def remote(fx: Fx, a):
     out = save(dict(writer, **{main: a.rw}, TT_CACHE_WRITE="1", TF_BUILD="True"))
     check("trusted CI writer uploads the 4 new entries under dotnet/", len(blobs()) == 4, out)
     out = save(dict(writer, **{main: a.rw}, TT_CACHE_WRITE="1", TF_BUILD="True"))
-    check("  a second upload replaces nothing (If-None-Match)", '"existed":4' in (fx.gen / "state/dncache/upload.json").read_text(), out)
+    check("  a second upload replaces nothing (If-None-Match)", '"existed":4' in (fx.gen / "local/node_modules/state/dncache/upload.json").read_text(), out)
 
     fresh = work / "fresh-agent"
     shutil.rmtree(fresh, ignore_errors=True)
@@ -867,11 +867,11 @@ class Dev:
         r = self.run([str(TT / "bin/tt-cache"), "run", "build"], **env)
         sys.path.insert(0, str(TT / "tt-gen"))
         import dncache
-        dev = json.loads((self.fx.gen / "state/dev.json").read_text())
+        dev = json.loads((self.fx.gen / "local/node_modules/state/dev.json").read_text())
         return r.returncode, self.csc(), dncache.stats(self.fx.gen), bool(dev), r.stdout + r.stderr
 
     def turbo_entries(self) -> list[str]:
-        d = self.fx.gen / ".turbo/cache"
+        d = self.fx.gen / "local/node_modules/turbo-cache"
         return sorted(p.name for p in d.iterdir()) if d.is_dir() else []
 
     def stamps(self) -> dict:
@@ -1149,7 +1149,7 @@ def dev_tracked(fx: Fx, part: int):
         for name, ci in [("CI=true", {"CI": "true"}), ("a fork pull request", {"TF_BUILD": "True", "SYSTEM_PULLREQUEST_ISFORK": "True"})]:
             d.git("checkout", "-q", "--", ".")
             d.wipe()
-            shutil.rmtree(fx.gen / ".turbo", ignore_errors=True)
+            shutil.rmtree(fx.gen / "local/node_modules/turbo-cache", ignore_errors=True)
             rc, csc, st, dev, out = d.tt(**ci)
             check(f"{name}: builds as before", rc == 0 and not dev and "TT1001" not in out and b"three" in doc.read_bytes(), out[-1500:])
 
@@ -1203,7 +1203,7 @@ def nested_links(fx: Fx, d: Dev, proj: str, refused, how: str, env: dict):
 
     def clean():
         d.wipe()
-        for p in (fx.co / "Mid/Fresh", fx.gen / ".turbo", fx.gen / ".dncache"):
+        for p in (fx.co / "Mid/Fresh", fx.gen / "local/node_modules/turbo-cache", fx.gen / ".dncache"):
             shutil.rmtree(p, ignore_errors=True)
     for name, link, to in [("<assembly> is a link", "Gen", fx.co / "Committed"),
                            ("<assembly>/<generator> is a link to a link", "Gen/Gen.NamesGenerator", fx.co / "Mid/obj/hop"),
@@ -1279,7 +1279,7 @@ def response_files(fx: Fx, d: Dev, proj: str, refused, how: str, env: dict):
     for name, ci in [("CI=true", {"CI": "true"}), ("a fork pull request", {"TF_BUILD": "True", "SYSTEM_PULLREQUEST_ISFORK": "True"})]:
         d.wipe()
         api.write_text("<committed/>\n")
-        shutil.rmtree(fx.gen / ".turbo", ignore_errors=True)
+        shutil.rmtree(fx.gen / "local/node_modules/turbo-cache", ignore_errors=True)
         rc, csc, st, dev, out = d.tt(**ci, **env)
         check(f"{name}{how}: the response file works as before", rc == 0 and not dev and "TT1001" not in out and b"<member" in api.read_bytes(), out[-1500:])
 
@@ -1325,7 +1325,7 @@ def without_the_task_other_paths(fx: Fx, d: Dev, proj: str, doc: Path, refused):
     for name, ci in [("CI=true", {"CI": "true"}), ("a fork pull request", {"TF_BUILD": "True", "SYSTEM_PULLREQUEST_ISFORK": "True"})]:
         d.git("checkout", "-q", "--", ".")
         d.wipe()
-        shutil.rmtree(fx.gen / ".turbo", ignore_errors=True)
+        shutil.rmtree(fx.gen / "local/node_modules/turbo-cache", ignore_errors=True)
         rc, csc, st, dev, out = d.tt(**ci, **NO_TASK)
         check(f"{name} without tt-cache's task: builds as before", rc == 0 and not dev and csc == 5 and "TT1001" not in out and b"three" in doc.read_bytes(),
               out[-1500:])
@@ -1342,7 +1342,7 @@ def dev_controls(fx: Fx):
     sas.write_text("sv=2023-11-03&sp=racwl&se=2999-01-01T00%3A00%3A00Z&sig=dummyrw")
     rc, csc, st, dev, out = d.tt(TT_CACHE_WRITE="1", TT_CACHE_AZURE_SAS_FILE=str(sas), TT_CACHE_BUDGET="1")
     check("a developer shell with a write SAS and TT_CACHE_WRITE=1: developer mode, entries kept locally, no upload queued",
-          rc == 0 and dev and st["saved"] == 1 and st["queued"] == 0 and not (fx.gen / "state/dncache/upload.json").exists(),
+          rc == 0 and dev and st["saved"] == 1 and st["queued"] == 0 and not (fx.gen / "local/node_modules/state/dncache/upload.json").exists(),
           json.dumps(st) + out[-1500:])
     fx.edit("Core/Calc.cs", "=> 42", "=> 43")
     rc, csc, st, dev, out = d.tt(TT_CACHE_DEV="0")
@@ -1392,7 +1392,7 @@ def dev_reuse(fx: Fx, how: str, part: int):
     d.commit("ext")
 
     def pids():
-        return {f.stem for f in (fx.gen / "state/dncache/events").glob("*.log") if f.stem.isdigit()}
+        return {f.stem for f in (fx.gen / "local/node_modules/state/dncache/events").glob("*.log") if f.stem.isdigit()}
 
     shared = []                                                   # per run: did it use a process that was there before?
 
@@ -1546,7 +1546,7 @@ def dev_reuse_others(fx: Fx, d: Dev, tt, same, one, ext):
     src.write_text(text.replace('"compiled-after-hit" : "compiled")', '"compiled-after-hit" : "compiled", "tool2")'))
 
     def tools():
-        return ["tool2" in ln for f in (fx.gen / "state/dncache/events").glob("*.log") for ln in f.read_text().splitlines() if "\tcompiled\t" in ln]
+        return ["tool2" in ln for f in (fx.gen / "local/node_modules/state/dncache/events").glob("*.log") for ln in f.read_text().splitlines() if "\tcompiled\t" in ln]
     fx.edit("Core/Calc.cs", "=> 40", "=> 44")
     r = tt(tool=tool / "bin/tt-cache")
     same("another tt-cache version: its own task runs, no entry of the old one is used", r, r[1] == 1 and tools() == [True])
@@ -1784,11 +1784,11 @@ def roots_kinds(fx: Fx):
         return subprocess.run([*f.tool, "dotnet", str(dll)], capture_output=True, text=True, env=f.env).stdout.strip().split("|")
 
     def reasons() -> dict:
-        return {Path(ln.split("\t")[0].split("|")[0]).stem: ln.split("\t")[2] for p in (b.gen / "state/dncache/events").glob("*.log")
+        return {Path(ln.split("\t")[0].split("|")[0]).stem: ln.split("\t")[2] for p in (b.gen / "local/node_modules/state/dncache/events").glob("*.log")
                 for ln in p.read_text().splitlines() if ln.split("\t")[1] == "path-bound"}
 
     def status(f: Fx) -> dict:
-        return {Path(ln.split("\t")[0].split("|")[0]).stem: ln.split("\t")[1] for p in (f.gen / "state/dncache/events").glob("*.log")
+        return {Path(ln.split("\t")[0].split("|")[0]).stem: ln.split("\t")[1] for p in (f.gen / "local/node_modules/state/dncache/events").glob("*.log")
                 for ln in p.read_text().splitlines() if ln.split("\t")[1] in ("hit", "miss", "uncached")}
 
     # `checkout-2`: its path starts with the writer's, which must not count as the same folder
@@ -1906,7 +1906,7 @@ def roots_line(fx: Fx, first: str, half: int):
         return f
 
     def events(f: Fx, *kinds) -> dict:
-        return {Path(ln.split("\t")[0].split("|")[0]).stem: ln.split("\t")[-1] for p in (f.gen / "state/dncache/events").glob("*.log")
+        return {Path(ln.split("\t")[0].split("|")[0]).stem: ln.split("\t")[-1] for p in (f.gen / "local/node_modules/state/dncache/events").glob("*.log")
                 for ln in p.read_text().splitlines() if ln.split("\t")[1] in kinds}
 
     def native(name: str, f: Fx, got: dict):
@@ -2058,7 +2058,7 @@ def xml_include(fx: Fx, kind: str):
                 (f.co / name / rel).unlink() if text is None else f.write(f"{name}/{rel}", text)
 
     def events(f: Fx, *kinds) -> dict:
-        return {Path(ln.split("\t")[0].split("|")[0]).stem: ln.split("\t")[-1] for p in (f.gen / "state/dncache/events").glob("*.log")
+        return {Path(ln.split("\t")[0].split("|")[0]).stem: ln.split("\t")[-1] for p in (f.gen / "local/node_modules/state/dncache/events").glob("*.log")
                 for ln in p.read_text().splitlines() if ln.split("\t")[1] in kinds}
 
     def warnings() -> set:
@@ -2163,7 +2163,7 @@ def embed_encoding(fx: Fx):
         git(f, "commit", "-qm", msg)
 
     def events(f: Fx, *kinds) -> dict:
-        return {Path(ln.split("\t")[0].split("|")[0]).stem: ln.split("\t")[-1] for p in (f.gen / "state/dncache/events").glob("*.log")
+        return {Path(ln.split("\t")[0].split("|")[0]).stem: ln.split("\t")[-1] for p in (f.gen / "local/node_modules/state/dncache/events").glob("*.log")
                 for ln in p.read_text().splitlines() if ln.split("\t")[1] in kinds}
 
     def native(name: str, f: Fx, got: dict) -> dict:
@@ -2379,7 +2379,7 @@ def roots_dev(fx: Fx):
         def agent():
             """a fresh CI job: nothing left of earlier ones"""
             ci.wipe()
-            for d in (fx.gen / ".turbo", fx.gen / ".dncache"):
+            for d in (fx.gen / "local/node_modules/turbo-cache", fx.gen / ".dncache"):
                 shutil.rmtree(d, ignore_errors=True)
             for f in (work / "agent-job").iterdir():
                 f.unlink() if f.is_file() else shutil.rmtree(f)
@@ -2454,7 +2454,7 @@ def native_library(fx: Fx):
 
     def wrote(name, who):
         """who packed the entries of the last build with the cache (flush's saved.log; the scenario's control build left it)"""
-        lines = [ln.split("\t") for ln in (fx.gen / "state/dncache/events/saved.log").read_text().splitlines()]
+        lines = [ln.split("\t") for ln in (fx.gen / "local/node_modules/state/dncache/events/saved.log").read_text().splitlines()]
         check(f"{name}:   {len(lines)} entries written by {who} code", lines and {ln[3] for ln in lines} == {who}, str(lines))
 
     def built(env):

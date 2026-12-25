@@ -11,7 +11,7 @@ Storage, Cloudflare R2 or Amazon S3.
 - **CI writes, everyone else reads.** Developers and pull requests from forks cannot change the shared cache.
 - **The cache is never required.** If the storage is down, the build runs without it.
 
-It is early software and runs on Linux only. Read the [known issues](docs/reference.md#known-issues) first.
+It is early software and runs on Linux only. Read the [known limits](docs/reference.md#known-limits) first.
 
 ## Try it
 

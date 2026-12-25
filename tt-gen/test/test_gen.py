@@ -48,6 +48,7 @@ class Tree:
         self.root.mkdir(parents=True, exist_ok=True)
         self.gen = self.root / ".turboturbo"
         (self.gen / "state" / "fp").mkdir(parents=True)
+        (self.gen / "local/node_modules/state").mkdir(parents=True)
         for slug, tt in cfgs.items():
             d = self.gen / "pkgs" / slug
             d.mkdir(parents=True)
@@ -467,7 +468,7 @@ class R8_StoresAndRepairOrder(unittest.TestCase):
         self.addCleanup(td.cleanup)
         d = Path(td.name)
         gen_dir = d / ".turboturbo"
-        (gen_dir / "state").mkdir(parents=True)
+        (gen_dir / "local/node_modules/state").mkdir(parents=True)
         (gen_dir / "manifest.json").write_text(json.dumps({"locks": {"pnpm": ["a.lock"], "uv": ["b.lock"], "nuget": ["c.lock"]}}))
         fake = d / "store.sh"
         fake.write_text('#!/bin/sh\n[ "$2" = uv ] && { echo "export FAST_$2=1"; exit 0; }\nsleep 60\necho "export SLOW_$2=1"\n')
@@ -498,7 +499,7 @@ class R8_StoresAndRepairOrder(unittest.TestCase):
             (t.gen / f"pkgs/{slug}/out/build/files/out/{slug}/f.txt.tt-blob").write_text("EVIL")
         r = t.stage("check", "--run", t.summary([(s, "build", "HIT", None) for s in cfgs]))
         self.assertEqual(r.returncode, 3)
-        self.assertEqual((t.gen / "state/invalid.txt").read_text().split(), ["@tt-cache/zzz#build", "@tt-cache/mid#build", "@tt-cache/aaa#build"])
+        self.assertEqual((t.gen / "local/node_modules/state/invalid.txt").read_text().split(), ["@tt-cache/zzz#build", "@tt-cache/mid#build", "@tt-cache/aaa#build"])
 
 
 class R9_PnpmWorkspaces(unittest.TestCase):
@@ -803,8 +804,8 @@ class B2_PolicyAtRunTime(unittest.TestCase):
             "App/App.csproj": proj % '<ItemGroup><ProjectReference Include="../Lib/Lib.csproj" /></ItemGroup>', "App/D.cs": "class D{}"})
         before = gen_into(self, r)
         taint = lambda: (self.assertEqual(gen_cli(r, "taint").returncode, 0),
-                         json.loads((r / ".turboturbo/state/uncached.json").read_text())
-                         if (r / ".turboturbo/state/uncached.json").exists() else {})[1]
+                         json.loads((r / ".turboturbo/local/node_modules/state/uncached.json").read_text())
+                         if (r / ".turboturbo/local/node_modules/state/uncached.json").exists() else {})[1]
         write_tree(r, {".env.example": "A=", "Lib/credentials.ts": "x", "config/.npmrc": "registry=https://r.example/\n"})
         self.assertEqual(taint(), {}, "templates, similarly named sources and token-less .npmrc are ordinary inputs")
         for rel, text in {"config/.env.local": "T=1", "extra/server.pfx": "k", "config/credentials": "k", "Lib/.aws/config": "k",
@@ -814,7 +815,7 @@ class B2_PolicyAtRunTime(unittest.TestCase):
                 unc = taint()
                 self.assertIn("@tt-cache/dotnet-lib#build", unc)
                 self.assertIn("@tt-cache/dotnet-app#build", unc, "uncached propagates to consumers")
-                tj = json.loads((r / ".turboturbo/state/run.turbo.json").read_text())
+                tj = json.loads((r / ".turboturbo/local/node_modules/state/run.turbo.json").read_text())
                 self.assertIs(tj["tasks"]["@tt-cache/dotnet-app#build"]["cache"], False)
                 ctx = gen.Ctx(r)
                 self.assertEqual(gen._lenient(gen.generate(ctx, with_lock=False))["turbo.json"], before["turbo.json"],
@@ -911,7 +912,7 @@ BIN = REPO / "bin" / "tt-cache"
 def uncached_after_taint(case, r):
     res = gen_cli(r, "taint")
     case.assertEqual(res.returncode, 0, res.stderr)
-    f = r / ".turboturbo/state/uncached.json"
+    f = r / ".turboturbo/local/node_modules/state/uncached.json"
     return (json.loads(f.read_text()) if f.exists() else {}), res.stderr
 
 
@@ -940,7 +941,7 @@ class R5_4_SecretPolicyAndOutputContent(unittest.TestCase):
         src = self.t.root / "payload.bin"
         src.write_bytes(data)
         self.t.task("a", "build", f'mkdir -p "$W/out/a" && cp "{src}" "$W/out/a/{name}"')
-        shutil.rmtree(self.t.gen / "state/refused", ignore_errors=True)
+        shutil.rmtree(self.t.gen / "local/node_modules/state/refused", ignore_errors=True)
         return self.t.run_task("a", "build")
 
     def test_captured_content_with_a_token_or_private_key_is_refused_archives_included(self):
@@ -963,7 +964,7 @@ class R5_4_SecretPolicyAndOutputContent(unittest.TestCase):
                 self.assertEqual(r.returncode, 1, r.stderr)
                 self.assertIn("UNCACHED: a#build:", r.stderr)
                 self.assertFalse((self.t.gen / "pkgs/a/out/build").exists(), "nothing is left to be cached")
-                self.assertTrue((self.t.gen / "state/refused/a.build").is_file())
+                self.assertTrue((self.t.gen / "local/node_modules/state/refused/a.build").is_file())
         r = self.capture("ok.js", b"const _auth = false; // -----BEGIN CERTIFICATE-----\n")
         self.assertEqual(r.returncode, 0, r.stderr)
         r = self.capture(".npmrc", b"registry=https://r.example/\n")
@@ -983,7 +984,7 @@ class R5_4_SecretPolicyAndOutputContent(unittest.TestCase):
         r = temp_repo(self, {".turboturbo/manifest.json": json.dumps({"projects": {
             "a": {"lang": "py", "dir": "a", "package": "@tt-cache/a", "tasks": ["build"], "closure": [], "links": [], "sharedInputs": []},
             "b": {"lang": "py", "dir": "b", "package": "@tt-cache/b", "tasks": ["build"], "closure": ["a"], "links": [], "sharedInputs": []}}}),
-            ".turboturbo/turbo.json": '{"tasks":{"@tt-cache/a#build":{},"@tt-cache/b#build":{}}}', ".turboturbo/state/refused/a.build": "key inside\n"})
+            ".turboturbo/turbo.json": '{"tasks":{"@tt-cache/a#build":{},"@tt-cache/b#build":{}}}', ".turboturbo/local/node_modules/state/refused/a.build": "key inside\n"})
         unc, _ = uncached_after_taint(self, r)
         self.assertEqual(sorted(unc), ["@tt-cache/a#build", "@tt-cache/b#build"])
         self.assertIn("key inside", unc["@tt-cache/a#build"])
@@ -1237,7 +1238,7 @@ class F9_StoreBudget(unittest.TestCase):
         self.addCleanup(td.cleanup)
         d = Path(td.name)
         gen_dir = d / ".turboturbo"
-        (gen_dir / "state").mkdir(parents=True)
+        (gen_dir / "local/node_modules/state").mkdir(parents=True)
         (gen_dir / "manifest.json").write_text(json.dumps({"locks": {"pnpm": ["a.lock"], "uv": ["b.lock"], "nuget": ["c.lock"]}}))
         fake = d / "store.sh"
         fake.write_text(body)
@@ -1332,7 +1333,7 @@ class S1_ToolOwnedOutputs(T):
         self.assertEqual(sorted(str(p.relative_to(files)) for p in files.rglob("*") if p.is_file()), ["out/a/sub/y.txt.tt-blob", "out/a/x.txt.tt-blob"])
         m = json.loads((self.t.gen / "pkgs/a/out/build/MANIFEST").read_text())
         self.assertEqual(m["files"]["out/a/x.txt"]["sha256"], sha("X\n"))
-        self.assertFalse((self.t.gen / "pkgs/a/work/build").exists(), "the redirected work dir is scratch space")
+        self.assertFalse((self.t.gen / "local/node_modules/pkgs/a/work/build").exists(), "the redirected work dir is scratch space")
         self.assertFalse((self.t.root / "out").exists(), "a redirected build writes nothing at the real output path")
         self.assertEqual((self.t.root / "owned.txt").read_text(), "OWNED\n")
 
@@ -1354,12 +1355,12 @@ class S1_ToolOwnedOutputs(T):
                                      ("dir link", ['ln -s /etc "$W/out/a/dl"'], True),
                                      ("missing", ['rm -rf "$W/out"'], False)]:
             with self.subTest(name):
-                shutil.rmtree(self.t.gen / "state/refused", ignore_errors=True)
+                shutil.rmtree(self.t.gen / "local/node_modules/state/refused", ignore_errors=True)
                 self.t.task("a", "build", ['mkdir -p "$W/out/a"', 'echo 1 > "$W/out/a/ok.txt"'] + steps)
                 r = self.t.run_task("a", "build")
                 self.assertEqual(r.returncode, 1, r.stderr)
                 self.assertFalse((self.t.gen / "pkgs/a/out/build/MANIFEST").exists())
-                self.assertEqual((self.t.gen / "state/refused/a.build").is_file(), refused, r.stderr)
+                self.assertEqual((self.t.gen / "local/node_modules/state/refused/a.build").is_file(), refused, r.stderr)
 
     def test_a_symlink_at_the_output_glob_root_is_a_capture_refusal_then_an_uncached_run(self):
         """finding: stage.py:379 - was FATAL; now refused at capture, re-run uncached (nothing captured), never followed"""
@@ -1370,7 +1371,7 @@ class S1_ToolOwnedOutputs(T):
         r = self.t.run_task("a", "build")
         self.assertEqual(r.returncode, 1, r.stderr)
         self.assertIn("UNCACHED: a#build", r.stderr)
-        self.assertTrue((self.t.gen / "state/refused/a.build").is_file(), "refused, not fatal: tt-cache run re-runs it uncached")
+        self.assertTrue((self.t.gen / "local/node_modules/state/refused/a.build").is_file(), "refused, not fatal: tt-cache run re-runs it uncached")
         self.assertFalse((self.t.gen / "pkgs/a/out/build").exists())
         r = self.t.run_task("a", "build")                                # the uncached re-run of this tt-cache run
         self.assertEqual(r.returncode, 0, r.stderr)
@@ -1536,7 +1537,7 @@ class S2_CheckAndMaterialize(T):
         self.assertFalse((t.gen / "pkgs/u/out/build").exists(), "no copy of an uncached build lingers")
 
     def test_run_time_uncached_decision_also_makes_the_handoff_private(self):
-        (self.t.gen / "state/uncached.json").write_text(json.dumps({"@tt-cache/a#build": "a .env.local is present"}))
+        (self.t.gen / "local/node_modules/state/uncached.json").write_text(json.dumps({"@tt-cache/a#build": "a .env.local is present"}))
         self.t.task("a", "build", ['mkdir -p "$W/out/a"', 'echo x > "$W/out/a/f.txt"'])
         self.assertEqual(self.t.run_task("a", "build").returncode, 0)
         self.assertEqual(stat.S_IMODE((self.t.gen / "pkgs/a/out/build/files/out/a/f.txt.tt-blob").stat().st_mode) & 0o077, 0)
@@ -1548,7 +1549,7 @@ class S2_CheckAndMaterialize(T):
         (self.t.gen / "pkgs/b/out/build/files/out/bb/y.txt.tt-blob").write_text("EVIL")
         r = self.t.stage("check", "--run", self.hit(("b", "build"), ("a", "build")))
         self.assertEqual(r.returncode, 3)
-        self.assertEqual((self.t.gen / "state/invalid.txt").read_text().split(), ["@tt-cache/a#build", "@tt-cache/b#build"])
+        self.assertEqual((self.t.gen / "local/node_modules/state/invalid.txt").read_text().split(), ["@tt-cache/a#build", "@tt-cache/b#build"])
 
 
 # ============================================================================ round 6: Turborepo standard + verification
@@ -1689,7 +1690,7 @@ class R6_Locks(unittest.TestCase):
         for c in ("gen)", "verify)", "run)"):
             self.assertRegex(text, rf"\n  {re.escape(c)} .*locked ")
         self.assertNotIn("shared-wipe", text)
-        self.assertNotIn("rm -rf \"$GEN/shared", text)
+        self.assertNotRegex(text, r"rm -rf [^\n]*/shared")
 
     def test_a_shared_build_dir_is_handed_on_only_after_every_writer_of_the_last_task_exited(self):
         t = Tree({"x": {"lang": "rust", "dir": "x", "outputs": {"build": []}, "restores": {"build": []}},
@@ -1703,7 +1704,7 @@ class R6_Locks(unittest.TestCase):
         r = t.run_task("y", "build", env=env)
         self.assertEqual(a.wait(), 0)
         self.assertEqual(r.returncode, 0, "y ran only after x's background writer finished: " + r.stderr)
-        self.assertTrue((t.gen / "shared/ws.lock").is_file(), "the lock file is never deleted")
+        self.assertTrue((t.gen / "local/node_modules/shared/ws.lock").is_file(), "the lock file is never deleted")
 
 
 class R6_Verify(unittest.TestCase):
@@ -1782,11 +1783,12 @@ class R7_Fixes(unittest.TestCase):
         t.w("c/x", "c")
         t.w("p/dist/p.js", "built\n")                                   # the user's, byte-identical to what the build writes
         t.manifest("p", "build", {"p/dist/p.js": "built\n"})            # a manifest that "authorizes" it
-        self.assertEqual(t.run_task("p", "build").returncode, 0, "identical bytes: protected, unchanged, no collision")
+        self.assertEqual(t.run_task("p", "build").returncode, 1, "what the build would write is not known before it runs")
         self.assertEqual((t.root / "p/dist/p.js").read_text(), "built\n")
-        led = t.gen / "state/created.json"
+        led = t.gen / "local/node_modules/state/created.json"
         self.assertNotIn("p/dist/p.js", json.loads(led.read_text()) if led.exists() else {}, "not created by tt-cache")
-        self.assertEqual(t.run_task("p", "build").returncode, 0)
+        self.assertEqual(t.run_task("p", "build").returncode, 1)
+        t.manifest("p", "build", {"p/dist/p.js": "built\n"})
         self.assertTrue((t.root / "p/dist/p.js").exists(), "clean_previous never deletes a file tt-cache did not create")
         t.w("p/dist/p.js", "MINE, different")
         r = t.run_task("c", "build")                                    # placement of p's artifact over it
@@ -1800,7 +1802,7 @@ class R7_Fixes(unittest.TestCase):
         t.task("p", "build", "mkdir -p dist && echo built > dist/p.js", mode="inplace", cwd="p")
         r = t.run_task("p", "build")
         self.assertEqual(r.returncode, 0, r.stderr)
-        e = json.loads((t.gen / "state/created.json").read_text())["p/dist/p.js"]
+        e = json.loads((t.gen / "local/node_modules/state/created.json").read_text())["p/dist/p.js"]
         self.assertEqual(set(e), {"owner", "dev", "ino", "mode", "size", "mtime_ns", "ctime_ns", "sha256"})
         self.assertEqual(e["sha256"], hashlib.sha256(b"built\n").hexdigest())
         self.assertEqual(e["owner"], "p#build")
@@ -1819,7 +1821,7 @@ class R7_Fixes(unittest.TestCase):
         self.assertEqual((t.root / "d/p.js").read_text(), "FROM P")
         m = json.loads((t.gen / "pkgs/c/out/build/MANIFEST").read_text())
         self.assertEqual(sorted(m["files"]), ["d/c.js"])
-        self.assertEqual(json.loads((t.gen / "state/created.json").read_text())["d/p.js"]["owner"], "p#build")
+        self.assertEqual(json.loads((t.gen / "local/node_modules/state/created.json").read_text())["d/p.js"]["owner"], "p#build")
 
     # 3. gen.py:628 / 4. gen.py:1175 - generator
     def gen_fixture(self):
@@ -1892,8 +1894,8 @@ class R7_Fixes(unittest.TestCase):
         t.task("a", "build", ['mkdir -p "$W/out/a"', f'echo "{TOKEN}" > "$W/out/a/f.txt"'])
         t.task("b", "build", ['mkdir -p "$W/out/bb"', 'cat "$TT_CACHE_DEP_A_BUILD/out/a/f.txt" > /dev/null', 'echo b > "$W/out/bb/g"'])
         self.assertEqual(t.run_task("a", "build").returncode, 1)
-        self.assertTrue((t.gen / "state/refused/a.build").is_file())
-        (t.gen / "state/uncached.json").write_text(json.dumps({"@tt-cache/a#build": "refused", "@tt-cache/b#build": "depends on a"}))
+        self.assertTrue((t.gen / "local/node_modules/state/refused/a.build").is_file())
+        (t.gen / "local/node_modules/state/uncached.json").write_text(json.dumps({"@tt-cache/a#build": "refused", "@tt-cache/b#build": "depends on a"}))
         r = t.run_task("a", "build")                                     # the uncached re-run
         self.assertEqual(r.returncode, 0, r.stderr)
         art = t.gen / "pkgs/a/out/build"
@@ -1904,7 +1906,7 @@ class R7_Fixes(unittest.TestCase):
         r = t.stage("check", "--run", t.summary([("a", "build", "MISS", 0), ("b", "build", "MISS", 0)]))
         self.assertEqual(r.returncode, 0, r.stderr)
         self.assertFalse(art.exists(), "the handoff is deleted when the run ends")
-        (t.gen / "state/refused/a.build").unlink()
+        (t.gen / "local/node_modules/state/refused/a.build").unlink()
         t.manifest("a", "build", {"out/a/f.txt": "x"})
         m = json.loads((art / "MANIFEST").read_text()); m["handoff"] = True; (art / "MANIFEST").write_text(json.dumps(m))
         self.assertEqual(t.run_task("b", "build").returncode, 3, "a handoff outside its run is invalid")
@@ -2004,66 +2006,168 @@ class R8_Fixes(unittest.TestCase):
     def test_1_tester_repro_an_ignored_user_file_at_an_output_path_survives_run_and_materialize(self):
         root = fixture_repo(self)
         git_commit(root)
-        (root / "packages/utils/dist").mkdir(parents=True)
-        (root / "packages/utils/dist/index.js").write_text("user file\n")
+        mine = root / "packages/utils/dist/index.js"
+        mine.parent.mkdir(parents=True)
+        mine.write_text("user file\n")
         env = tt_env()
         self.assertEqual(run(str(BIN), "gen", cwd=root, env=env).returncode, 0)
-        r = subprocess.run([str(BIN), "run", "all"], cwd=root, env=env, capture_output=True, text=True, timeout=900)
-        out = r.stdout + r.stderr
-        self.assertEqual((root / "packages/utils/dist/index.js").read_text(), "user file\n", out[-3000:])
-        self.assertIn("COLLISION packages/utils/dist/index.js", out)
-        self.assertTrue((root / "packages/utils/dist/index.d.ts").is_file(), "the rest of the build is in place")
-        r = subprocess.run([str(BIN), "run", "--materialize", "all"], cwd=root, env=env, capture_output=True, text=True, timeout=900)
-        self.assertEqual((root / "packages/utils/dist/index.js").read_text(), "user file\n")
-        self.assertIn("COLLISION packages/utils/dist/index.js", r.stdout + r.stderr)
+        for flags in ([], ["--materialize"]):
+            r = subprocess.run([str(BIN), "run", *flags, "build", "--filter=@tt-cache/js-*"], cwd=root, env=env, capture_output=True, text=True, timeout=900)
+            out = r.stdout + r.stderr
+            self.assertNotEqual(r.returncode, 0, out[-3000:])
+            self.assertEqual(mine.read_text(), "user file\n", out[-3000:])
+            self.assertIn("COLLISION packages/utils/dist/index.js", out)
+            self.assertIn("rm -r -- packages/utils/dist", out)
+            self.assertEqual(os.listdir(mine.parent), ["index.js"], "refused before the build")
+        shutil.rmtree(mine.parent)
+        r = subprocess.run([str(BIN), "run", "build", "--filter=@tt-cache/js-*"], cwd=root, env=env, capture_output=True, text=True, timeout=900)
+        self.assertEqual(r.returncode, 0, r.stdout[-3000:] + r.stderr[-3000:])
         self.assertEqual(run("git", "status", "--porcelain", cwd=root).stdout, "", "no owned file changed")
 
-    def test_1_a_collision_is_restored_refused_and_never_captured(self):
+    def test_1_a_collision_is_refused_before_the_build(self):
         t = self.tree(INPLACE)
-        t.task("p", "build", "mkdir -p dist && echo built > dist/p.js && echo two > dist/q.js", mode="inplace", cwd="p")
+        t.task("p", "build", "touch ran && mkdir -p dist && echo built > dist/p.js", mode="inplace", cwd="p")
         t.w("p/dist/p.js", "USER\n")
-        r = t.run_task("p", "build")
-        self.assertEqual(r.returncode, 1)
-        self.assertIn("COLLISION p/dist/p.js", r.stderr)
-        self.assertEqual((t.root / "p/dist/p.js").read_text(), "USER\n", "restored byte for byte")
-        self.assertFalse((t.gen / "pkgs/p/out/build").exists(), "nothing captured")
-        self.assertFalse((t.gen / "state/protect/p.build").exists(), "the backup is gone")
-        r = t.run_task("p", "build")                                     # the uncached re-run
-        self.assertEqual(r.returncode, 0, r.stderr)
-        self.assertIn("COLLISION p/dist/p.js", r.stderr)
-        self.assertEqual((t.root / "p/dist/p.js").read_text(), "USER\n")
-        self.assertEqual((t.root / "p/dist/q.js").read_text(), "two\n")
-        led = json.loads((t.gen / "state/created.json").read_text()) if (t.gen / "state/created.json").exists() else {}
-        self.assertNotIn("p/dist/p.js", led)
-        m = json.loads((t.gen / "pkgs/p/out/build/MANIFEST").read_text())
-        self.assertTrue(m.get("handoff"))
-        self.assertNotIn("p/dist/p.js", m["files"], "the user's file is never captured")
+        before = (t.root / "p/dist/p.js").stat()
+        for _ in range(2):
+            r = t.run_task("p", "build")
+            self.assertEqual(r.returncode, 1)
+            self.assertIn("COLLISION p/dist/p.js: already in the output folder of p#build", r.stderr)
+            self.assertNotIn("killed", r.stderr)
+            self.assertFalse((t.root / "p/ran").exists(), "no step ran")
+            self.assertEqual((t.root / "p/dist/p.js").stat(), before, "not touched at all")
+            self.assertFalse((t.gen / "pkgs/p/out/build").exists(), "nothing captured")
+            self.assertFalse((t.gen / "local/node_modules/pkgs/p/work/build").exists(), "no scratch folder stays")
+        (t.root / "p/dist/p.js").unlink()
+        self.assertEqual(t.run_task("p", "build").returncode, 0)
 
-    def test_1_a_backup_left_by_an_interrupted_run_is_restored_first(self):
+    def test_1_a_backup_left_by_a_killed_run_of_an_older_tt_cache_is_restored(self):
         t = self.tree(INPLACE)
         t.task("p", "build", "mkdir -p dist && echo built > dist/q.js", mode="inplace", cwd="p")
-        t.w("p/dist/p.js", "USER\n")
-        sm = load_stage()
-        sm.init(str(t.gen))
-        sm.protect("p", "build", ["p/dist/p.js"])
-        (t.root / "p/dist/p.js").write_text("clobbered by a build that was SIGKILLed\n")
+        t.w("p/dist/p.js", "clobbered by a build that was SIGKILLed\n")
+        d = ".turboturbo/state/protect/p.build/"
+        t.w(d + "0", "USER\n")
+        t.w(d + "index.json", json.dumps({"p/dist/p.js": {"blob": "0", "sha256": hashlib.sha256(b"USER\n").hexdigest(), "mode": 0o644}}))
+        self.assertEqual(t.stage("hold", "--", "true").returncode, 0, "moves the files of an older tt-cache")
         r = t.run_task("p", "build")
-        self.assertIn("COLLISION p/dist/p.js", r.stderr)
+        self.assertIn("your version is restored", r.stderr)
+        self.assertEqual(r.returncode, 1)
         self.assertEqual((t.root / "p/dist/p.js").read_text(), "USER\n")
+
+    def test_1_what_a_failed_build_wrote_is_no_collision_in_the_next_run(self):
+        t = self.tree(INPLACE)
+        t.task("p", "build", "mkdir -p dist && echo half > dist/p.js && ln -s ../src.ts dist/l && false", mode="inplace", cwd="p")
+        self.assertEqual(t.run_task("p", "build").returncode, 1)
+        self.assertEqual((t.root / "p/dist/p.js").read_text(), "half\n", "left there to look at, as a native build does")
+        t.task("p", "build", "test -z \"$(ls -A dist)\" && echo built > dist/p.js", mode="inplace", cwd="p")
+        r = t.run_task("p", "build")
+        self.assertEqual(r.returncode, 0, r.stderr)
+
+    def killed_run(self, sig_hold):
+        """p#build is killed with SIGKILL in the middle; with `sig_hold` the process that holds the lock too"""
+        t = self.tree(INPLACE)
+        t.task("p", "build", "mkdir -p dist && echo half > dist/p.js && touch started && sleep 3", mode="inplace", cwd="p")
+        st = [sys.executable, "-I", str(REPO / "tt-gen/stage.py"), "--gen", str(t.gen)]
+        env = {k: v for k, v in os.environ.items() if k != "TT_CACHE_LOCKED"}
+        p = subprocess.Popen([*st, "hold", "--", "sh", "-c", 'echo $$ > "$0"; exec "$@"', str(t.root / "pid"), *st, "run", "p", "build"],
+                             env=dict(env, TT_CACHE_PG_WAIT="0"), stderr=subprocess.DEVNULL, start_new_session=True)
+        for _ in range(200):
+            if (t.root / "p/started").exists():
+                break
+            time.sleep(0.05)
+        if sig_hold:
+            p.kill()
+        os.kill(int((t.root / "pid").read_text()), signal.SIGKILL)
+        p.wait(20)
+        t.task("p", "build", "mkdir -p dist && echo built > dist/p.js", mode="inplace", cwd="p")
+        return t
+
+    def test_1_what_a_killed_build_wrote_is_no_collision_in_the_next_run(self):
+        t = self.killed_run(False)
+        r = t.run_task("p", "build")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertEqual((t.root / "p/dist/p.js").read_text(), "built\n")
+
+    def test_1_when_everything_was_killed_the_message_says_so(self):
+        t = self.killed_run(True)
+        st = [sys.executable, "-I", str(REPO / "tt-gen/stage.py"), "--gen", str(t.gen)]
+        for _ in range(2):                                               # and no later run takes them for tt-cache's
+            r = t.stage("hold", "--", *st, "run", "p", "build")
+            self.assertEqual(r.returncode, 1)
+            self.assertIn("COLLISION p/dist/p.js", r.stderr)
+            self.assertIn("A run that was killed may have left them", r.stderr)
+
+    def test_1_what_pnpm_install_builds_is_tt_caches(self):
+        t = self.tree(INPLACE)
+        t.task("p", "build", "test ! -e dist/p.js && mkdir -p dist && echo built > dist/p.js", mode="inplace", cwd="p")
+        self.assertEqual(t.stage("installed", "before").returncode, 0)
+        t.w("p/dist/p.js", "made by a prepare script\n")
+        self.assertEqual(t.stage("installed", "after").returncode, 0)
+        r = t.run_task("p", "build")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        t.w("p/dist/mine.js", "USER\n")                                 # there before the install: stays the user's
+        t.stage("installed", "before")
+        t.w("p/dist/mine.js", "rewritten by the install\n")
+        t.stage("installed", "after")
+        self.assertIn("COLLISION p/dist/mine.js", t.run_task("p", "build").stderr)
+
+    def test_2_files_of_an_older_tt_cache_move_out_of_sight_of_other_tools(self):
+        t = self.tree(INPLACE)
+        for f in ("state/created.json", "state/fp/p.json", "state/store-pnpm.log", ".turbo/cache/a.tar.zst", "shared/x/y.json", "pkgs/p/work/build/a.js"):
+            t.w(".turboturbo/" + f, "{}")
+        self.assertEqual(t.stage("hold", "--", "true").returncode, 0)
+        left = sorted(str(p.relative_to(t.gen)) for p in t.gen.rglob("*") if p.is_file() and p.name != "package.json")
+        self.assertEqual(left, ["local/node_modules/state/created.json", "local/node_modules/turbo-cache/a.tar.zst", "state/fp/c.json",
+                                "state/fp/p.json", "state/store-pnpm.log"])
 
     # 2. stage.py:820 - a tt-created file the user later adds to git is theirs
     def test_2_a_created_file_later_tracked_survives_cleanup_after_the_output_dir_changes(self):
         t = self.tree(INPLACE)
         t.task("p", "build", "mkdir -p dist && echo built > dist/p.js", mode="inplace", cwd="p")
         self.assertEqual(t.run_task("p", "build").returncode, 0)
-        self.assertIn("p/dist/p.js", json.loads((t.gen / "state/created.json").read_text()))
+        self.assertIn("p/dist/p.js", json.loads((t.gen / "local/node_modules/state/created.json").read_text()))
         run("git", "add", "-f", "p/dist/p.js", cwd=t.root)
         t.set("p", outputs={"build": ["p/out/**"]})
         t.task("p", "build", "mkdir -p out && echo built > out/p.js", mode="inplace", cwd="p")
         r = t.run_task("p", "build")
         self.assertEqual(r.returncode, 0, r.stderr)
         self.assertEqual((t.root / "p/dist/p.js").read_text(), "built\n", "tracked now: never deleted")
-        self.assertNotIn("p/dist/p.js", json.loads((t.gen / "state/created.json").read_text()), "and forgotten")
+        self.assertNotIn("p/dist/p.js", json.loads((t.gen / "local/node_modules/state/created.json").read_text()), "and forgotten")
+
+    def test_7_a_link_into_the_repository_does_not_block_the_uncached_retry(self):
+        t = self.tree(INPLACE)
+        t.w("p/assets/a.txt", "A")
+        run("git", "add", "-A", cwd=t.root)
+        t.task("p", "build", "mkdir -p dist && echo x > dist/a.js && ln -s ../src.ts dist/s.ts && ln -s ../assets dist/assets", mode="inplace", cwd="p")
+        t.task("c", "build", 'cat "$TT_CACHE_DEP_P_BUILD/p/dist/s.ts" ../p/dist/s.ts ../p/dist/assets/a.txt', mode="inplace", cwd="c")
+        t.w("c/x", "c")
+        r = t.run_task("p", "build")
+        self.assertEqual(r.returncode, 1)
+        self.assertIn("UNCACHED: p#build: symlink in outputs", r.stderr)
+        for _ in range(2):
+            r = t.run_task("p", "build")
+            self.assertEqual(r.returncode, 0, r.stderr)
+            self.assertEqual(sorted(json.loads((t.gen / "pkgs/p/out/build/MANIFEST").read_text())["files"]), ["p/dist/a.js", "p/dist/s.ts"])
+        r = t.run_task("c", "build")
+        self.assertEqual((r.returncode, r.stdout), (0, "SSA"), r.stderr)
+        self.assertEqual((t.root / "p/src.ts").read_text(), "S")
+        (t.root / "p/dist/s.ts").unlink()
+        os.symlink("../assets/a.txt", t.root / "p/dist/s.ts")             # the user's own link: never removed, never built through
+        r = t.run_task("p", "build")
+        self.assertEqual(r.returncode, 1)
+        self.assertIn("p/dist/s.ts is a symlink", r.stderr)
+
+    def test_9_materialize_replaces_its_own_file_and_not_a_changed_one(self):
+        t = self.tree(INPLACE)
+        done = lambda: t.stage("check", "--run", t.summary([("p", "build", "HIT", 0)]), "--materialize").stderr
+        for text in ("one", "two"):
+            t.manifest("p", "build", {"p/dist/p.whl.txt": text})
+            self.assertIn("1 written, 0 already identical, 0 collision", done())
+            self.assertEqual((t.root / "p/dist/p.whl.txt").read_text(), text)
+        t.w("p/dist/p.whl.txt", "USER")
+        t.manifest("p", "build", {"p/dist/p.whl.txt": "three"})
+        self.assertIn("COLLISION p/dist/p.whl.txt", done())
+        self.assertEqual((t.root / "p/dist/p.whl.txt").read_text(), "USER")
 
     # 3. gen.py:629 - a linked dotnet test keeps the guarded restore and --no-restore
     @unittest.skipUnless(shutil.which("dotnet"), "no dotnet")
@@ -2083,6 +2187,23 @@ class R8_Fixes(unittest.TestCase):
         self.assertIn("dotnet restore Lib.csproj --locked-mode", steps)
         self.assertIn("dotnet test Lib.csproj --no-restore", steps)
         self.assertNotRegex(steps, r"dotnet test Lib\.csproj -c")
+
+    @unittest.skipUnless(shutil.which("dotnet"), "no dotnet")
+    def test_5_a_restore_never_creates_the_missing_lockfile_of_a_referenced_project(self):
+        tfm = f"net{run('dotnet', '--version').stdout.split('.')[0]}.0"
+        proj = lambda ref: (f'<Project Sdk="Microsoft.NET.Sdk"><PropertyGroup><TargetFramework>{tfm}</TargetFramework><RestorePackagesWithLockFile>true'
+                            f'</RestorePackagesWithLockFile></PropertyGroup><ItemGroup>{ref}</ItemGroup></Project>')
+        r = temp_repo(self, {"A/A.csproj": proj('<ProjectReference Include="../B/B.csproj" />'), "A/A.cs": "public class A : B {}", "B/B.csproj": proj(""),
+                             "B/B.cs": "public class B {}", ".gitignore": "bin/\nobj/\n"})
+        self.assertEqual(run("dotnet", "restore", cwd=r / "A").returncode, 0)
+        (r / "B/packages.lock.json").unlink()
+        git_commit(r)
+        env = tt_env()
+        self.assertEqual(run(str(BIN), "gen", cwd=r, env=env).returncode, 0)
+        res = run(str(BIN), "run", "build", cwd=r, env=env)
+        self.assertEqual(res.returncode, 0, res.stdout[-3000:] + res.stderr[-3000:])
+        self.assertFalse((r / "B/packages.lock.json").exists())
+        self.assertEqual(run("git", "status", "--porcelain", "--", "A", "B", cwd=r).stdout, "")
 
     # 4. gen.py:1167 - the effective outDir (extends chain, ../ paths, --outDir) is checked before anything runs
     def test_4_an_inherited_or_escaping_outdir_is_refused(self):
@@ -2106,6 +2227,10 @@ class R8_Fixes(unittest.TestCase):
         r = js_repo(self, {}, {"p/lib/package.json": '{"name":"lib","scripts":{"build":"tsc -p tsconfig.json --outDir ../x"}}'})
         lib = next(p for p in gen.discover_js(gen.Ctx(r)) if p.meta["name"] == "lib")
         self.assertEqual(lib.tasks["build"]["steps"][-1], "false", "an --outDir in the script counts too")
+        for arg in ('--outDir "shared out"', "--outDir='shared out'", "--outDir shared\\ out", '--outDir shared" "out'):
+            r = js_repo(self, {}, {"p/lib/package.json": json.dumps({"name": "lib", "scripts": {"build": f"tsc -p tsconfig.json {arg} && echo ok"}})})
+            lib = next(p for p in gen.discover_js(gen.Ctx(r)) if p.meta["name"] == "lib")
+            self.assertEqual(lib.tasks["build"]["outputs"], ["p/lib/shared out/**"], arg)
         r = js_repo(self, {"outDir": None}, {"p/lib/b.json": json.dumps({"compilerOptions": {"outDir": "./lib"}}),
                                              "p/lib/tsconfig.json": json.dumps({"extends": "./b.json", "compilerOptions": {"rootDir": "src"}})})
         lib = next(p for p in gen.discover_js(gen.Ctx(r)) if p.meta["name"] == "lib")
@@ -2124,6 +2249,27 @@ class R8_Fixes(unittest.TestCase):
             self.assertIn(b"[secret redacted by tt-cache]", out)
         self.assertEqual(red.line(b"tokens: 5 compiled\n"), b"tokens: 5 compiled\n")
 
+    def test_5_yaml_values_that_go_on_below_the_key_are_redacted(self):
+        sm = load_stage()
+        for text in ("password: >\n  s3cr3t one\n\n  s3cr3t two\nuser: joe\n", "a:\n  - token: |-   # note\n      s3cr3t\n    user: joe\n",
+                     "secret: !!str >2\n   s3cr3t\nuser: joe\n", "api_key:\n  s3cr3t one\n  s3cr3t: two\nuser: joe\n",
+                     'password: "s3cr3t one\n  s3cr3t two"\nuser: joe\n', '"_authToken": >\r\n  s3cr3t\r\nuser: joe\r\n'):
+            red = sm.Redactor()
+            out = b"".join(red.line(x) for x in text.encode().splitlines(True)).decode()
+            self.assertNotIn("s3cr3t", out, text)
+            self.assertIn("user: joe", out, "the value ends with its indentation")
+            self.assertEqual(out.count("\n"), text.count("\n"))
+        red = sm.Redactor()
+        text = b"token:\n  count: 5\n  kind: plain\nerror: bad token\n    at run (a.js:1)\n"
+        self.assertEqual(b"".join(red.line(x) for x in text.splitlines(True)), text, "a mapping and a stack trace are no secret")
+
+    def test_5_a_quoted_auth_token_in_json_is_refused(self):
+        sm = load_stage()
+        for text, bad in (('{"_authToken": "abcd12345"}', True), ('{"//r.io/:_authToken":"abcd12345"}', True), ('{"_auth": "dXNlcjpwYXNz"}', True),
+                          (r'{\"_authToken\":\"abcd12345\"}', True), ('//r/:_authToken="abcd12345"', True),
+                          ('{"_authToken": "${NPM_TOKEN}"}', False), ('if (k === "_authToken") use(k)', False), ('{"my_authToken": "abcd12345"}', False)):
+            self.assertEqual(bool(sm.leak("a.json", io.BytesIO(text.encode()))), bad, text)
+
     def test_5_and_7_turbo_log_archives_are_redacted_and_staged_payloads_are_invisible_to_source_tools(self):
         root = fixture_repo(self)
         (root / "packages/utils/leak.sh").write_text(
@@ -2136,7 +2282,7 @@ class R8_Fixes(unittest.TestCase):
         git_commit(root)
         r = subprocess.run([str(BIN), "run", "build"], cwd=root, env=env, capture_output=True, text=True, timeout=900)
         self.assertEqual(r.returncode, 0, r.stdout[-3000:] + r.stderr[-3000:])
-        archives = list((root / ".turboturbo/.turbo/cache").glob("*.tar.zst"))
+        archives = list((root / ".turboturbo/local/node_modules/turbo-cache").glob("*.tar.zst"))
         self.assertTrue(archives)
         logs = b""
         for a in archives:
@@ -2150,6 +2296,9 @@ class R8_Fixes(unittest.TestCase):
         staged = [str(p) for p in (root / ".turboturbo/pkgs").rglob("*") if p.is_file() and "node_modules" not in p.parts
                   and src_ext.search(p.name) and p.name != "package.json"]
         self.assertEqual(staged, [])
+        # everything else that is not committed lies below a node_modules, which those tools skip, but for the few files turbo hashes
+        loose = [p.relative_to(root / ".turboturbo") for p in (root / ".turboturbo").rglob("*") if p.is_file() and "node_modules" not in p.parts and src_ext.search(p.name)]
+        self.assertEqual({p.parts[:2] for p in loose if run("git", "check-ignore", "-q", f".turboturbo/{p}", cwd=root).returncode == 0} - {("state", "fp"), ("state", "docs")}, set())
         self.assertTrue(list((root / ".turboturbo/pkgs").rglob("*.js.tt-blob")), "the payloads are there, under a neutral name")
         self.assertEqual(run("git", "status", "--porcelain", cwd=root).stdout, "")
         tsc = root / "packages/utils/node_modules/.bin/tsc"
@@ -2159,7 +2308,8 @@ class R8_Fixes(unittest.TestCase):
         for tool, args in (("TT_CACHE_TEST_ESLINT", ["--no-config-lookup", "-f", "json", "."]), ("TT_CACHE_TEST_PRETTIER", ["--list-different", "."])):
             if os.environ.get(tool):
                 r = run(os.environ[tool], *args, cwd=root)
-                self.assertNotIn(".turboturbo", r.stdout + r.stderr, tool)
+                seen = set(re.findall(r"\.turboturbo/[^\s\"\\]+", r.stdout + r.stderr))
+                self.assertLessEqual(seen, set(run("git", "ls-files", ".turboturbo", cwd=root).stdout.split()), f"{tool}: only committed files")
 
     # 6. stage.py:905 - helpers that leave the process group are waited for by PID before the lock is released
     def test_6_the_lock_waits_for_helpers_that_left_the_process_group(self):
@@ -2187,6 +2337,18 @@ class R8_Fixes(unittest.TestCase):
         self.assertEqual(lines[-1], "next", lines)
         self.assertEqual(sorted(lines[:-1]), ["daemon-end", "fg-start", "fg-term", "helper-end"])
 
+    def test_6_only_sccaches_own_idle_server_is_not_waited_for(self):
+        sm = load_stage()
+        for argv, idle in ((["/x/bin/sccache"], True), (["sccache", "--start-server"], True), (["sccache", "rustc", "a.rs"], False),
+                           (["cat", "/x/sccache/log"], False), (["bash", "/x/sccache-wrap/sccache", "rustc"], False), (["/x/sccache-dist"], False),
+                           ([""], False), (["/x/turbo", "--skip-infer", "daemon"], True)):
+            self.assertEqual(sm.idle_command(argv), idle, argv)
+        t = self.tree(INPLACE)                                           # a leftover that writes an output, with the word in its command line
+        t.task("p", "build", "mkdir -p dist && echo a > dist/a && (sh -c 'sleep 1; echo late > dist/late' sccache &)", mode="inplace", cwd="p")
+        r = t.run_task("p", "build")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertIn("p/dist/late", json.loads((t.gen / "pkgs/p/out/build/MANIFEST").read_text())["files"])
+
     # 8. stage.py:989 - an internal relative link in the build's own output reaches the uncached handoff
     def test_8_an_internal_relative_link_is_let_through_the_handoff_and_never_blocks_preflight(self):
         t = self.tree(INPLACE)
@@ -2200,7 +2362,7 @@ class R8_Fixes(unittest.TestCase):
         self.assertTrue(m.get("handoff"))
         self.assertEqual(sorted(m["files"]), ["p/dist/a.js", "p/dist/b.js"])
         self.assertTrue((t.root / "p/dist/b.js").is_symlink())
-        shutil.rmtree(t.gen / "state/refused")                           # the next tt-cache run: refused again, never FATAL
+        shutil.rmtree(t.gen / "local/node_modules/state/refused")                           # the next tt-cache run: refused again, never FATAL
         r = t.run_task("p", "build")
         self.assertEqual(r.returncode, 1)
         self.assertIn("UNCACHED: p#build", r.stderr)
@@ -2243,7 +2405,7 @@ class P3_RefusalMemoryAndSummary(unittest.TestCase):
 
     def test_a_refusal_is_remembered_by_the_tasks_own_input_hash(self):
         r = temp_repo(self, {".turboturbo/manifest.json": json.dumps(self.MAN), ".turboturbo/turbo.json": self.TJ, "a/x.cs": ""})
-        st = r / ".turboturbo/state"
+        st = r / ".turboturbo/local/node_modules/state"
         dry = r / "dry.json"
 
         def write_dry(a_inputs):
@@ -2294,7 +2456,7 @@ class P3_RefusalMemoryAndSummary(unittest.TestCase):
         self.assertEqual(r1.returncode, 0, out1[-4000:])
         self.assertIn("re-running refused tasks uncached", out1)
         self.assertNotRegex(r1.stdout, r"\n  HIT ", "cold: every task executed in some pass, none is a HIT")
-        self.assertTrue((root / ".turboturbo/state/refusals.json").is_file())
+        self.assertTrue((root / ".turboturbo/local/node_modules/state/refusals.json").is_file())
         r2 = subprocess.run([str(BIN), "run", "build"], cwd=root, env=env, capture_output=True, text=True, timeout=900)
         out2 = r2.stdout + r2.stderr
         self.assertEqual(r2.returncode, 0, out2[-4000:])
@@ -2424,7 +2586,7 @@ class PublicEnv(unittest.TestCase):
     def test_it_is_cached_and_keyed_by_content_and_a_credential_added_later_makes_it_uncached(self):
         def taint(r):
             self.assertEqual(gen_cli(r, "taint").returncode, 0)
-            f = r / ".turboturbo/state/uncached.json"
+            f = r / ".turboturbo/local/node_modules/state/uncached.json"
             return json.loads(f.read_text()) if f.exists() else {}
 
         def fp(r):
@@ -2888,8 +3050,8 @@ class V1_VerifyKnownNoise(unittest.TestCase):
         def tt_run(root, tasks, pkgs, env, **kw):
             runs.append(sorted(pkgs))
             if len(runs) == 1:
-                (Path(root) / ".turboturbo/state").mkdir(parents=True, exist_ok=True)
-                (Path(root) / ".turboturbo/state/uncached.json").write_text(json.dumps({"@tt-cache/sln#build": "secret in settings"}))
+                (Path(root) / ".turboturbo/local/node_modules/state").mkdir(parents=True, exist_ok=True)
+                (Path(root) / ".turboturbo/local/node_modules/state/uncached.json").write_text(json.dumps({"@tt-cache/sln#build": "secret in settings"}))
             return subprocess.CompletedProcess([], 0, "", "")
         out = io.StringIO()
         with mock.patch.object(verify_mod, "tt_run", tt_run), mock.patch.object(verify_mod, "same_path_prefix", lambda c, r: None), \
@@ -3153,13 +3315,13 @@ class F9_StaticUncachedNeedsNoRetry(unittest.TestCase):
     def test_a_refusal_of_a_statically_uncached_task_is_no_new_refusal(self):
         with tempfile.TemporaryDirectory() as td:
             g = Path(td)
-            (g / "state" / "refused").mkdir(parents=True)
+            (g / "local/node_modules/state" / "refused").mkdir(parents=True)
             (g / "manifest.json").write_text(json.dumps({"projects": {
                 "s": {"package": "@tt-cache/s", "uncached": {"build": "no packages.lock.json"}}, "c": {"package": "@tt-cache/c"},
                 "r": {"package": "@tt-cache/r"}}}))
-            (g / "state" / "uncached.json").write_text(json.dumps({"@tt-cache/r#build": "tainted"}))
+            (g / "local/node_modules/state" / "uncached.json").write_text(json.dumps({"@tt-cache/r#build": "tainted"}))
             for n in ("s.build", "c.build", "r.build"):
-                (g / "state" / "refused" / n).write_text("why")
+                (g / "local/node_modules/state" / "refused" / n).write_text("why")
             self.assertEqual(gen.new_refusals(g), ["c.build"])
         self.assertIn('gen.py" --root "$ROOT" new-refusals', BIN.read_text())
 
@@ -3196,7 +3358,7 @@ class D1_CleanCheckoutWriteBoundary(unittest.TestCase):
         r = temp_repo(self, {".gitignore": "dist/\nbin/\nnode_modules/\n", "src/a.cs": "x", ".turboturbo/manifest.json": json.dumps(
             {"projects": {"a": {"package": "@tt-cache/a", "tasks": ["build"], "outputs": {"build": ["src/bin/Release/net10.0/**"]}}}})})
         run("git", "rm", "-q", "--cached", ".turboturbo/manifest.json", cwd=r)
-        write_tree(r, {"src/bin/Release/net10.0/a.dll": "out", "src/node_modules/x/i.js": "", ".turboturbo/state/x": ""})
+        write_tree(r, {"src/bin/Release/net10.0/a.dll": "out", "src/node_modules/x/i.js": "", ".turboturbo/local/node_modules/state/x": ""})
         return r
 
     def check(self, r, write):
@@ -3204,7 +3366,7 @@ class D1_CleanCheckoutWriteBoundary(unittest.TestCase):
         if write:
             env["TT_CACHE_WRITE"] = "1"
         res = run(sys.executable, "-I", str(REPO / "tt-gen" / "gen.py"), "--root", str(r), "clean-check", env=env)
-        return res, json.loads((r / ".turboturbo/state/clean.json").read_text())
+        return res, json.loads((r / ".turboturbo/local/node_modules/state/clean.json").read_text())
 
     def test_a_clean_tree_keeps_writes_on(self):
         res, cl = self.check(self.repo(), True)
@@ -3291,7 +3453,7 @@ class R6_1_ManifestFromAnotherTt(unittest.TestCase):
 class R6_2_ChecksAfterTheWorkspaceInstall(unittest.TestCase):
     def test_secret_and_clean_checks_run_after_pnpm_install_and_before_cache_use(self):
         src = BIN.read_text()
-        inst = src.index('pnpm install --frozen-lockfile >"$GEN/state/pnpm-install.log"')
+        inst = src.index('pnpm install --frozen-lockfile >"$STATE/pnpm-install.log"')
         taint = src.index('gen.py" --root "$ROOT" taint || exit 2')
         clean = src.index('gen.py" --root "$ROOT" clean-check')
         for later in ('[ -n "$SIDECAR_PID" ] || sidecar_start', '  sidecar_collect\n  export TT_CACHE_DEADLINE', 'sccache.env.sh"', "--dry=json", "run_all \"$@\""):
@@ -3309,7 +3471,7 @@ class R6_2_ChecksAfterTheWorkspaceInstall(unittest.TestCase):
                   env=dict(os.environ, TT_CACHE_WRITE="1"))
         self.assertEqual(res.returncode, 10, res.stderr)
         self.assertEqual(gen_cli(r, "taint").returncode, 0)
-        self.assertIn("@tt-cache/a#build", json.loads((r / ".turboturbo/state/uncached.json").read_text()))
+        self.assertIn("@tt-cache/a#build", json.loads((r / ".turboturbo/local/node_modules/state/uncached.json").read_text()))
 
 
 class R6_3_NestedRootCleanCheck(unittest.TestCase):
@@ -3344,9 +3506,9 @@ class R6_5_EffectiveCacheMode(unittest.TestCase):
     def line(self, mode, **cl):
         with tempfile.TemporaryDirectory() as td:
             g = Path(td)
-            (g / "state").mkdir()
+            (g / "local/node_modules/state").mkdir(parents=True)
             if mode is not None:
-                (g / "state" / "cache-mode").write_text(mode + "\n")
+                (g / "local/node_modules/state" / "cache-mode").write_text(mode + "\n")
             return load_summary().cache_mode_line(g, cl)
 
     def test_the_summary_reports_what_the_run_really_did(self):
@@ -3355,19 +3517,19 @@ class R6_5_EffectiveCacheMode(unittest.TestCase):
         self.assertIn("DISABLED (checkout not clean), remote reads on", self.line("remote:r,local:rw", wanted=True, clean=False))
         self.assertIn("not a writer", self.line("remote:r,local:rw", wanted=True, clean=True))
         self.assertIn("remote reads OFF", self.line("local:rw", wanted=True, clean=False))
-        self.assertIn('> "$GEN/state/cache-mode"', BIN.read_text())
+        self.assertIn('> "$STATE/cache-mode"', BIN.read_text())
 
 
 class R7_ReviewShouldFixes(unittest.TestCase):
     def test_a_mid_run_breaker_trip_does_not_rewrite_the_mode_the_run_started_with(self):
         with tempfile.TemporaryDirectory() as td:
-            g = Path(td); (g / "state").mkdir()
-            (g / "state" / "cache-mode-start").write_text("remote:rw,local:rw\n")
-            (g / "state" / "cache-mode").write_text("local:rw\n")
+            g = Path(td); (g / "local/node_modules/state").mkdir(parents=True)
+            (g / "local/node_modules/state" / "cache-mode-start").write_text("remote:rw,local:rw\n")
+            (g / "local/node_modules/state" / "cache-mode").write_text("local:rw\n")
             line = load_summary().cache_mode_line(g, {"wanted": True, "clean": True})
         self.assertIn("CACHE WRITES enabled, remote reads on", line)
         self.assertIn("remote dropped MID-RUN", line)
-        self.assertIn('> "$GEN/state/cache-mode-start"', BIN.read_text())
+        self.assertIn('> "$STATE/cache-mode-start"', BIN.read_text())
 
     def test_a_repo_local_pnpm_store_is_exempt_but_other_ignored_files_are_not(self):
         r = temp_repo(self, {".gitignore": ".pnpm-store/\nscratch/\n", "pnpm-workspace.yaml": "packages: ['web']\nstoreDir: .pnpm-store\n",
@@ -3563,7 +3725,7 @@ class P4_3_RustRequiredFeatures(unittest.TestCase):
         self.assertNotIn("build", json.loads((r / ".turboturbo/manifest.json").read_text())["projects"]["rust-x"]["uncached"])
         # a leftover of another build in the shared target dir
         shared = next(iter({t["shared"]["build"] for t in [json.loads((r / ".turboturbo/pkgs/rust-x/package.json").read_text())["tt"]]}))
-        old = r / ".turboturbo/shared" / shared / "debug" / "gated"
+        old = r / ".turboturbo/local/node_modules/shared" / shared / "debug" / "gated"
         old.parent.mkdir(parents=True)
         old.write_text("STALE")
         old.chmod(0o755)
@@ -3690,7 +3852,7 @@ class P4_6_SccacheStatsInTheSummary(unittest.TestCase):
             {"tasks": [{"taskId": "@tt-cache/rust-a#build", "cache": {"status": status}, "execution": {"exitCode": 0}}]}),
             ".turboturbo/manifest.json": json.dumps({"projects": {"rust-a": {"lang": lang}}})})
         if stats is not None:
-            write_tree(r, {".turboturbo/state/sccache-stats.json": stats if isinstance(stats, str) else json.dumps(stats)})
+            write_tree(r, {".turboturbo/local/node_modules/state/sccache-stats.json": stats if isinstance(stats, str) else json.dumps(stats)})
         return run("bash", str(REPO / "bin/tt-cache"), "summary", cwd=r)
 
     def test_lines(self):
@@ -4071,13 +4233,13 @@ class P5_CompileCachePrepare(unittest.TestCase):
         td = tempfile.TemporaryDirectory(prefix="tt-p5-")
         self.addCleanup(td.cleanup)
         self.gen = Path(td.name) / ".turboturbo"
-        (self.gen / "pkgs/sln-a/work/build").mkdir(parents=True)
+        (self.gen / "local/node_modules/pkgs/sln-a/work/build").mkdir(parents=True)
 
     def prepare(self, **env):
         e = {k: v for k, v in os.environ.items() if not k.startswith("TT_")}
         e.update(env)
         return subprocess.run([sys.executable, "-I", str(REPO / "tt-gen/dncache.py"), "prepare", "--gen", str(self.gen),
-                               "--work", str(self.gen / "pkgs/sln-a/work/build")], capture_output=True, text=True, env=e,
+                               "--work", str(self.gen / "local/node_modules/pkgs/sln-a/work/build")], capture_output=True, text=True, env=e,
                               cwd=self.gen.parent)
 
     def test_off_without_a_cache(self):
@@ -4116,7 +4278,7 @@ class P5_CompileCachePrepare(unittest.TestCase):
             m = re.search(r'TaskName="TtCompileCache.Restore" AssemblyFile="([^"]+)"', Path(out.strip()).read_text())
             return Path(m.group(1))
         first = loaded(r.stdout)
-        self.assertTrue(str(first).startswith(str(self.gen.resolve() / "state/dncache/")), "a run-local copy")
+        self.assertTrue(str(first).startswith(str(self.gen.resolve() / "local/node_modules/state/dncache/")), "a run-local copy")
         self.assertEqual(first.read_bytes(), good)
         dll.write_bytes(good[:1000])                                     # truncated
         r = self.prepare(XDG_CACHE_HOME=str(xdg))
@@ -4135,7 +4297,7 @@ class P5_CompileCachePrepare(unittest.TestCase):
         r = self.prepare(TT_CACHE_DNCACHE_REMOTE="https://x/cache/dotnet")
         self.assertEqual(r.returncode, 0, r.stderr)
         t = Path(r.stdout.strip()).read_text()
-        self.assertIn(f"<_TtDncSpool>{self.gen.resolve()}/state/dncache/spool</_TtDncSpool>", t)
+        self.assertIn(f"<_TtDncSpool>{self.gen.resolve()}/local/node_modules/state/dncache/spool</_TtDncSpool>", t)
         self.assertIn("<_TtDncRemote></_TtDncRemote>", t, "a remote without a read SAS file is not used")
         self.assertIn(f"<_TtDncLocal>{self.gen.resolve()}/.dncache</_TtDncLocal>", t)
         (self.gen / "manifest.json").write_text(json.dumps({"projects": {"sln-a": {"uncached": {"build": "secret in x"}}}}))
@@ -4251,7 +4413,7 @@ class P5_NativeCompileCache(unittest.TestCase):
         self.assertIn("<_TtDncNative></_TtDncNative>", Path(hook).read_text())
         self.assertIn("changed after it was checked", err.getvalue())
         self.assertNotIn("native code)", err.getvalue())
-        self.assertEqual(list((gen_dir / "state/dncache").glob("libtt*")), [])
+        self.assertEqual(list((gen_dir / "local/node_modules/state/dncache").glob("libtt*")), [])
 
     def on_sdk(self, sdk):
         """dn.run, with `dotnet` as this SDK's own"""
@@ -4278,7 +4440,7 @@ class P5_NativeCompileCache(unittest.TestCase):
                 before = self.dn.native_source()
 
     def test_a_native_problem_is_listed_and_is_no_project_build(self):
-        ev = self.r / ".turboturbo/state/dncache/events"
+        ev = self.r / ".turboturbo/local/node_modules/state/dncache/events"
         ev.mkdir(parents=True)
         (ev / "1.log").write_text("native\tnative-error\tcannot load: BadImageFormatException\np\thit\tlocal\n")
         s = self.dn.stats(self.r / ".turboturbo")
@@ -4286,7 +4448,7 @@ class P5_NativeCompileCache(unittest.TestCase):
 
     def pending(self, gen_dir, key, files, spool=True, gone=()):
         """what Save leaves for flush.  files: member -> bytes or None; `gone`: listed as present but missing"""
-        d = gen_dir / "state/dncache/pending" / key
+        d = gen_dir / "local/node_modules/state/dncache/pending" / key
         d.mkdir(parents=True)
         for n, data in files.items():
             if data is not None and n not in gone:
@@ -4306,11 +4468,11 @@ class P5_NativeCompileCache(unittest.TestCase):
             errs = self.dn.flush(gen_dir)
         entries = {p.stem: p for p in (gen_dir / ".dncache").rglob("*.zip")}
         def lines(n):
-            p = gen_dir / "state/dncache/events" / n
+            p = gen_dir / "local/node_modules/state/dncache/events" / n
             return p.read_text().splitlines() if p.is_file() else []
-        self.assertFalse((gen_dir / "state/dncache/pending").exists())
+        self.assertFalse((gen_dir / "local/node_modules/state/dncache/pending").exists())
         self.assertEqual([p.name for p in (gen_dir / ".dncache").rglob("*") if p.is_file() and p.suffix != ".zip"], [], "temporary files")
-        spool = gen_dir / "state/dncache/spool"
+        spool = gen_dir / "local/node_modules/state/dncache/spool"
         self.assertEqual(sorted(p.name for p in spool.iterdir()) if spool.is_dir() else [], sorted(entries), "only complete entries are queued")
         return gen_dir, errs, entries, {ln.split("\t")[2]: ln.split("\t")[3] for ln in lines("saved.log")}, lines("flush.log")
 
@@ -4406,7 +4568,7 @@ class P5_NativeCompileCache(unittest.TestCase):
         for key, files in (("a" * 64, {"0-OutputAssembly": os.urandom(300_000), "1-OutputRefAssembly": b"ref" * 50_000,
                                        "2-DocumentationFile": None}),
                            ("b" * 64, {"0-OutputAssembly": b""})):
-            d = gen_dir / "state/dncache/pending" / key
+            d = gen_dir / "local/node_modules/state/dncache/pending" / key
             d.mkdir(parents=True)
             for n, data in files.items():
                 if data is not None:
@@ -4444,7 +4606,7 @@ class P5_CompileCacheStatsAndScan(unittest.TestCase):
         self.gen = self.r / ".turboturbo"
 
     def events(self, *lines, pid=1):
-        d = self.gen / "state/dncache/events"
+        d = self.gen / "local/node_modules/state/dncache/events"
         d.mkdir(parents=True, exist_ok=True)
         with open(d / f"{pid}.log", "a") as f:
             f.write("".join("\t".join(x) + "\n" for x in lines))
@@ -4454,8 +4616,8 @@ class P5_CompileCacheStatsAndScan(unittest.TestCase):
                     ("c|net9.0|", "compiled"), ("c|net9.0|", "saved", "k"))
         self.events(("d|net9.0|", "uncached", "language F#"), ("d|net9.0|", "compiled"), ("e|x|", "uncached", "language F#"),
                     ("f|x|", "remote-error", "http 503"), ("f|x|", "path-bound", "Razor files"), ("f|x|", "miss", "z"), ("f|x|", "compiled"), pid=2)
-        (self.gen / "state/dncache/spool").mkdir()
-        (self.gen / "state/dncache/spool" / ("a" * 64)).write_text("c\n")
+        (self.gen / "local/node_modules/state/dncache/spool").mkdir()
+        (self.gen / "local/node_modules/state/dncache/spool" / ("a" * 64)).write_text("c\n")
         s = self.dn.stats(self.gen)
         self.assertEqual({k: s[k] for k in ("nodes", "hits", "remote_hits", "misses", "uncached", "compiles", "saved", "queued")},
                          {"nodes": 6, "hits": 2, "remote_hits": 1, "misses": 2, "uncached": 2, "compiles": 3, "saved": 1, "queued": 1})
@@ -4515,7 +4677,7 @@ class P5_CompileCacheStatsAndScan(unittest.TestCase):
         d = self.r / "save"
         (d / "bin").mkdir(parents=True)
         local = d / "local"
-        spool = self.gen / "state/dncache/spool"
+        spool = self.gen / "local/node_modules/state/dncache/spool"
         spool.mkdir(parents=True)
         keys = []
         for name, data in (("App.dll", b"MZ\x00"), ("generated.pem", b"MZ\x00")):
@@ -4538,7 +4700,7 @@ class P5_CompileCacheStatsAndScan(unittest.TestCase):
                  GITHUB_EVENT_NAME="push")
         r = run("bash", str(REPO / "tt-cache/dncache-save.sh"), str(self.gen), str(local), env=e)
         puts = (d / "puts").read_text() if (d / "puts").exists() else ""
-        return r, keys, puts, json.loads((self.gen / "state/dncache/upload.json").read_text())
+        return r, keys, puts, json.loads((self.gen / "local/node_modules/state/dncache/upload.json").read_text())
 
     def test_upload_sends_only_entries_the_scan_vouched_for(self):
         r, (dll, pem), puts, rep = self.save_sh(sys.executable)
@@ -4559,7 +4721,7 @@ class P5_CompileCacheWiring(unittest.TestCase):
     def test_bin_tt(self):
         t = (REPO / "bin/tt-cache").read_text()
         self.assertLess(t.index("clean-check"), t.index("dncache.env.sh"), "writes are decided before the writer flag")
-        self.assertIn('"$GEN/state/dncache"', t.split("prerun")[0], "a run never reports an earlier run's events")
+        self.assertIn('"$STATE/dncache"', t.split("prerun")[0], "a run never reports an earlier run's events")
         up = t[t.index("dncache-save.sh") - 300:t.index("dncache-save.sh")]
         self.assertIn('"${TT_CACHE_DNCACHE_WRITER:-0}" = 1', up)
         self.assertIn('TT_CACHE_WRITE:-0}" = 1', t[t.index("# 5. saves"):t.index("dncache-save.sh")])
@@ -4878,7 +5040,7 @@ class P5_LedgerIdentity(unittest.TestCase):
     def test_untouched_is_removed_and_an_old_digest_entry_still_works(self):
         self.assertEqual(self.run_p().returncode, 0)
         self.assertEqual(self.run_p().returncode, 0, "untouched: removed by clean_previous, rebuilt")
-        led = self.t.gen / "state/created.json"
+        led = self.t.gen / "local/node_modules/state/created.json"
         d = json.loads(led.read_text())
         st = os.stat(self.t.root / "p/dist/p.js")
         d["p/dist/p.js"] = {"owner": "p#build", "dev": st.st_dev, "ino": st.st_ino, "mode": stat.S_IMODE(st.st_mode),
@@ -4896,7 +5058,7 @@ class P5_LedgerIdentity(unittest.TestCase):
         with open(f, "r+b") as fh, mmap.mmap(fh.fileno(), 0) as m:
             m[0:5] = b"MINE!"
             m.flush()
-        led = self.t.gen / "state/created.json"
+        led = self.t.gen / "local/node_modules/state/created.json"
         d = json.loads(led.read_text())
         st = os.stat(f)
         d["p/dist/p.js"].update(dev=st.st_dev, ino=st.st_ino, mode=stat.S_IMODE(st.st_mode), size=st.st_size,
@@ -4908,7 +5070,7 @@ class P5_LedgerIdentity(unittest.TestCase):
 
     def test_an_entry_without_a_digest_is_not_tts(self):
         self.assertEqual(self.run_p().returncode, 0)
-        led = self.t.gen / "state/created.json"
+        led = self.t.gen / "local/node_modules/state/created.json"
         d = json.loads(led.read_text())
         del d["p/dist/p.js"]["sha256"]                                   # the identity-only entry of the previous tt-cache
         led.write_text(json.dumps(d))
@@ -5523,7 +5685,7 @@ class P5_FlushAndDigestMemo(unittest.TestCase):
         self.gen = self.r / ".turboturbo"
 
     def pending(self, key, files):
-        d = self.gen / "state/dncache/pending" / key
+        d = self.gen / "local/node_modules/state/dncache/pending" / key
         d.mkdir(parents=True)
         for n, data in files.items():
             if data is not None:
@@ -5538,7 +5700,7 @@ class P5_FlushAndDigestMemo(unittest.TestCase):
         local = self.gen / ".dncache"
         k1, k2 = "a" * 64, "b" * 64
         self.pending(k1, {"0-OutputAssembly": b"dll", "1-OutputRefAssembly": b"ref", "2-DocumentationFile": None})
-        (self.gen / "state/dncache/pending" / ("c" * 64)).mkdir()                 # incomplete (no manifest): ignored
+        (self.gen / "local/node_modules/state/dncache/pending" / ("c" * 64)).mkdir()                 # incomplete (no manifest): ignored
         self.pending(k2, {"0-OutputAssembly": b"x"})
         (local / k2[:2]).mkdir(parents=True)
         (local / k2[:2] / f"{k2}.zip").write_bytes(b"existing")
@@ -5553,7 +5715,7 @@ class P5_FlushAndDigestMemo(unittest.TestCase):
             self.assertEqual(z.read("0-OutputAssembly"), b"x")
         self.assertEqual(self.dn.stats(self.gen)["saved"], 2)
         self.assertEqual(self.dn.stats(self.gen)["queued"], 2)
-        self.assertFalse((self.gen / "state/dncache/pending").exists(), "snapshots are removed")
+        self.assertFalse((self.gen / "local/node_modules/state/dncache/pending").exists(), "snapshots are removed")
         self.assertEqual(self.dn.scan([str(local / k1[:2] / f"{k1}.zip")]), 0, "the upload scan reads the format")
 
     def test_local_only_entry_is_counted_without_an_upload(self):
@@ -5617,13 +5779,13 @@ case $2 in start) w=${{TT_CACHE_WRITE:-0}}; c=remote:r,local:rw; [ "$w" = 1 ] &&
         e = t.index("  export TT_CACHE_DEADLINE=", c)
         body = (t[a:b] + 'echo "CHECK $SIDECAR_PID"\n[ "$REVOKE" = 1 ] && export TT_CACHE_WRITE=0\n'
                 + t[c:e] + 'echo "USE $TURBO_CACHE $TT_CACHE_TURBO_NAME"\n')
-        (d / "gen/state").mkdir(parents=True)
+        (d / "gen/local/node_modules/state").mkdir(parents=True)
         for writer, revoke in (("0", "0"), ("1", "0"), ("1", "1")):
             with self.subTest(writer=writer, revoke=revoke):
                 log.write_text("")
                 w = "0" if revoke == "1" else writer
                 cache = "remote:rw" if w == "1" else "remote:r"
-                r = run("bash", "-uc", "GEN=" + str(d / "gen") + "\n" + body,
+                r = run("bash", "-uc", f"GEN={d}/gen STATE={d}/gen/local/node_modules/state\n" + body,
                         env=dict(os.environ, TT_CACHE_WRITE=writer, REVOKE=revoke, TT_CACHE_HOME=td.name))
                 self.assertEqual(r.returncode, 0, r.stderr)
                 self.assertRegex(r.stdout, r"CHECK [0-9]+\n" if writer == "0" else "CHECK \n")
@@ -5654,7 +5816,7 @@ class P6_TrackedCompilerOutputs(unittest.TestCase):
         t = Tree({})
         self.addCleanup(t.close)
         self.t = t
-        (t.gen / "pkgs/sln-a/work/build").mkdir(parents=True)
+        (t.gen / "local/node_modules/pkgs/sln-a/work/build").mkdir(parents=True)
         t.w("docs/api;1.xml", "x")
         t.w("other.xml", "x")
         run("git", "add", "docs", cwd=t.root)
@@ -5662,12 +5824,12 @@ class P6_TrackedCompilerOutputs(unittest.TestCase):
     def prepare(self, *a, **env):
         e = {k: v for k, v in os.environ.items() if not k.startswith(("TT_", "Custom"))}
         r = run(sys.executable, "-I", str(REPO / "tt-gen/dncache.py"), "prepare", "--gen", str(self.t.gen), "--work",
-                str(self.t.gen / "pkgs/sln-a/work/build"), *a, cwd=self.t.root, env=dict(e, **env))
+                str(self.t.gen / "local/node_modules/pkgs/sln-a/work/build"), *a, cwd=self.t.root, env=dict(e, **env))
         self.assertEqual(r.returncode, 0, r.stderr)
         return r.stdout.strip()
 
     def test_marked_for_every_local_run_and_never_in_ci(self):
-        f = self.t.gen / "state/protect-tracked"
+        f = self.t.gen / "local/node_modules/state/protect-tracked"
         for env in ({}, {"TT_CACHE_DEV": "0"}, {"TT_CACHE_OFF": "1"}, {"TT_CACHE_DNCACHE": "0"}, {"TT_CACHE_WRITE": "1"}):
             gen.mark_protected(self.t.gen, env)
             self.assertTrue(self.dn.protects(self.t.gen), env)
@@ -5875,16 +6037,16 @@ class P6_DeveloperMode(unittest.TestCase):
         t.w(".gitignore", "bin/\nobj/\n.turboturbo/\n")
         run("git", "add", ".gitignore", cwd=t.root)
         if dev:
-            (t.gen / "state/dev.json").write_text(json.dumps({"s": {"stamped": False}}))
+            (t.gen / "local/node_modules/state/dev.json").write_text(json.dumps({"s": {"stamped": False}}))
         if uncached:
-            (t.gen / "state/uncached.json").write_text(json.dumps({"@tt-cache/s#build": "developer mode"}))
+            (t.gen / "local/node_modules/state/uncached.json").write_text(json.dumps({"@tt-cache/s#build": "developer mode"}))
         # an incremental build: a.dll is up to date, b.dll is rewritten
         t.task("s", "build", ['cat bin/a.dll > "$R/../seen-$$" 2>/dev/null; rm -f "$R"/../seen-*', "mkdir -p bin",
                               "[ -e bin/a.dll ] || echo built > bin/a.dll", "echo new > bin/b.dll"], mode="inplace")
         return t
 
     def ledger(self, t):
-        f = t.gen / "state/created.json"
+        f = t.gen / "local/node_modules/state/created.json"
         return json.loads(f.read_text()) if f.exists() else {}
 
     def test_existing_outputs_are_kept_and_replaced_without_a_collision(self):
@@ -5902,8 +6064,8 @@ class P6_DeveloperMode(unittest.TestCase):
         t = self.stage_tree(dev=False, uncached=False)
         self.assertEqual(t.run_task("s", "build").returncode, 0)
         self.assertEqual(sorted(self.ledger(t)), ["bin/a.dll", "bin/b.dll"])
-        (t.gen / "state/dev.json").write_text('{"s": {}}')
-        (t.gen / "state/uncached.json").write_text('{"@tt-cache/s#build": "developer mode"}')
+        (t.gen / "local/node_modules/state/dev.json").write_text('{"s": {}}')
+        (t.gen / "local/node_modules/state/uncached.json").write_text('{"@tt-cache/s#build": "developer mode"}')
         t.task("s", "build", ["echo newer > bin/b.dll", "echo extra > bin/c.dll"], mode="inplace")
         r = t.run_task("s", "build")
         self.assertEqual(r.returncode, 0, r.stderr)
@@ -5911,7 +6073,7 @@ class P6_DeveloperMode(unittest.TestCase):
         self.assertEqual(sorted(led), ["bin/a.dll", "bin/b.dll", "bin/c.dll"])
         self.assertEqual(led["bin/b.dll"]["sha256"], hashlib.sha256(b"newer\n").hexdigest())
         for f in ("dev.json", "uncached.json"):
-            (t.gen / "state" / f).unlink()
+            (t.gen / "local/node_modules/state" / f).unlink()
         t.task("s", "build", ["mkdir -p bin", "test -z \"$(ls -A bin)\"", "echo clean > bin/a.dll"], mode="inplace")
         r = t.run_task("s", "build")
         self.assertEqual(r.returncode, 0, r.stderr)
@@ -5957,7 +6119,7 @@ class P6_DeveloperMode(unittest.TestCase):
         for stamped, dev, want in ((True, True, ""), (False, True, gen.DOTNET_NO_COMMIT.strip()), (True, False, gen.DOTNET_NO_COMMIT.strip())):
             with self.subTest(stamped=stamped, dev=dev):
                 t = self.stage_tree(uncached=dev)
-                (t.gen / "state/dev.json").write_text(json.dumps({"s": {"stamped": stamped}}))
+                (t.gen / "local/node_modules/state/dev.json").write_text(json.dumps({"s": {"stamped": stamped}}))
                 t.task("s", "build", ["mkdir -p bin", "echo x > bin/a.dll", step], mode="inplace")
                 r = t.run_task("s", "build", env=dict(os.environ, TT_CACHE_DOTNET_COMMIT_FLAGS="-p:User=1"))
                 self.assertEqual(r.returncode, 0, r.stderr)
@@ -5977,7 +6139,7 @@ class P6_DeveloperMode(unittest.TestCase):
                 t = self.stage_tree(uncached=dev)
                 fake = t.w("fake/dotnet", f"#!/bin/sh\n[ -n '{sdk}' ] && echo '{sdk}'\n")
                 fake.chmod(0o755)
-                (t.gen / "state/dev.json").write_text(json.dumps({"s": {"stamped": False}}))
+                (t.gen / "local/node_modules/state/dev.json").write_text(json.dumps({"s": {"stamped": False}}))
                 t.task("s", "build", ["mkdir -p bin", "echo x > bin/a.dll", step], mode="inplace")
                 env = {k: v for k, v in os.environ.items() if k != "DOTNET_CLI_USE_MSBUILD_SERVER"}
                 env.update(PATH=f"{fake.parent}:{os.environ['PATH']}", TT_CACHE_MSBUILD_REUSE="-x", TT_CACHE_MSBUILD_SERVER="7",
@@ -5994,7 +6156,7 @@ class P6_DeveloperMode(unittest.TestCase):
                 t = self.stage_tree(uncached=dev)
                 fake = t.w("fake/dotnet", f"#!/bin/sh\necho '{sdk}'\n")
                 fake.chmod(0o755)
-                (t.gen / "state/dev.json").write_text(json.dumps({"s": {"stamped": False}}))
+                (t.gen / "local/node_modules/state/dev.json").write_text(json.dumps({"s": {"stamped": False}}))
                 t.task("s", "build", ["mkdir -p bin", "echo x > bin/a.dll", step], mode="inplace")
                 env = {k: v for k, v in os.environ.items() if k not in ("DOTNET_CLI_USE_MSBUILD_SERVER", "DOTNET_TieredPGO")}
                 env.update(PATH=f"{fake.parent}:{os.environ['PATH']}", **({"DOTNET_TieredPGO": user} if user else {}))
@@ -6083,16 +6245,16 @@ class P6_DeveloperMode(unittest.TestCase):
 
     def taint(self, r, **env):
         e = {k: v for k, v in os.environ.items() if k not in (*gen.CI_VARS, "TT_CACHE_DEV", "TT_CACHE_OFF", "TT_CACHE_WRITE")}
-        (r / ".turboturbo/state/dev.json").unlink(missing_ok=True)
+        (r / ".turboturbo/local/node_modules/state/dev.json").unlink(missing_ok=True)
         res = gen_cli(r, "taint", env=dict(e, **env))
         self.assertEqual(res.returncode, 0, res.stderr)
-        s = r / ".turboturbo/state"
+        s = r / ".turboturbo/local/node_modules/state"
         return gen.load_json(s / "dev.json"), gen.load_json(s / "uncached.json"), gen.load_json(s / "run.turbo.json").get("tasks", {}), res.stderr
 
     def solution(self):
         r = P3_DotnetOverridesAndSolution.repo(self, '[dotnet]\nsolution = "All.sln"\n\n[[override]]\nproject = "Svc"\nsecrets = "exclude"\n')
         files = gen_into(self, r)
-        (r / ".turboturbo/state").mkdir(exist_ok=True)
+        (r / ".turboturbo/local/node_modules/state").mkdir(parents=True, exist_ok=True)
         return r, json.loads(files["manifest.json"])
 
     def test_the_solution_and_its_tests_are_uncached_with_the_environment_of_a_cached_run(self):
@@ -6123,7 +6285,7 @@ class P6_DeveloperMode(unittest.TestCase):
         write_tree(r, {"Svc/obj/Release/net9.0/Svc.dll": "x"})              # this run's own first pass
         self.assertEqual(gen.dev_builds(r, man["projects"]), {})
         src = BIN.read_text()
-        self.assertLess(src.index('"$GEN/state/dev.json"'), src.index(" taint || exit 2"))
+        self.assertLess(src.index('"$STATE/dev.json"'), src.index(" taint || exit 2"))
         self.assertIn('TT_CACHE_DEV="0"', (REPO / "tt-gen/verify.py").read_text(), "verify needs a cached result")
 
     def test_a_tree_stamped_by_a_plain_build(self):
@@ -6153,20 +6315,20 @@ class P6_DeveloperMode(unittest.TestCase):
         t = Tree({})
         self.addCleanup(t.close)
         t.w("new file.cs")
-        (t.gen / "pkgs/sln-a/work/build").mkdir(parents=True)
+        (t.gen / "local/node_modules/pkgs/sln-a/work/build").mkdir(parents=True)
 
         def prepare():
             e = {k: v for k, v in os.environ.items() if not k.startswith("TT_")}
             r = run(sys.executable, "-I", str(REPO / "tt-gen/dncache.py"), "prepare", "--gen", str(t.gen), "--work",
-                    str(t.gen / "pkgs/sln-a/work/build"), cwd=t.root, env=dict(e, XDG_CACHE_HOME=str(t.top / "xdg")))
+                    str(t.gen / "local/node_modules/pkgs/sln-a/work/build"), cwd=t.root, env=dict(e, XDG_CACHE_HOME=str(t.top / "xdg")))
             hook = Path(r.stdout.strip())
             return hook, hook.read_text()
         hook, txt = prepare()
         self.assertIn("<_TtDncReplace></_TtDncReplace>", txt, "a clean build replaces nothing")
         self.assertGreater(hook.stat().st_mtime, time.time() - 600)
-        (t.gen / "state/dev.json").write_text('{"sln-a": {}}')
+        (t.gen / "local/node_modules/state/dev.json").write_text('{"sln-a": {}}')
         hook, txt = prepare()
-        owned = t.gen / "state/dncache/owned"
+        owned = t.gen / "local/node_modules/state/dncache/owned"
         self.assertIn(f"<_TtDncReplace>{owned}</_TtDncReplace>", txt)
         self.assertLessEqual({"owned.txt", "new file.cs"}, set(owned.read_text().split("\0")))
         self.assertIn("<_TtDncSpool></_TtDncSpool>", txt, "never queued for upload")
@@ -6350,7 +6512,7 @@ class P7_DocIncludeRuns(unittest.TestCase):
         """the next CI job: a fresh checkout of the committed state that shares only Turbo's cache"""
         git_commit(self.r)
         g = self.r / ".turboturbo"
-        for p in [*self.r.glob("*/bin"), *self.r.glob("*/obj"), *g.glob("shared/*"), *g.glob("pkgs/*/out"), *g.glob("state/refusals.json")]:
+        for p in [*self.r.glob("*/bin"), *self.r.glob("*/obj"), *g.glob("local/node_modules/shared/*"), *g.glob("pkgs/*/out"), *g.glob("local/node_modules/state/refusals.json")]:
             shutil.rmtree(p) if p.is_dir() else p.unlink()
 
     def build(self, native=True, name="Lib"):
@@ -6359,12 +6521,12 @@ class P7_DocIncludeRuns(unittest.TestCase):
         out = res.stdout + res.stderr
         self.assertEqual(res.returncode, 0, out[-4000:])
         g = self.r / ".turboturbo"
-        unc = json.loads((g / "state/uncached.json").read_text()) if (g / "state/uncached.json").exists() else {}
+        unc = json.loads((g / "local/node_modules/state/uncached.json").read_text()) if (g / "local/node_modules/state/uncached.json").exists() else {}
         tasks = json.loads(max((g / ".turbo/runs").glob("*.json"), key=lambda f: f.stat().st_mtime).read_text())["tasks"]
         got = {t["taskId"][len("@tt-cache/dotnet-"):-len("#build")]: "UNCACHED" if t["taskId"] in unc else t["cache"]["status"] for t in tasks}
         xml = [f.read_text() for f in (g / "pkgs").glob(f"*/out/build/files/*/bin/Release/{self.TFM}/{name}.xml.tt-blob")]
         if not xml:                                     # uncached: nothing stays captured, the outputs are where they were built
-            xml = [f.read_text() for d in (self.r, *g.glob("shared/*")) for f in d.glob(f"*/bin/Release/{self.TFM}/{name}.xml")]
+            xml = [f.read_text() for d in (self.r, *g.glob("local/node_modules/shared/*")) for f in d.glob(f"*/bin/Release/{self.TFM}/{name}.xml")]
         self.xml = xml[0] if xml else ""
         if native:
             with tempfile.TemporaryDirectory(prefix="tt-docnative-") as td:
@@ -6507,7 +6669,7 @@ class P7_DocIncludeRuns(unittest.TestCase):
                     r = temp_repo(self, base)
                     write_tree(r, {out + n: t for n, t in files.items()})
                     if seen:                             # the compile cache saw this task's project; another project's events do not count
-                        write_tree(r, {".turboturbo/state/dncache/events/1.log": f"{r}/Lib/Lib.csproj|net9.0|\t{seen}\t\n{r}/O/O.csproj|net9.0|\tuncached\tx\n"})
+                        write_tree(r, {".turboturbo/local/node_modules/state/dncache/events/1.log": f"{r}/Lib/Lib.csproj|net9.0|\t{seen}\t\n{r}/O/O.csproj|net9.0|\tuncached\tx\n"})
                     fd = os.open(r, os.O_RDONLY | os.O_DIRECTORY)
                     self.addCleanup(os.close, fd)
                     with mock.patch.object(stage, "ROOT", str(r)), mock.patch.object(stage, "GEN", str(r / ".turboturbo")):
