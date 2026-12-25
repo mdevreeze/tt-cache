@@ -15,6 +15,9 @@ jobs:
       TT_CACHE_AZURE_ACCOUNT: ${{ vars.TT_CACHE_AZURE_ACCOUNT || vars.TT_AZURE_ACCOUNT }}
       TT_CACHE_AZURE_BLOB_ENDPOINT: ${{ vars.TT_CACHE_AZURE_BLOB_ENDPOINT || vars.TT_AZURE_BLOB_ENDPOINT }}
       TT_CACHE_AZURE_CONTAINER: ${{ vars.TT_CACHE_AZURE_CONTAINER || vars.TT_AZURE_CONTAINER }}
+      TT_CACHE_STORE_PNPM: 'on'            # measured here, also where the last measurement said that it loses
+      TT_CACHE_STORE_UV: 'on'
+      TT_CACHE_STORE_NUGET: 'on'
     steps:
       - name: Download branch source archive
         env:
@@ -36,6 +39,8 @@ jobs:
         with:
           dotnet-version: 10.0.x
       - uses: dtolnay/rust-toolchain@stable
+      - name: Build the Rust program
+        run: cargo build --release --locked --manifest-path crates/Cargo.toml
       - name: Install zstd and report blob latency
         run: |
           sudo apt-get update -qq
@@ -76,7 +81,7 @@ jobs:
           rm -rf node_modules
           export TT_CACHE_STORE_DIR="$RUNNER_TEMP/pnpm-restored/v11"
           rm -rf "$TT_CACHE_STORE_DIR"
-          measure pnpm_restore_install_ms bash -c 'result=$("$GITHUB_WORKSPACE/tt-cache/store.sh" restore pnpm pnpm-lock.yaml 2>&1); printf "%s\n" "$result"; if grep -q "HIT (" <<< "$result"; then pnpm install --offline --frozen-lockfile --store-dir "${TT_CACHE_STORE_DIR%/v11}"; else pnpm install --frozen-lockfile --store-dir "${TT_CACHE_STORE_DIR%/v11}"; fi'
+          measure pnpm_restore_install_ms bash -c 'result=$("$GITHUB_WORKSPACE/bin/tt-cache" store restore pnpm pnpm-lock.yaml 2>&1); printf "%s\n" "$result"; if grep -q ": HIT " <<< "$result"; then pnpm install --offline --frozen-lockfile --store-dir "${TT_CACHE_STORE_DIR%/v11}"; else pnpm install --frozen-lockfile --store-dir "${TT_CACHE_STORE_DIR%/v11}"; fi'
 
           export UV_CACHE_DIR="$RUNNER_TEMP/uv-fresh"
           rm -rf "$UV_CACHE_DIR"; mkdir -p "$UV_CACHE_DIR"
@@ -84,7 +89,7 @@ jobs:
           export TT_CACHE_STORE_DIR="$RUNNER_TEMP/uv-restored" UV_CACHE_DIR="$RUNNER_TEMP/uv-restored"
           rm -rf "$UV_CACHE_DIR"
           rm -rf py/analytics/.venv
-          measure uv_restore_install_ms bash -c 'result=$("$GITHUB_WORKSPACE/tt-cache/store.sh" restore uv py/analytics/uv.lock 2>&1); printf "%s\n" "$result"; if grep -q "HIT (" <<< "$result"; then uv sync --project py/analytics --locked --offline; else uv sync --project py/analytics --locked; fi'
+          measure uv_restore_install_ms bash -c 'result=$("$GITHUB_WORKSPACE/bin/tt-cache" store restore uv py/analytics/uv.lock 2>&1); printf "%s\n" "$result"; if grep -q ": HIT " <<< "$result"; then uv sync --project py/analytics --locked --offline; else uv sync --project py/analytics --locked; fi'
 
           export NUGET_PACKAGES="$RUNNER_TEMP/nuget-fresh"
           export NUGET_HTTP_CACHE_PATH="$RUNNER_TEMP/nuget-http-fresh"
@@ -94,7 +99,7 @@ jobs:
           export NUGET_HTTP_CACHE_PATH="$RUNNER_TEMP/nuget-http-restored"
           rm -rf "$NUGET_PACKAGES"
           rm -rf dotnet/App/obj dotnet/Lib/obj
-          measure nuget_restore_install_ms bash -c '"$GITHUB_WORKSPACE/tt-cache/store.sh" restore nuget dotnet/App/packages.lock.json dotnet/Lib/packages.lock.json; dotnet restore dotnet/Mock.sln --locked-mode --ignore-failed-sources'
+          measure nuget_restore_install_ms bash -c '"$GITHUB_WORKSPACE/bin/tt-cache" store restore nuget dotnet/App/packages.lock.json dotnet/Lib/packages.lock.json; dotnet restore dotnet/Mock.sln --locked-mode --ignore-failed-sources'
       - name: Rust no-cache and sccache cold/warm; save stores
         env:
           TT_CACHE_AZURE_SAS: ${{ secrets.TT_CACHE_SAS_RW }}
@@ -130,10 +135,19 @@ jobs:
           echo "rust_sccache_warm_ms=$((end-start))" | tee -a "$RUNNER_TEMP/bench-results"
           sccache --show-stats || true
           cd "$root"
-          TT_CACHE_STORE_DIR="$RUNNER_TEMP/pnpm-fresh/v11" "$GITHUB_WORKSPACE/tt-cache/store.sh" save pnpm pnpm-lock.yaml
-          TT_CACHE_STORE_DIR="$RUNNER_TEMP/uv-fresh" "$GITHUB_WORKSPACE/tt-cache/store.sh" save uv py/analytics/uv.lock
-          NUGET_PACKAGES="$RUNNER_TEMP/nuget-fresh" TT_CACHE_STORE_DIR="$RUNNER_TEMP/nuget-fresh" \
-            "$GITHUB_WORKSPACE/tt-cache/store.sh" save nuget dotnet/App/packages.lock.json dotnet/Lib/packages.lock.json
+          # Only a store that this job restored from nothing and then filled is uploaded.
+          tt="$GITHUB_WORKSPACE/bin/tt-cache"
+          unset TT_CACHE_STORE_DIR
+          eval "$("$tt" store restore pnpm pnpm-lock.yaml)"
+          eval "$("$tt" store restore uv py/analytics/uv.lock)"
+          eval "$("$tt" store restore nuget dotnet/App/packages.lock.json dotnet/Lib/packages.lock.json)"
+          rm -rf node_modules py/analytics/.venv dotnet/App/obj dotnet/Lib/obj
+          pnpm install --frozen-lockfile
+          uv sync --project py/analytics --locked
+          dotnet restore dotnet/Mock.sln --locked-mode
+          "$tt" store save pnpm pnpm-lock.yaml
+          "$tt" store save uv py/analytics/uv.lock
+          "$tt" store save nuget dotnet/App/packages.lock.json dotnet/Lib/packages.lock.json
           mkdir -p "$RUNNER_TEMP/tt-cache-timings"
           cp -a .tt-cache/timings/. "$RUNNER_TEMP/tt-cache-timings/" 2>/dev/null || true
       - name: Publish results table

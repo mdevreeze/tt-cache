@@ -1,5 +1,7 @@
 use std::fmt;
 
+use crate::{PackageTool, StoreKey};
+
 #[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
 #[error("not a valid cache name")]
 pub struct InvalidName;
@@ -35,6 +37,10 @@ impl ObjectName {
         Self(format!("turbo/{hash}"))
     }
 
+    pub fn store(tool: PackageTool, key: &StoreKey) -> Self {
+        Self(format!("{tool}/{key}.tar.zst"))
+    }
+
     pub fn as_str(&self) -> &str {
         &self.0
     }
@@ -49,6 +55,17 @@ impl fmt::Display for ObjectName {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::Digest;
+
+    #[test]
+    fn a_store_key_cannot_leave_its_folder() {
+        let inputs = Digest::from_bytes([0xab; 32]);
+        let key = StoreKey::new(&inputs, "linux", "x86_64").unwrap();
+        assert_eq!(ObjectName::store(PackageTool::Nuget, &key).as_str(), format!("nuget/{}-linux-x86_64.tar.zst", "ab".repeat(16)));
+        for bad in ["", "../x", "Linux", "a/b", "a b"] {
+            assert!(StoreKey::new(&inputs, bad, "x86_64").is_err() && StoreKey::new(&inputs, "linux", bad).is_err(), "{bad}");
+        }
+    }
 
     #[test]
     fn a_turbo_hash_cannot_leave_its_folder() {

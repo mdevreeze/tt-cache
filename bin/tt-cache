@@ -11,6 +11,8 @@
 #                               rebuild N random cacheable tasks from scratch, cache off, in a temp copy, and compare with the
 #                               cache-restored outputs: a mismatch = an undeclared input (exit 1). Run by hand when onboarding a repo
 #   tt-cache summary                  print the summary of the last run
+#   tt-cache store restore|save|bench pnpm|uv|nuget <lockfile>...
+#                               one package store, without a run (tt-cache/README.md); bench measures whether restoring it is worth it
 # Env: TT_CACHE_BACKEND=azure (default) | s3 (TT_CACHE_S3_BUCKET, TT_CACHE_S3_REGION, TT_CACHE_S3_CREDENTIALS_FILE, ...: tt-cache/README.md)
 #      TT_CACHE_AZURE_SAS_FILE (default ~/.config/turboturbo/dev.sas), TT_CACHE_WRITE=1 (needs a SAS with 'w'), TT_CACHE_OFF=1 (local only)
 #      TT_CACHE_SAS_RO[_FILE]: the read-only SAS - CI needs it next to the write SAS (a run whose writes are disabled reads with it)
@@ -32,12 +34,17 @@ LOCAL=$GEN/local/node_modules STATE=$LOCAL/state    # not committed, not hashed:
 # ONE checkout-wide lock for everything that writes .turboturbo/ (gen, run, verify): flock on the inode of .turboturbo itself, held
 # by a small parent process through a descriptor no child inherits (stage.py hold)
 locked() { [ "${TT_CACHE_LOCKED:-}" = "$(cd "$ROOT" && pwd -P)/.turboturbo" ] || exec python3 -I "$TT_CACHE_HOME/tt-gen/stage.py" --gen "$GEN" hold -- "${BASH_SOURCE[0]}" "$@"; }
+# The Rust part: from the install package, or built in this checkout.
+SERVICE=$TT_CACHE_HOME/libexec/tt-cache
+[ -x "$SERVICE" ] || SERVICE=$TT_CACHE_HOME/crates/target/release/tt-cache
+not_built() { echo "tt-cache $1: the Rust part is not built, so $2 (cargo build --release --locked --manifest-path $TT_CACHE_HOME/crates/Cargo.toml)" >&2; }
 case ${1:-} in
+  store) [ -x "$SERVICE" ] || { not_built store "nothing is done"; exit 0; }; exec "$SERVICE" "$@" ;;
   gen) [ "${2:-}" = --check ] || locked "$@"; shift; exec python3 -I "$TT_CACHE_HOME/tt-gen/gen.py" --root "$ROOT" "$@" ;;
   verify) locked "$@"; shift; exec python3 -I "$TT_CACHE_HOME/tt-gen/verify.py" --root "$ROOT" "$@" ;;
   summary) exec python3 -I "$TT_CACHE_HOME/tt-gen/summary.py" "$ROOT" ;;
   run) locked "$@"; shift ;;
-  *) sed -n '2,23p' "${BASH_SOURCE[0]}" >&2; exit 2 ;;
+  *) sed -n '2,25p' "${BASH_SOURCE[0]}" >&2; exit 2 ;;
 esac
 
 MATERIALIZE=
@@ -67,12 +74,11 @@ python3 -I "$TT_CACHE_HOME/tt-gen/gen.py" --root "$ROOT" prerun || exit 2
 
 # 0a. Overlap a reader's startup with store restore, install and checks. A possible writer waits for clean-check.
 # Keep the token and shell exports in a pipe, never in a checkout file that an install script could replace.
-# The cache service is a Rust program: from the install package, or built in this checkout. Without it turbo runs on its local cache.
+# Without the Rust part turbo runs on its local cache, and the package managers on their own stores.
 STARTED_SERVER=0 SIDECAR_PID=
-SERVICE=$TT_CACHE_HOME/libexec/tt-cache
-[ -x "$SERVICE" ] || SERVICE=$TT_CACHE_HOME/crates/target/release/tt-cache
-[ -x "$SERVICE" ] || [ "${TT_CACHE_OFF:-0}" = 1 ] || echo "tt-cache run: the cache service is not built, so turbo uses its local cache only (cargo build --release --locked --manifest-path $TT_CACHE_HOME/crates/Cargo.toml)" >&2
+[ -x "$SERVICE" ] || [ "${TT_CACHE_OFF:-0}" = 1 ] || not_built run "turbo uses its local cache only and no package store is restored"
 service() { [ ! -x "$SERVICE" ] || "$SERVICE" service "$@"; }
+store() { [ ! -x "$SERVICE" ] || "$SERVICE" store "$@"; }
 sidecar_start() {
   local budget=${TT_CACHE_BUDGET:-10}
   SIDECAR_DEADLINE=$(( $(date +%s) + budget ))
@@ -114,19 +120,14 @@ fi
 mkdir -p "$GEN/state"
 
 # 2. package stores: one shared deadline (<= 30 s) for ALL store restores, which run in parallel; a slow/dead store never stalls the build longer
-# than that, and each restore only ever exports its env on success
-SAVES=()
+# than that
 mark "tt-cache: package store restores"
 if [ "${TT_CACHE_OFF:-0}" != 1 ]; then
-  envs=$("$TT_CACHE_HOME/tt-cache/restore-stores.sh" "$ROOT" "$GEN") && eval "$envs"
+  envs=$(store restore-all "$ROOT" "$GEN/manifest.json" "$STATE") && eval "$envs"
 fi
 # toolchain fingerprints / lock slices, in the background while pnpm installs - AFTER the store restores (the toolchain probes
 # see the environment the build will use)
 python3 -I "$TT_CACHE_HOME/tt-gen/gen.py" --root "$ROOT" fingerprint 2>"$STATE/fingerprint.log" & FP=$!
-for tool in pnpm uv nuget; do
-  read -r -a locks <<<"$(python3 -I -c 'import json,sys;m=json.load(open(sys.argv[1]));print(*m["locks"][sys.argv[2]])' "$GEN/manifest.json" "$tool")"
-  [ ${#locks[@]} -gt 0 ] && SAVES+=("$tool:${locks[*]}")
-done
 
 mark "tt-cache: js install"
 # 3. JS install (the repo's own pnpm workspace; frozen -> never rewrites the lockfile)
@@ -263,13 +264,11 @@ if [ "${TT_CACHE_OFF:-0}" != 1 ] && [ "${RUSTC_WRAPPER:-}" = sccache ] && [ -n "
 fi
 
 mark "tt-cache: saves (start)"
-# 5. saves off the critical path (CI/writers only; store.sh refuses without TT_CACHE_WRITE=1 + 'w' SAS). They never change the exit code.
+# 5. saves off the critical path (CI/writers only; the store save refuses without TT_CACHE_WRITE=1 + 'w' SAS). They never change the exit code.
 PIDS=()
 if [ "${TT_CACHE_WRITE:-0}" = 1 ] && [ "${TT_CACHE_OFF:-0}" != 1 ]; then
-  for s in "${SAVES[@]}"; do
-    tool=${s%%:*}; read -r -a locks <<<"${s#*:}"
-    timeout "${TT_CACHE_BACKGROUND_SAVE_BUDGET:-30}" "$TT_CACHE_HOME/tt-cache/store.sh" save "$tool" "${locks[@]}" >>"$GEN/state/store-$tool.log" 2>&1 & PIDS+=($!)
-  done
+  # within TT_CACHE_BACKGROUND_SAVE_BUDGET, all of them together
+  store save-all "$ROOT" "$GEN/manifest.json" "$STATE" & PIDS+=($!)
   # new .NET compile-cache entries of this run (the spool lists only those of a cacheable solution build)
   if [ "${TT_CACHE_DNCACHE_WRITER:-0}" = 1 ] && [ -n "$(ls -A "$STATE/dncache/spool" 2>/dev/null)" ]; then
     timeout -k 2 "${TT_CACHE_BACKGROUND_SAVE_BUDGET:-30}" "$TT_CACHE_HOME/tt-cache/dncache-save.sh" "$GEN" "$TT_CACHE_DNCACHE_DIR" >>"$STATE/dncache-save.log" 2>&1 & PIDS+=($!)
@@ -283,5 +282,5 @@ if [ "${TT_CACHE_OFF:-0}" = 1 ]; then echo off; else eval "$(service env 2>/dev/
   > "$STATE/cache-mode"
 mark "tt-cache: summary"
 python3 -I "$TT_CACHE_HOME/tt-gen/summary.py" "$ROOT"
-[ ${#PIDS[@]} -gt 0 ] && { echo "tt-cache: waiting (<= ${TT_CACHE_BACKGROUND_SAVE_BUDGET:-30}s) for ${#PIDS[@]} background store save(s) ..." >&2; wait "${PIDS[@]}" 2>/dev/null; }
+[ ${#PIDS[@]} -gt 0 ] && { echo "tt-cache: waiting (<= ${TT_CACHE_BACKGROUND_SAVE_BUDGET:-30}s) for the background saves ..." >&2; wait "${PIDS[@]}" 2>/dev/null; }
 exit $RC

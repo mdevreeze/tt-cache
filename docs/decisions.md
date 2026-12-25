@@ -2,6 +2,14 @@
 
 One entry per decision, newest first. Each entry says what was decided, why, and what it changes. Superseded entries stay, marked as such.
 
+## 2026-12-25 · The package stores move to Rust
+
+Second step of the Rust program (2026-12-23). `tt-cache store` replaces `store.sh` and `restore-stores.sh`. Cache keys, archives and restore
+markers are the same, so stores that are already saved stay usable. A checkout has to build the Rust program to restore stores. They are a command and
+not a door in the cache service: a restore runs before the install, and in a run that may write the service starts only after the clean-checkout check.
+The storage and writer rules are the shared Rust ones. A restore may read with a key that can also write, as before, because it hands the key to nobody.
+Archives are packed and unpacked in the program (`tar` and `zstd` crates), so `zstd`, `jq` and GNU tar are no longer needed for the stores.
+
 ## 2026-12-25 · The known issues of the CI pilot are fixed
 
 Michael asked to fix the nine issues that were accepted on 2026-12-08 before wider use. Two fixes change what people see:
