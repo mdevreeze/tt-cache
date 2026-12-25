@@ -23,6 +23,10 @@ jobs:
           persist-credentials: false
       - run: cargo test --release --locked
         working-directory: tt-dotnet/native
+      - run: cargo test --locked
+        working-directory: crates
+      - run: cargo clippy --all-targets --locked -- -D warnings
+        working-directory: crates
 
   generator:
     name: Generator (${{ matrix.part }}/4)
@@ -86,12 +90,8 @@ jobs:
         with:
           persist-credentials: false
       - uses: ./.github/actions/test-setup
-      - name: Pull the pinned sidecar image
-        run: |
-          set -euo pipefail
-          image=$(sed -n 's/^IMAGE=${TT_CACHE_TURBO_IMAGE:-\(.*\)}$/\1/p' tt-cache/turbo-server.sh)
-          docker pull -q "$image"
-          docker tag "$image" "${image%@*}"     # the suite looks the image up by its tag
+      - name: Build the cache service
+        run: cargo build --release --locked --manifest-path crates/Cargo.toml
       - name: Every scope on this backend
         env:
           TT_CACHE_E2E_BACKEND: ${{ matrix.backend }}
@@ -99,7 +99,7 @@ jobs:
         run: |
           set -uo pipefail
           failed=0
-          for scope in store nuget buildkit timeouts reader sccache infra sidecar $DOTNET_SCOPE; do      # one after another: some checks measure time
+          for scope in store nuget buildkit timeouts service sccache infra $DOTNET_SCOPE; do      # one after another: some checks measure time
             tt-cache/test/e2e.sh "$scope" 2>&1 | tee "$RUNNER_TEMP/$scope.log" || { echo "::error::$scope failed"; failed=1; }
             if grep -E '^ *skip ' "$RUNNER_TEMP/$scope.log"; then echo "::error::$scope skipped checks, see above"; failed=1; fi
           done

@@ -1,10 +1,10 @@
 #!/usr/bin/env python3
-"""notices.py <Cargo.toml> <package root>
+"""notices.py <package root> <Cargo.toml>...
 
-Write the third-party license notices of the native library into a package.  build.sh runs it with the toolchain that built
-the library, so the same commit gives the same bytes.  It copies what upstream ships and judges nothing; see README.md.
+Write the third-party license notices of the native library and the tt-cache program into a package.  build.sh runs it with the
+toolchain that built them, so the same commit gives the same bytes.  It copies what upstream ships and judges nothing; see README.md.
 
-  THIRD-PARTY-NOTICES.txt           every crate that Cargo.lock links into this platform's library: license expression,
+  THIRD-PARTY-NOTICES.txt           every crate that a Cargo.lock links into one of them on this platform: license expression,
                                     license and notice files, copyright lines of source file headers
   THIRD-PARTY-LICENSES/rust-std/    the toolchain's notices for the Rust standard library, which is linked in too
 
@@ -19,14 +19,24 @@ from pathlib import Path
 
 # the expressions of the crates linked today.  A new one stops the build: read it, then list it here and in README.md
 REVIEWED = {
+    "Apache-2.0",
     "Apache-2.0 AND ISC",
+    "Apache-2.0 OR ISC OR MIT",
     "Apache-2.0 OR MIT",
+    "Apache-2.0 WITH LLVM-exception OR Apache-2.0 OR MIT",
+    "BSD-3-Clause",
     "CC0-1.0 OR MIT-0 OR Apache-2.0",
     "ISC",
+    "ISC AND (Apache-2.0 OR ISC)",
+    "ISC AND (Apache-2.0 OR ISC) AND Apache-2.0 AND MIT AND BSD-3-Clause AND (Apache-2.0 OR ISC OR MIT) AND (Apache-2.0 OR ISC OR MIT-0)",
     "MIT",
+    "MIT AND BSD-3-Clause",
     "MIT OR Apache-2.0",
+    "MIT OR Apache-2.0 OR Zlib",
+    "Unicode-3.0",
     "Unlicense OR MIT",
     "Zlib",
+    "Zlib OR Apache-2.0 OR MIT",
 }
 NOTICE = re.compile(r"(un)?licen[cs]e|copying|copyright|notice|authors", re.I)
 NOT_NOTICE = {".rs", ".c", ".h", ".py", ".sh"}
@@ -59,7 +69,7 @@ def linked(manifest: Path) -> list[dict]:
             continue
         seen.add(ident)
         todo += [d["pkg"] for d in nodes[ident]["deps"] if any(k["kind"] is None for k in d["dep_kinds"])]
-    return sorted((packages[i] for i in seen - {root}), key=lambda p: (p["name"], p["version"]))
+    return [packages[i] for i in seen if packages[i]["source"]]         # a crate of this repository has no source: LICENSE covers it
 
 
 def text(path: Path) -> str:
@@ -90,10 +100,11 @@ def crate(p: dict) -> tuple[str, str]:
 
 
 def main():
-    if len(sys.argv) != 3:
-        die("usage: notices.py <Cargo.toml> <package root>")
-    manifest, root = Path(sys.argv[1]), Path(sys.argv[2])
-    crates = [crate(p) for p in linked(manifest)]
+    if len(sys.argv) < 3:
+        die("usage: notices.py <package root> <Cargo.toml>...")
+    root, manifests = Path(sys.argv[1]), [Path(m) for m in sys.argv[2:]]
+    packages = {p["id"]: p for m in manifests for p in linked(m)}.values()
+    crates = [crate(p) for p in sorted(packages, key=lambda p: (p["name"], p["version"]))]
     if not crates:
         die("cargo metadata names no linked crate")
 
@@ -106,15 +117,16 @@ def main():
         shutil.copyfile(f, std / f.name)
     rust = run("rustc", "--version").split()[1]
 
-    head = f"""Third-party notices of libtt_dncache_native.so
+    head = f"""Third-party notices of libtt_dncache_native.so and libexec/tt-cache
 
-tt-cache itself is under the license in LICENSE.  The library also contains the third-party code below.  The texts are copies of
+tt-cache itself is under the license in LICENSE.  Both files also contain third-party code: one or both hold
+each crate below.  The texts are copies of
 what each crate's published source holds; where a license offers a choice, none is made here.
 
-The Rust standard library ({rust}) is linked into the library as well: see THIRD-PARTY-LICENSES/rust-std/.  That document is
-the Rust project's own and covers all targets, so it lists more than this library contains.
+The Rust standard library ({rust}) is linked into both as well: see THIRD-PARTY-LICENSES/rust-std/.  That document is
+the Rust project's own and covers all targets, so it lists more than they contain.
 
-Crates from Cargo.lock ({len(crates)}):
+Crates from the Cargo.lock files ({len(crates)}):
 """
     (root / "THIRD-PARTY-NOTICES.txt").write_text(head + "".join(c[0] for c in crates) + "\n" + "\n".join(c[1] for c in crates))
     print(f"notices.py: {len(crates)} crates and the Rust {rust} standard library", file=sys.stderr)

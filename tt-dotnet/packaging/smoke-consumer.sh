@@ -13,7 +13,8 @@ tt=$(echo /tmp/install/turboturbo-*)
 chmod -R a-w "$tt"                                        # tt-cache never writes into its install
 bundle=$tt/tt-dotnet/prebuilt/x86_64-linux
 [ -f "$bundle/libtt_dncache_native.so" ] && [ -f "$bundle/tt-dncache-native.json" ] || die "the package has no bundled library"
-grep -q '^  ring ' "$tt/THIRD-PARTY-NOTICES.txt" && [ -s "$tt/THIRD-PARTY-LICENSES/rust-std/COPYRIGHT-library.html" ] \
+"$tt/libexec/tt-cache" service env || die "the bundled program does not run"
+grep -q '^  aws-lc-sys ' "$tt/THIRD-PARTY-NOTICES.txt" && grep -q '^  ring ' "$tt/THIRD-PARTY-NOTICES.txt" && [ -s "$tt/THIRD-PARTY-LICENSES/rust-std/COPYRIGHT-library.html" ] \
   || die "the package has no third-party notices"
 # tt-cache has to find the bundled library by itself
 unset TT_CACHE_DNCACHE_NATIVE_DIR TT_CACHE_DNCACHE_NATIVE XDG_CACHE_HOME
@@ -57,6 +58,7 @@ run first
 grep -q 'native code)' /tmp/first.log && loaded || { cat /tmp/first.log >&2; die "first: the native library was not used"; }
 expect first 's["misses"] == 2 and s["saved"] == 2 and not s["errors"]'
 app first
+! grep -q 'cache service is not built' /tmp/first.log || die "first: tt-cache did not find its bundled program"
 
 # --force: turbo runs the solution build again instead of restoring the whole task
 run second --force

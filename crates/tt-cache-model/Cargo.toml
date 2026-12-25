@@ -1,0 +1,13 @@
+[package]
+name = "tt-cache-model"
+description = "The types every other crate shares. No IO."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+thiserror = "2.0.24"

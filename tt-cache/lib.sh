@@ -1,6 +1,6 @@
 # shellcheck shell=bash
 # Shared helpers for tt-cache scripts (sourced; never executed). No secret ever touches argv or xtrace:
-# callers disable xtrace before sourcing (store.sh / turbo-server.sh do `set +x`; sccache.env.sh restores it after).
+# callers disable xtrace before sourcing (store.sh does `set +x`; sccache.env.sh restores it after).
 
 # shellcheck source=old-names.sh
 . "$(dirname "${BASH_SOURCE[0]:-$0}")/old-names.sh"
@@ -93,7 +93,7 @@ tt_load_sas() {
     *) TT_CACHE_SAS= ;;
   esac
 }
-# Read-only SAS for components that must never hold write power (turbo sidecar when not writing).
+# Read-only SAS for components that must never hold write power.
 tt_load_sas_ro() {
   case $TT_CACHE_ACTIVE_BACKEND in
     azure) ;;
@@ -175,7 +175,7 @@ tt_sas_usable() { # <label>
 }
 
 # ---- circuit breaker ----------------------------------------------------------------------
-# First hard failure writes a marker in the job temp dir; every later cache call in the job (store.sh, turbo-server
+# First hard failure writes a marker in the job temp dir; every later cache call in the job (store.sh, the cache service
 # start, sccache env) sees it and skips the remote immediately. Marker auto-expires (TT_CACHE_BREAKER_TTL, 600 s)
 # so a developer laptop does not stay disabled forever. CI: RUNNER_TEMP is per job, so no staleness at all.
 tt_job_dir() {
@@ -262,18 +262,4 @@ tt_probe() {
   [ -n "${TT_CACHE_PROBE_NOTRIP:-}" ] || tt_note_code "$code" probe
   tt_log "probe failed http=$code"
   return 1
-}
-
-# ---- size-aware transfer timeouts ---------------------------------------------------------------
-# turbo has ONE request timeout per run (TURBO_REMOTE_CACHE_TIMEOUT) that covers a whole artifact download, and one for uploads.
-# tt_transfer_timeout <bytes> <base-secs>: base + bytes at the slowest throughput we still accept (TT_CACHE_REMOTE_MIN_BPS, default
-# 4 MiB/s), capped at TT_CACHE_REMOTE_MAX_TIMEOUT (600 s). Slower than that = the transfer fails and the task builds (fail-soft).
-tt_transfer_timeout() {
-  local b=${1:-0} base=${2:-3} bps=${TT_CACHE_REMOTE_MIN_BPS:-4194304} max=${TT_CACHE_REMOTE_MAX_TIMEOUT:-600} t
-  case $b in ''|*[!0-9]*) b=0 ;; esac
-  case $bps in ''|*[!0-9]*|0) bps=4194304 ;; esac
-  t=$(( base + b / bps ))
-  [ "$t" -le "$max" ] || t=$max
-  [ "$t" -ge "$base" ] || t=$base
-  echo "$t"
 }

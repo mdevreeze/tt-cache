@@ -1,12 +1,13 @@
 name: tt-cache native package
 
-# Builds the install package (tt-cache + the native .NET compile-cache library built from the same commit) and smoke-tests it.
+# Builds the install package (tt-cache, its Rust program and the native .NET compile-cache library, built from the same commit) and smoke-tests it.
 # Builds only: no release, no secrets, no cache access.  See tt-dotnet/packaging/README.md.
 on:
   workflow_dispatch:
   pull_request:
     paths: &inputs
       - bin/**
+      - crates/**
       - tt-cache/**
       - tt-dotnet/**
       - tt-gen/**

@@ -2370,7 +2370,7 @@ def roots_dev(fx: Fx):
                   *(f"packs/{p.name}" for p in (sdk / "packs").glob("Microsoft.NETCore.App.Host.*"))):
             if (sdk / d).exists():
                 subprocess.run(["cp", "-r", "--reflink=auto", str(sdk / d), str(other / d)], check=True)
-    remote = {"TT_CACHE_AZURE_BLOB_ENDPOINT": mock.url, "TT_CACHE_SAS_RO_FILE": str(mock.ro), "TT_CACHE_CONTAINER_RT": "false", "TT_CACHE_STORE_RESTORE_BUDGET": "0"}
+    remote = {"TT_CACHE_AZURE_BLOB_ENDPOINT": mock.url, "TT_CACHE_SAS_RO_FILE": str(mock.ro), "TT_CACHE_STORE_RESTORE_BUDGET": "0"}
     try:
         ci = Dev(fx)
         (work / "agent-job").mkdir(mode=0o700, exist_ok=True)

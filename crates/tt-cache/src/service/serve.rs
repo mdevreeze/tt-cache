@@ -1,0 +1,191 @@
+//! The service process itself.
+
+use std::{
+    fs::{self, File, OpenOptions},
+    io::{Read, Write},
+    os::unix::fs::OpenOptionsExt,
+    path::Path,
+    sync::{Arc, Mutex},
+    time::Duration,
+};
+
+use time::OffsetDateTime;
+use tokio::{
+    net::TcpListener,
+    signal::unix::{SignalKind, signal},
+    time::sleep,
+};
+use tt_cache_model::Secret;
+use tt_cache_service::{Event, Settings, Shared};
+use tt_cache_storage::{Limits, Storage};
+
+use super::{
+    READY, SAY,
+    process::{Service, exists},
+    sizes::TimeLimits,
+};
+use crate::{
+    access::{Access, decide},
+    env::Env,
+    job::{Job, now},
+};
+
+/// Turborepo stores its artifacts under this team, which is the folder in the storage.
+const TEAM: &str = "turbo";
+
+pub async fn serve() {
+    let mut settings = String::new();
+    let Some(env) = std::io::stdin().read_to_string(&mut settings).ok().and_then(|_| Env::from_json(&settings)) else { return };
+    match prepare(&env).await {
+        Ok(ready) => ready.run(&env).await,
+        Err(why) => println!("{SAY}{why}; remote cache disabled"),
+    }
+}
+
+struct Ready {
+    listener: TcpListener,
+    shared: Arc<Shared>,
+    _spool: tempfile::TempDir,
+}
+
+async fn prepare(env: &Env) -> Result<Ready, String> {
+    let Access { target, credential, writer, note } = decide(env, OffsetDateTime::now_utc())?;
+    if let Some(note) = note {
+        println!("{SAY}{note}");
+    }
+    let job = Arc::new(Job::open(env).ok_or("no private job folder")?);
+    if job.storage_is_down() {
+        return Err("the storage failed earlier in this job".to_owned());
+    }
+    // `tt-cache run` gives all caches together this long to start
+    let left = env.get("TT_CACHE_DEADLINE").and_then(|end| end.parse::<u64>().ok()).map_or(10, |end| end.saturating_sub(now()));
+    if left == 0 {
+        return Err("no time left to start".to_owned());
+    }
+    let probe = Duration::from_secs(env.number("TT_CACHE_PROBE_TIME", 5).clamp(1, left));
+    let storage = Storage::remote(target, credential, Limits { probe, ..Limits::default() }).map_err(|e| e.to_string())?;
+    if let Err(error) = storage.probe().await {
+        if error.is_outage() {
+            job.mark_storage_down();
+        }
+        return Err(error.to_string());
+    }
+
+    let listener = TcpListener::bind("127.0.0.1:0").await.map_err(|e| format!("no port: {}", e.kind()))?;
+    let port = listener.local_addr().map_err(|e| format!("no port: {}", e.kind()))?.port();
+    let spool = tempfile::Builder::new().prefix("spool-").tempdir_in(&job.dir).map_err(|e| format!("no upload folder: {}", e.kind()))?;
+    let token = random_token().map_err(|e| format!("no random token: {}", e.kind()))?;
+    let settings = Settings {
+        token: Secret::new(token.clone()),
+        writer,
+        spool_dir: spool.path().to_owned(),
+        max_upload: env.number("TT_CACHE_REMOTE_BODY_LIMIT", 2 << 30),
+    };
+    let log = Log::create(&Service::of(std::process::id()).log(&job)).map_err(|e| format!("no log: {}", e.kind()))?;
+    let shared = Arc::new(Shared::new(settings, storage, move |event| {
+        if event == Event::StorageDown {
+            job.mark_storage_down();
+        }
+        log.write(&event);
+    }));
+
+    let (cache, may) = if writer.is_some() { ("remote:rw,local:rw", "read-write") } else { ("remote:r,local:rw", "read-only") };
+    let limits = TimeLimits::new(env);
+    println!("{SAY}up on 127.0.0.1:{port} ({may})");
+    println!(
+        "{READY}TURBO_API=http://127.0.0.1:{port} TURBO_TOKEN={token} TURBO_TEAM={TEAM} TURBO_CACHE={cache} \
+         TURBO_REMOTE_CACHE_TIMEOUT={} TURBO_REMOTE_CACHE_UPLOAD_TIMEOUT={}",
+        limits.download(0),
+        limits.upload(0)
+    );
+    Ok(Ready { listener, shared, _spool: spool })
+}
+
+impl Ready {
+    async fn run(self, env: &Env) {
+        let pid = std::process::id();
+        // the checkout lock does not wait for processes that are listed here: this one writes nothing in the checkout
+        let idle = env.path("TT_CACHE_IDLE_DIR").map(|dir| dir.join(pid.to_string()));
+        if let Some(file) = &idle {
+            let _ = file.parent().map(fs::create_dir_all);
+            let _ = fs::write(file, format!("{pid}\n"));
+        }
+        hang_up();
+
+        let interval = Duration::from_secs(env.number("TT_CACHE_WATCHDOG_INTERVAL", 3).max(1));
+        if env.get("TT_CACHE_TURBO_WATCHDOG") != Some("0") {
+            let shared = self.shared.clone();
+            tokio::spawn(async move { shared.watch(interval).await });
+        }
+        let owner = env.number("TT_CACHE_OWNER_PID", 0);
+        let (stop, stopped) = tokio::sync::watch::channel(());
+        let mut serving = tokio::spawn(tt_cache_service::serve(self.listener, self.shared, async move {
+            let mut stopped = stopped;
+            let _ = stopped.changed().await;
+        }));
+        tokio::select! {
+            _ = &mut serving => {}
+            () = told_to_stop() => {}
+            () = left_alone(owner) => {}
+        }
+        drop(stop);
+        // an upload that is under way may finish, a tool that keeps its connection open may not hold us
+        tokio::select! {
+            _ = &mut serving => {}
+            () = sleep(Duration::from_secs(2)) => {}
+        }
+    }
+}
+
+/// The starting process reads until every writer has closed the pipe.
+fn hang_up() {
+    let _ = std::io::stdout().flush();
+    if let Ok(null) = OpenOptions::new().write(true).open("/dev/null") {
+        let _ = rustix::stdio::dup2_stdout(null);
+    }
+}
+
+async fn told_to_stop() {
+    match signal(SignalKind::terminate()) {
+        Ok(mut terminate) => {
+            terminate.recv().await;
+        }
+        Err(_) => std::future::pending().await,
+    }
+}
+
+/// Completes when the run that started the service is gone. Without an owner it never does.
+async fn left_alone(owner: u32) {
+    if owner <= 1 {
+        std::future::pending::<()>().await;
+    }
+    while exists(owner) {
+        sleep(Duration::from_secs(1)).await;
+    }
+}
+
+fn random_token() -> std::io::Result<String> {
+    let mut bytes = [0; 16];
+    File::open("/dev/urandom")?.read_exact(&mut bytes)?;
+    Ok(bytes.iter().map(|b| format!("{b:02x}")).collect())
+}
+
+/// Problems only, and never a URL or a credential: see [`Event`].
+struct Log(Mutex<File>);
+
+impl Log {
+    fn create(path: &Path) -> std::io::Result<Self> {
+        Ok(Self(Mutex::new(OpenOptions::new().create_new(true).append(true).mode(0o600).open(path)?)))
+    }
+
+    fn write(&self, event: &Event) {
+        let line = match event {
+            Event::Failed { name, error } => format!("{name}: {error}"),
+            Event::Corrupt { name } => format!("{name}: damaged in the storage or cut on the way; the task runs instead"),
+            Event::StorageDown => "the storage is down: this run goes on with the local cache only".to_owned(),
+        };
+        if let Ok(mut file) = self.0.lock() {
+            let _ = writeln!(file, "tt-cache service: {line}");
+        }
+    }
+}

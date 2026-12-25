@@ -1,0 +1,24 @@
+[package]
+name = "tt-cache-service"
+description = "The cache service of one run: the only holder of the storage key, with one door per tool."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+axum = { version = "0.8.9", default-features = false, features = ["http1", "tokio"] }
+bytes = "1"
+futures-util = { version = "0.3", default-features = false, features = ["std"] }
+sha2 = "0.11.3"
+tempfile = "3"
+tokio = { version = "1.55", features = ["fs", "io-util", "net", "rt", "time"] }
+tt-cache-model = { path = "../tt-cache-model" }
+tt-cache-storage = { path = "../tt-cache-storage" }
+
+[dev-dependencies]
+reqwest = { version = "0.13.5", default-features = false }
+tokio = { version = "1.55", features = ["macros", "rt-multi-thread"] }

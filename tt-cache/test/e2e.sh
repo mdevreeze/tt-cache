@@ -1,18 +1,19 @@
 #!/usr/bin/env bash
 # Local e2e for tt-cache against a mock Azure Blob and S3 server (no real storage, dummy credentials).
 #   TT_CACHE_E2E_BACKEND=azure (default) | s3 | r2 (s3 with the limits of Cloudflare R2, see mock_s3.py): the storage the scopes run on (infra always tests both providers' scripts)
-#   tt-cache/test/e2e.sh [store|nuget|buildkit|timeouts|sidecar|reader|sccache|infra|dotnet|all]      (sidecar needs docker + the pinned turbo image;
+#   tt-cache/test/e2e.sh [store|nuget|buildkit|timeouts|service|sccache|infra|dotnet|all]      (timeouts and service need crates/ built;
 #   dotnet needs mise with dotnet@10 - TT_CACHE_E2E_DOTNET="9 10 11" for more SDKs - and Microsoft.CodeAnalysis.CSharp 4.0.0 from NuGet)
 set -uo pipefail
 HERE=$(cd "$(dirname "$0")" && pwd); TT=$(cd "$HERE/.." && pwd); REPO=$(cd "$TT/.." && pwd)
 SCOPE=${1:-all}
+SERVICE=${TT_CACHE_E2E_SERVICE:-$REPO/crates/target/release/tt-cache}
 T=$(mktemp -d "${TMPDIR:-/tmp}/tt-e2e.XXXXXX"); PORT=${TT_CACHE_E2E_PORT:-}
 # below 32768: from there on the kernel gives ports to outgoing connections, and the mock could find its port taken
 while [ -z "$PORT" ]; do PORT=$((20000 + RANDOM % 12000)); (: < "/dev/tcp/127.0.0.1/$PORT") 2>/dev/null && PORT=; done
 BACKEND=${TT_CACHE_E2E_BACKEND:-azure}; if [ "$BACKEND" = r2 ]; then BACKEND=s3; export MOCK_R2=1; fi
 MOCK_LOG=$T/mock.log; : > "$MOCK_LOG"
 python3 "$HERE/mock-blob.py" "$PORT" "$MOCK_LOG" & MOCK=$!
-trap 'kill $MOCK ${PARTS_PIDS[@]:-} 2>/dev/null; if [ -s "$T/started" ]; then while read -r n; do docker rm -f "$n" >/dev/null 2>&1; done < "$T/started"; fi; rm -rf "${T:?}"' EXIT
+trap 'kill $MOCK ${PARTS_PIDS[@]:-} 2>/dev/null; rm -rf "${T:?}"' EXIT
 sleep 0.5
 RW='sv=2023-11-03&sp=racwl&se=2999-01-01T00%3A00%3A00Z&sig=dummyrw'
 RO='sv=2023-11-03&sp=rl&se=2999-01-01T00%3A00%3A00Z&sig=dummyro'
@@ -299,115 +300,58 @@ newjob n7; out=$(store restore pnpm "$LOCK"); check "pnpm still uses a random pr
 export PATH=$OLDPATH; unset DOTNET_ROOT TT_CACHE_STORE_NUGET
 }
 
-run_sidecar() {
-echo "== turbo sidecar"; export TT_CACHE_WRITE=0
-docker image inspect ghcr.io/ducktors/turborepo-remote-cache:3.0.4 >/dev/null 2>&1 || { echo "  skip (image not present)"; return; }
-GW=$(docker network inspect bridge -f '{{(index .IPAM.Config 0).Gateway}}' 2>/dev/null) || GW=172.17.0.1
-# every container the sidecar tests start is recorded by name: assertions (and clean-up) concern those only, never other containers
-export TT_CACHE_E2E_STARTED=$T/started; touch "$TT_CACHE_E2E_STARTED"      # append-only ledger: the EXIT trap removes every name in it
-cat > "$T/rec-docker" <<'DEOF'
-#!/usr/bin/env bash
-if [ "$1" = run ]; then a=("$@"); for i in "${!a[@]}"; do [ "${a[$i]}" = --name ] && echo "${a[$((i+1))]}" >> "$TT_CACHE_E2E_STARTED"; done; fi
-exec docker "$@"
-DEOF
-chmod +x "$T/rec-docker"; export TT_CACHE_CONTAINER_RT=$T/rec-docker
-export "$EP=http://$GW:$PORT" TT_CACHE_JOB_DIR=$T/jobs; rm -rf "${TT_CACHE_JOB_DIR:?}"; mkdir -m 700 -p "$TT_CACHE_JOB_DIR"; ctl reset=1
-sas_in_container() { docker inspect -f '{{range .Config.Env}}{{println .}}{{end}}' "$1" 2>/dev/null | grep -c "$2"; }
-out=$(env "$CREDF=$RWF" "$ROCREDF=" "$DEVF=/nonexistent" bash "$TT/turbo-server.sh" start 2>&1); check "RW only + flag off => no remote cache, no container" bash -c '! grep -q TURBO_API <<<"$1" && grep -q "no read-only $2" <<<"$1"' _ "$out" "$NAME"
-out=$(env "$CREDF=$RWF" "$ROCREDF=$ROF" bash "$TT/turbo-server.sh" start 2>/dev/null); name=$(sed -n 's/^export TT_CACHE_TURBO_NAME=//p' <<<"$out")
-check "RW+RO, flag off: sidecar up read-only" grep -q 'TURBO_CACHE=remote:r,local:rw' <<<"$out"
-romark=sp=rl rwmark=sp=racwl; [ "$BACKEND" = azure ] || romark=AKIARO rwmark=AKIARW
-check "  sidecar env holds the RO credential, not RW" test "$(sas_in_container "$name" $romark)" = 1 -a "$(sas_in_container "$name" $rwmark)" = 0
-tok=$(sed -n 's/^export TURBO_TOKEN=//p' <<<"$out"); port=$(sed -n 's/^export TURBO_API=http:\/\/127.0.0.1://p' <<<"$out"); : > "$MOCK_LOG"
-code=$(curl -s -o /dev/null -w '%{http_code}' -X PUT -H "Authorization: Bearer $tok" -H 'Content-Type: application/octet-stream' --data-binary hello "http://127.0.0.1:$port/v8/artifacts/$(printf 'a%.0s' {1..64})?slug=turbo")
-check "write through RO sidecar fails (http $code); any PUT carried the RO sp only" bash -c '[ "${1:0:1}" != 2 ] && [ "$(grep -c "^PUT.*sp=racwl" "$2")" = 0 ]' _ "$code" "$MOCK_LOG"
-TT_CACHE_TURBO_NAME=$name bash "$TT/turbo-server.sh" stop >/dev/null
-clearjob; out=$(TT_CACHE_WRITE=1 env "$CREDF=$RWF" bash "$TT/turbo-server.sh" start 2>/dev/null); name=$(sed -n 's/^export TT_CACHE_TURBO_NAME=//p' <<<"$out")
-tok=$(sed -n 's/^export TURBO_TOKEN=//p' <<<"$out"); port=$(sed -n 's/^export TURBO_API=http:\/\/127.0.0.1://p' <<<"$out")
-code=$(curl -s -o /dev/null -w '%{http_code}' -X PUT -H "Authorization: Bearer $tok" -H 'Content-Type: application/octet-stream' --data-binary hello "http://127.0.0.1:$port/v8/artifacts/$(printf 'b%.0s' {1..64})?slug=turbo")
-check "writer sidecar (RW+flag) uploads (http $code)" test "${code:0:1}" = 2; check "  blob landed in storage" stat_has turbo
-got=$(curl -s -H "Authorization: Bearer $tok" "http://127.0.0.1:$port/v8/artifacts/$(printf 'b%.0s' {1..64})?slug=turbo"); check "  and reads back" test "$got" = hello
-head -c 12000000 /dev/urandom > "$T/large"
-code=$(curl -s -o /dev/null -w '%{http_code}' -X PUT -H "Authorization: Bearer $tok" -H 'Content-Type: application/octet-stream' --data-binary "@$T/large" "http://127.0.0.1:$port/v8/artifacts/$(printf 'd%.0s' {1..64})?slug=turbo")
-check "  a 12 MB artifact too (http $code)" bash -c 'curl -s -H "Authorization: Bearer $1" "$2" | cmp -s - "$3"' _ "$tok" "http://127.0.0.1:$port/v8/artifacts/$(printf 'd%.0s' {1..64})?slug=turbo" "$T/large"
-TT_CACHE_TURBO_NAME=$name bash "$TT/turbo-server.sh" stop >/dev/null
-# RW SAS + flag in a developer shell (no trusted CI): a reader with the RO SAS, never a writer
-clearjob; out=$(env -u TF_BUILD TT_CACHE_WRITE=1 env "$CREDF=$RWF" "$ROCREDF=$ROF" bash "$TT/turbo-server.sh" start 2>&1); name=$(sed -n 's/^export TT_CACHE_TURBO_NAME=//p' <<<"$out")
-check "RW+flag outside CI => read-only sidecar" bash -c 'grep -q "export TURBO_CACHE=remote:r,local:rw" <<<"$1" && grep -q "trusted CI" <<<"$1"' _ "$out"
-[ -n "$name" ] && TT_CACHE_TURBO_NAME=$name bash "$TT/turbo-server.sh" stop >/dev/null
-# watchdog: the START budget (TT_CACHE_DEADLINE) is spent long before a build ends; it must not turn into "outage" in the watchdog
-clearjob; out=$(TT_CACHE_DEADLINE=$(( $(date +%s) + 4 )) TT_CACHE_WATCHDOG_INTERVAL=1 env "$CREDF=$RWF" "$ROCREDF=$ROF" bash "$TT/turbo-server.sh" start 2>/dev/null); name=$(sed -n 's/^export TT_CACHE_TURBO_NAME=//p' <<<"$out")
-sleep 9; check "watchdog: healthy sidecar survives past the start deadline, breaker closed" bash -c 'docker inspect "$1" >/dev/null 2>&1 && test -z "$(bash "$2/turbo-server.sh" env)"' _ "$name" "$TT"
-TT_CACHE_TURBO_NAME=$name bash "$TT/turbo-server.sh" stop >/dev/null; clearjob
-# watchdog: a failing docker CLI must NOT kill; a storage outage (2 consecutive failed probes) must
-cat > "$T/flaky-docker" <<DEOF
-#!/usr/bin/env bash
-[ "\$1" = inspect ] && { echo "Cannot connect to the Docker daemon" >&2; exit 1; }
-exec "$T/rec-docker" "\$@"
-DEOF
-chmod +x "$T/flaky-docker"
-clearjob; out=$(TT_CACHE_CONTAINER_RT=$T/flaky-docker TT_CACHE_WATCHDOG_INTERVAL=1 env "$CREDF=$RWF" "$ROCREDF=$ROF" bash "$TT/turbo-server.sh" start 2>/dev/null); name=$(sed -n 's/^export TT_CACHE_TURBO_NAME=//p' <<<"$out")
-sleep 5; check "watchdog: failing 'docker inspect' does not kill the sidecar" bash -c 'docker inspect "$1" >/dev/null 2>&1' _ "$name"
-kill $MOCK; sleep 0.3
-for _ in 1 2 3 4 5 6 7 8 9 10; do docker inspect "$name" >/dev/null 2>&1 || break; sleep 1; done
-check "watchdog: storage outage (2 failed probes) removes sidecar" bash -c '! docker inspect "$1" >/dev/null 2>&1' _ "$name"
-check "  env now exports TURBO_CACHE=local:rw (breaker marker)" grep -q 'TURBO_CACHE=local:rw' <<<"$(bash "$TT/turbo-server.sh" env)"
-python3 "$HERE/mock-blob.py" "$PORT" "$MOCK_LOG" & MOCK=$!; sleep 0.5; clearjob
-cat > "$T/norm-docker" <<DEOF
-#!/usr/bin/env bash
-[ "\$1" = rm ] && exit 1
-exec "$T/rec-docker" "\$@"
-DEOF
-chmod +x "$T/norm-docker"
-out=$(TT_CACHE_CONTAINER_RT=$T/norm-docker TT_CACHE_WATCHDOG_INTERVAL=1 env "$CREDF=$RWF" "$ROCREDF=$ROF" bash "$TT/turbo-server.sh" start 2>/dev/null); name=$(sed -n 's/^export TT_CACHE_TURBO_NAME=//p' <<<"$out")
-check "(pre) breaker closed: env prints nothing" test -z "$(bash "$TT/turbo-server.sh" env)"
-kill $MOCK; sleep 9
-check "rm fails: sidecar survives but env => TURBO_CACHE=local:rw" bash -c 'docker inspect "$1" >/dev/null 2>&1 && grep -q "TURBO_CACHE=local:rw" <<<"$2"' _ "$name" "$(bash "$TT/turbo-server.sh" env)"
-docker rm -f "$name" >/dev/null 2>&1
-python3 "$HERE/mock-blob.py" "$PORT" "$MOCK_LOG" & MOCK=$!; sleep 0.5; clearjob
-# readiness deadline: backend unreachable from the container (127.0.0.1 = its own loopback) but fine for the host probe
-MARK=$(wc -l < "$TT_CACHE_E2E_STARTED"); s=$(date +%s%3N); out=$(TT_CACHE_READY_DEADLINE=10 env "$EP=http://127.0.0.1:$PORT" "$CREDF=$RWF" "$ROCREDF=$ROF" bash "$TT/turbo-server.sh" start 2>&1); e=$(( $(date +%s%3N) - s ))
-check "bad backend: no authenticated 200/404 => not ready, remote disabled (${e}ms incl. container start)" bash -c 'grep -q "not ready" <<<"$1" && ! grep -q TURBO_API <<<"$1" && [ "$2" -le 16000 ]' _ "$out" "$e"
-gone() { local new; new=$(tail -n +"$((MARK + 1))" "$TT_CACHE_E2E_STARTED"); [ -n "$new" ] || return 1; local n; while read -r n; do ! docker inspect "$n" >/dev/null 2>&1 || return 1; done <<<"$new"; }
-for _ in 1 2 3 4 5 6 7 8 9 10; do gone && break; sleep 0.5; done
-check "  no container of this suite left behind" gone
-unset TT_CACHE_CONTAINER_RT
-}
-
-# the same blobs without Docker: turbo-reader.py takes the container's place
-run_reader() {
-echo "== turbo reader (no Docker)"; export TT_CACHE_WRITE=0; ctl reset=1; newjob 60
-local out tok port name code h miss s
+run_service() {
+echo "== cache service (Turborepo)"; export TT_CACHE_WRITE=0; ctl reset=1; newjob 60
+local out tok url name code h miss s pid big
+[ -x "$SERVICE" ] || { bad "service: build it first (cargo build --release --locked --manifest-path crates/Cargo.toml)"; return; }
 h=$(printf 'c%.0s' {1..64}); miss=$(printf 'd%.0s' {1..64})
 printf artifact-bytes > "$T/artifact"; plant "turbo/$h" "$T/artifact"
-# a docker CLI without a daemon, as in many agent sandboxes
-printf '#!/bin/sh\necho "Cannot connect to the Docker daemon" >&2; exit 1\n' > "$T/no-daemon"; chmod +x "$T/no-daemon"; export TT_CACHE_CONTAINER_RT=$T/no-daemon
-rstart() { out=$(env "$@" TT_CACHE_WATCHDOG_INTERVAL=1 bash "$TT/turbo-server.sh" start 2>&1); name=$(sed -n 's/^export TT_CACHE_TURBO_NAME=//p' <<<"$out")
-  tok=$(sed -n 's/^export TURBO_TOKEN=//p' <<<"$out"); port=$(sed -n 's/^export TURBO_API=http:\/\/127.0.0.1://p' <<<"$out"); }
-rq() { curl -s -o "$T/body" -w '%{http_code}' -H "Authorization: Bearer $tok" "$@"; }
-rgone() { for _ in $(seq 50); do kill -0 "${1##*.}" 2>/dev/null || return 0; sleep 0.2; done; return 1; }
-rstart "$CREDF"="$ROF"
-check "no daemon: the reader serves, read-only" bash -c 'grep -q "^export TT_CACHE_TURBO_NAME=tt-reader-" <<<"$1" && grep -q "TURBO_CACHE=remote:r,local:rw" <<<"$1"' _ "$out"
-code=$(rq "http://127.0.0.1:$port/v8/artifacts/$h?slug=turbo"); check "  an artifact of CI arrives unchanged (http $code)" test "$code $(cat "$T/body")" = "200 artifact-bytes"
-code=$(rq -I "http://127.0.0.1:$port/v8/artifacts/$h"); check "  HEAD (http $code)" test "$code" = 200
-code=$(rq "http://127.0.0.1:$port/v8/artifacts/$miss"); check "  absent = 404 (http $code)" test "$code" = 404
-code=$(rq "http://127.0.0.1:$port/v8/artifacts/../index/x" --path-as-is); check "  only artifact names are looked up (http $code)" test "$code" = 404
-code=$(curl -s -o /dev/null -w '%{http_code}' -H 'Authorization: Bearer wrong' "http://127.0.0.1:$port/v8/artifacts/$h"); check "  a wrong token is refused (http $code)" test "$code" = 401
-: > "$MOCK_LOG"; code=$(rq -X PUT --data-binary x "http://127.0.0.1:$port/v8/artifacts/$miss"); check "  an upload is refused, nothing reaches the storage (http $code)" test "$code $(puts)" = "403 0"
-check "  the credential is in no command line and no environment" bash -c '! tr "\0" "\n" < "/proc/$1/cmdline" | grep -qE "sig=|dummyro" && ! tr "\0" "\n" < "/proc/$1/environ" | grep -q dummyro' _ "${name##*.}"
-TT_CACHE_TURBO_NAME=$name bash "$TT/turbo-server.sh" stop >/dev/null; check "  stop ends it" rgone "$name"
-clearjob; rstart "$CREDF"="$RWF" "$ROCREDF"=
-check "RW credential only, not writing: no reader" bash -c '! grep -q TURBO_API <<<"$1" && grep -q "no read-only $2" <<<"$1"' _ "$out" "$NAME"
-clearjob; rstart TT_CACHE_WRITE=1 "$CREDF"="$RWF"
-check "trusted CI writer without Docker: reads, and says that it uploads nothing" bash -c 'grep -q "uploads no turbo artifacts" <<<"$1" && grep -q "TURBO_CACHE=remote:r,local:rw" <<<"$1"' _ "$out"
-: > "$MOCK_LOG"; rq "http://127.0.0.1:$port/v8/artifacts/$h" >/dev/null; check "  with the read-only credential" bash -c 'grep -q "^GET.*sp=rl " "$1" && ! grep -q sp=racwl "$1"' _ "$MOCK_LOG"
-TT_CACHE_TURBO_NAME=$name bash "$TT/turbo-server.sh" stop >/dev/null
-clearjob; rstart "$CREDF"="$ROF" TT_CACHE_TURBO_SERVER=docker; check "TT_CACHE_TURBO_SERVER=docker: no reader" bash -c '! grep -q TURBO_API <<<"$1"' _ "$out"
-clearjob; sleep 300 & s=$!; rstart "$CREDF"="$ROF" TT_CACHE_OWNER_PID=$s; kill $s; wait $s 2>/dev/null
-check "the run that started it is gone: so is the reader" rgone "$name"
-clearjob; rstart "$CREDF"="$ROF"; kill $MOCK; check "storage outage: the watchdog removes it" rgone "$name"
-check "  env now exports TURBO_CACHE=local:rw" grep -q 'TURBO_CACHE=local:rw' <<<"$(bash "$TT/turbo-server.sh" env)"
-python3 "$HERE/mock-blob.py" "$PORT" "$MOCK_LOG" & MOCK=$!; sleep 0.5; clearjob; unset TT_CACHE_CONTAINER_RT
+svc() { TT_CACHE_TURBO_NAME=$name TURBO_API=$url TURBO_TOKEN=$tok "$SERVICE" service "$@"; }
+sstart() { out=$(env "$@" TT_CACHE_WATCHDOG_INTERVAL=1 "$SERVICE" service start 2>&1); name=$(sed -n 's/^export TT_CACHE_TURBO_NAME=//p' <<<"$out"); pid=${name##*-}
+  tok=$(sed -n 's/^export TURBO_TOKEN=//p' <<<"$out"); url=$(sed -n 's/^export TURBO_API=//p' <<<"$out"); }
+rq() { local a=$1; shift; curl -s -o "$T/body" -w '%{http_code}' -H "Authorization: Bearer $tok" "$@" "$url/v8/artifacts/$a?slug=turbo"; }
+sgone() { for _ in $(seq 50); do kill -0 "$1" 2>/dev/null || return 0; sleep 0.2; done; return 1; }
+# reading
+sstart "$CREDF"="$ROF"
+check "a reader: read-only" grep -q '^export TURBO_CACHE=remote:r,local:rw' <<<"$out"
+code=$(rq "$h"); check "  an artifact of CI arrives unchanged (http $code)" test "$code $(cat "$T/body")" = "200 artifact-bytes"
+code=$(rq "$h" -I); check "  HEAD (http $code)" test "$code" = 200
+code=$(rq "$miss"); check "  absent = 404 (http $code)" test "$code" = 404
+code=$(rq ../index/x --path-as-is); check "  only artifact names are looked up (http $code)" test "$code" = 404
+code=$(tok=wrong; rq "$h"); check "  a wrong token is refused (http $code)" test "$code" = 401
+: > "$MOCK_LOG"; code=$(rq "$miss" -X PUT --data-binary x); check "  an upload is refused, nothing reaches the storage (http $code)" test "$code $(puts)" = "403 0"
+check "  time limits follow the planned artifacts" grep -q '^export TURBO_REMOTE_CACHE_TIMEOUT=3$' <<<"$(echo "$h" > "$T/hashes"; svc sizes "$T/hashes" 2>/dev/null)"
+svc stop >/dev/null; check "  stop ends it" sgone "$pid"
+check "  and leaves no file behind" test -z "$(ls -A "$TT_CACHE_JOB_DIR")"
+# who gets which credential
+sstart "$CRED"="$RW" "$ROCREDF"="$ROF"
+check "RW+RO, not writing: read-only" grep -q 'TURBO_CACHE=remote:r,local:rw' <<<"$out"
+: > "$MOCK_LOG"; rq "$h" >/dev/null; check "  with the read-only credential" bash -c 'grep -q "^GET.*sp=rl " "$1" && ! grep -q sp=racwl "$1"' _ "$MOCK_LOG"
+check "  no credential in its command line or environment" bash -c '! tr "\0" "\n" < "/proc/$1/cmdline" | grep -qE "sig=|dummy" && ! tr "\0" "\n" < "/proc/$1/environ" | grep -qE "sig=|dummy|AWS_"' _ "$pid"
+svc stop >/dev/null
+sstart "$CREDF"="$RWF" "$ROCREDF"=; check "RW credential only, not writing: no service" bash -c '! grep -q TURBO_API <<<"$1" && grep -q "no read-only $2" <<<"$1"' _ "$out" "$NAME"
+sstart -u TF_BUILD TT_CACHE_WRITE=1 "$CREDF"="$RWF" "$ROCREDF"="$ROF"
+check "RW+flag outside CI: read-only, and says why" bash -c 'grep -q "TURBO_CACHE=remote:r,local:rw" <<<"$1" && grep -q "trusted CI" <<<"$1"' _ "$out"; svc stop >/dev/null
+sstart TT_CACHE_WRITE=1 SYSTEM_PULLREQUEST_ISFORK=True "$CREDF"="$RWF" "$ROCREDF"="$ROF"; check "RW+flag on a fork pull request: read-only" grep -q 'TURBO_CACHE=remote:r,local:rw' <<<"$out"; svc stop >/dev/null
+# writing
+sstart TT_CACHE_WRITE=1 "$CREDF"="$RWF"; check "trusted CI with RW: a writer" grep -q 'TURBO_CACHE=remote:rw,local:rw' <<<"$out"
+code=$(rq "$miss" -X PUT --data-binary hello); check "  uploads (http $code)" test "$code" = 200; check "  blob landed in storage" stat_has "turbo/$miss"
+code=$(rq "$miss"); check "  and reads back" test "$code $(cat "$T/body")" = "200 hello"
+big=$(printf 'e%.0s' {1..64}); head -c 12000000 /dev/urandom > "$T/large"
+code=$(rq "$big" -T "$T/large"); rq "$big" >/dev/null; check "  a 12 MB artifact too (http $code)" cmp -s "$T/body" "$T/large"
+code=$(rq "$big" -T "$T/large" --limit-rate 1M -m 1); check "  an upload that is cut off stores nothing new" bash -c '[ "$(grep -c "^PUT.*$1" "$2")" = 1 ]' _ "$big" "$MOCK_LOG"
+svc stop >/dev/null
+sstart TT_CACHE_WRITE=1 TT_CACHE_REMOTE_BODY_LIMIT=4 "$CREDF"="$RWF"; code=$(rq "$h" -X PUT --data-binary hello); check "an artifact over the limit is refused (http $code)" test "$code" = 413; svc stop >/dev/null
+# lifetime and outage
+sleep 300 & s=$!; sstart "$CREDF"="$ROF" TT_CACHE_OWNER_PID=$s; kill $s; wait $s 2>/dev/null; check "the run that started it is gone: so is the service" sgone "$pid"
+sstart "$CREDF"="$ROF" TT_CACHE_DEADLINE=$(( $(date +%s) + 2 )); sleep 4; check "it survives the start budget, breaker closed" bash -c 'kill -0 "$1" && test -z "$2"' _ "$pid" "$(svc env)"
+kill $MOCK; for _ in $(seq 40); do [ -z "$(svc env)" ] || break; sleep 0.25; done
+check "storage outage: env now exports TURBO_CACHE=local:rw" grep -q 'TURBO_CACHE=local:rw' <<<"$(svc env)"
+s=$(date +%s%3N); code=$(rq "$h"); s=$(( $(date +%s%3N) - s )); check "  and lookups miss at once (http $code, $s ms)" test "$code" = 404 -a "$s" -lt 500
+TT_CACHE_SIDECAR_LOG=$T/kept svc stop >/dev/null; check "  the kept log says so, without a credential" bash -c 'grep -q "storage is down" "$1" && ! grep -qE "sig=|dummy" "$1"' _ "$T/kept"
+name='' ; sstart "$CREDF"="$ROF"; check "a later start in the job starts nothing" bash -c '! grep -q TURBO_API <<<"$1" && grep -q "earlier in this job" <<<"$1"' _ "$out"
+clearjob; s=$(date +%s%3N); sstart "$CREDF"="$ROF"; s=$(( $(date +%s%3N) - s )); check "storage unreachable: no service, in $s ms" bash -c '! grep -q TURBO_API <<<"$1" && [ "$2" -lt 6000 ]' _ "$out" "$s"
+python3 "$HERE/mock-blob.py" "$PORT" "$MOCK_LOG" & MOCK=$!; sleep 0.5; clearjob
 }
 
 run_sccache() {
@@ -575,40 +519,32 @@ aws_login ""; rc=$?; check "S3 login: no profile, no file" test "$rc" != 0 -a ! 
 }
 
 run_timeouts() {
-echo "== timeouts (size-aware turbo request timeouts; no docker)"
+echo "== timeouts (Turborepo's time limits follow the planned artifacts)"
 export TT_CACHE_WRITE=0; unset "$CRED" TT_CACHE_STORE_DIR   # a reader, whatever earlier scopes exported
-. "$TT/lib.sh"
-check "lookup / unknown size => 3 s" test "$(tt_transfer_timeout 0 3)" = 3
-check "670 MB at 4 MiB/s => 3 + 159 s" test "$(tt_transfer_timeout 670000000 3)" = 162
-check "1 MiB artifact => 4 s" test "$(TT_CACHE_REMOTE_MIN_BPS=1048576 tt_transfer_timeout 1048576 3)" = 4
-check "capped at TT_CACHE_REMOTE_MAX_TIMEOUT" test "$(TT_CACHE_REMOTE_MAX_TIMEOUT=60 tt_transfer_timeout 99999999999 3)" = 60
-check "garbage size => base" test "$(tt_transfer_timeout abc 15)" = 15
-newjob 40; ctl reset=1
+local big small miss hf out el s0 v
+[ -x "$SERVICE" ] || { bad "service: build it first (cargo build --release --locked --manifest-path crates/Cargo.toml)"; return; }
+newjob 40; ctl reset=1; : > "$MOCK_LOG"
 big=$(printf 'a%.0s' {1..64}); small=$(printf 'b%.0s' {1..64}); miss=$(printf 'c%.0s' {1..64})
 head -c 9000000 /dev/zero > "$T/big"; plant "turbo/$big" "$T/big"; printf x > "$T/small"; plant "turbo/$small" "$T/small"
+out=$(env "$CREDF=$ROF" TT_CACHE_TURBO_WATCHDOG=0 "$SERVICE" service start 2>/dev/null); evx "$out"
+check "lookups => 3 s until the planned artifacts are known" test "$TURBO_REMOTE_CACHE_TIMEOUT" = 3
+sizes() { "$SERVICE" service sizes "${1:-$hf}" 2>&1; }
 hf=$T/hashes; printf '%s\n%s\n%s\nnot-a-hash;rm\n' "$small" "$miss" "$big" > "$hf"
-out=$(TT_CACHE_REMOTE_MIN_BPS=1000000 bash "$TT/turbo-server.sh" sizes "$hf" 2>&1)
-check "sizes: largest planned hit (9 MB @1 MB/s) => 3 + 9 s download" grep -q 'TURBO_REMOTE_CACHE_TIMEOUT=12$' <<<"$out"
-check "  reader: RO SAS used (no write power for sizing)" grep -q "HEAD .* sp=rl " "$MOCK_LOG"
+out=$(TT_CACHE_REMOTE_MIN_BPS=1000000 sizes)
+check "largest planned hit (9 MB @1 MB/s) => 3 + 9 s download" grep -q 'TURBO_REMOTE_CACHE_TIMEOUT=12$' <<<"$out"
 check "  upload bounded by the 1 GiB hint, capped at 600" grep -q 'TURBO_REMOTE_CACHE_UPLOAD_TIMEOUT=600$' <<<"$out"
-printf '%s\n' "$small" "$miss" > "$hf"
-out=$(bash "$TT/turbo-server.sh" sizes "$hf" 2>/dev/null)
-check "sizes: only small hits/misses => short 3 s lookup timeout" grep -q 'TURBO_REMOTE_CACHE_TIMEOUT=3$' <<<"$out"
-out=$(TT_CACHE_REMOTE_CACHE_TIMEOUT=77 bash "$TT/turbo-server.sh" sizes "$hf" 2>/dev/null)
-check "sizes: explicit TT_CACHE_REMOTE_CACHE_TIMEOUT wins (no export)" bash -c '! grep -q TURBO_REMOTE_CACHE_TIMEOUT <<<"$1"' _ "$out"
-ctl slow_head=4; printf '%s\n' "$big" > "$hf"; s0=$(date +%s)
-out=$(TT_CACHE_SIZE_BUDGET=1 TT_CACHE_REMOTE_MIN_BPS=1000000 bash "$TT/turbo-server.sh" sizes "$hf" 2>/dev/null); ctl slow_head=0
-check "sizes: slow storage => budget respected (<=3 s), falls back to 3 s" bash -c 'test $(( $(date +%s) - $2 )) -le 3 && grep -q "TURBO_REMOTE_CACHE_TIMEOUT=3$" <<<"$1"' _ "$out" "$s0"
-# ONE deadline for all HEADs: 33 stalled hashes with a 1 s budget used to take ~4 s (1 s per batch of 16)
-ctl slow_head=4; : > "$hf"; for i in $(seq 1 33); do printf '%064x\n' "$i" >> "$hf"; done; s0=$(date +%s%3N)
-out=$(TT_CACHE_SIZE_BUDGET=1 bash "$TT/turbo-server.sh" sizes "$hf" 2>&1); ctl slow_head=0; el=$(( $(date +%s%3N) - s0 ))
-check "sizes: 33 stalled HEADs, 1 s budget => one deadline (${el} ms <= 1800), defaults kept" bash -c 'test "$2" -le 1800 && ! grep -q "TURBO_REMOTE_CACHE_TIMEOUT=[0-9]" <<<"$1"' _ "$out" "$el"
-s0=$(date +%s%3N); out=$(TT_CACHE_SIZE_DEADLINE_MS=$(( s0 - 1 )) bash "$TT/turbo-server.sh" sizes "$hf" 2>&1); el=$(( $(date +%s%3N) - s0 ))
-check "sizes: a deadline already spent (tt-cache run's whole-step deadline) => no HEAD, defaults (${el} ms)" bash -c 'test "$2" -le 500 && grep -q "deadline reached after 0" <<<"$1"' _ "$out" "$el"
-TT_CACHE_JOB_DIR=$TT_CACHE_JOB_DIR bash -c '. "$1/lib.sh"; tt_breaker_trip test' _ "$TT" 2>/dev/null
-out=$(bash "$TT/turbo-server.sh" sizes "$hf" 2>/dev/null)
-check "sizes: breaker open => prints nothing (turbo is local-only anyway)" test -z "$out"
-check "sizes: missing hash file => nothing, rc 0" bash -c 'out=$(bash "$1/turbo-server.sh" sizes /nonexistent 2>/dev/null); test $? = 0 -a -z "$out"' _ "$TT"
+check "  3 planned, 2 hits" grep -q '3 planned, 2 remote hits' <<<"$out"
+check "  nothing was downloaded for it" bash -c '! grep -q "^GET.*turbo/" "$1"' _ "$MOCK_LOG"
+check "TT_CACHE_REMOTE_MAX_TIMEOUT caps" grep -q 'TURBO_REMOTE_CACHE_TIMEOUT=60$' <<<"$(TT_CACHE_REMOTE_MIN_BPS=1000 TT_CACHE_REMOTE_MAX_TIMEOUT=60 sizes)"
+check "an explicit TT_CACHE_REMOTE_CACHE_TIMEOUT wins" grep -q 'TURBO_REMOTE_CACHE_TIMEOUT=77$' <<<"$(TT_CACHE_REMOTE_CACHE_TIMEOUT=77 sizes)"
+printf '%s\n' "$small" "$miss" > "$hf"; check "only small hits and misses => 3 s" grep -q 'TURBO_REMOTE_CACHE_TIMEOUT=3$' <<<"$(sizes)"
+ctl slow_head=4; for i in $(seq 1 33); do printf '%064x\n' "$i"; done > "$hf"; s0=$(date +%s%3N)
+out=$(TT_CACHE_SIZE_BUDGET=1 sizes); el=$(( $(date +%s%3N) - s0 ))
+check "33 stalled lookups, 1 s budget => one deadline (${el} ms <= 1800), defaults kept" bash -c 'test "$2" -le 1800 && ! grep -q "^export" <<<"$1" && grep -q "deadline reached" <<<"$1"' _ "$out" "$el"
+s0=$(date +%s%3N); out=$(TT_CACHE_SIZE_DEADLINE_MS=$(( s0 - 1 )) sizes); el=$(( $(date +%s%3N) - s0 ))
+check "a deadline already spent => defaults (${el} ms)" bash -c 'test "$2" -le 500 && ! grep -q "^export" <<<"$1"' _ "$out" "$el"
+ctl slow_head=0; check "no hash file => nothing, rc 0" bash -c 'out=$("$1" service sizes /nonexistent 2>/dev/null); test $? = 0 -a -z "$out"' _ "$SERVICE"
+"$SERVICE" service stop >/dev/null; for v in API TOKEN TEAM CACHE REMOTE_CACHE_TIMEOUT REMOTE_CACHE_UPLOAD_TIMEOUT; do unset "TURBO_$v"; done; unset TT_CACHE_TURBO_NAME
 clearjob
 }
 
@@ -721,7 +657,7 @@ done
 }
 
 case $SCOPE in
-  store) run_store ;; nuget) run_nuget ;; buildkit) run_buildkit ;; timeouts) run_timeouts ;; sidecar) run_sidecar ;; reader) run_reader ;; sccache) run_sccache ;; infra) run_infra ;; dotnet) run_dotnet ;;
-  all) run_store; run_nuget; run_buildkit; run_timeouts; run_reader; run_sccache; run_infra; run_dotnet; run_sidecar ;;
+  store) run_store ;; nuget) run_nuget ;; buildkit) run_buildkit ;; timeouts) run_timeouts ;; service) run_service ;; sccache) run_sccache ;; infra) run_infra ;; dotnet) run_dotnet ;;
+  all) run_store; run_nuget; run_buildkit; run_timeouts; run_service; run_sccache; run_infra; run_dotnet ;;
 esac
 echo "== $PASS passed, $FAILS failed"; [ "$FAILS" = 0 ]

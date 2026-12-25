@@ -37,7 +37,7 @@ def cache_mode_line(gen, cl) -> str:
 def _mode_line(mode, cl) -> str:
     if mode == "off":
         return "CACHE WRITES off, remote reads off (TT_CACHE_OFF=1: local turbo cache only)"
-    reads = "remote reads on" if "remote:r" in mode else "remote reads OFF (no usable read SAS / sidecar not up: state/turbo-server.log)"
+    reads = "remote reads on" if "remote:r" in mode else "remote reads OFF (no usable read SAS / cache service not up: state/turbo-server.log)"
     if "remote:rw" in mode:
         return f"CACHE WRITES enabled, {reads}"
     if cl.get("wanted") and not cl.get("clean"):

@@ -1,6 +1,6 @@
 # tt-cache install package
 
-One archive with tt-cache and the native library of the [.NET compile cache](../AGENTS.md), built from the same commit. Agents
+One archive with tt-cache, its [Rust program](../../crates/AGENTS.md) and the native library of the [.NET compile cache](../AGENTS.md), built from the same commit. Agents
 that install it need no Rust toolchain and never build or download native code. It is a build artifact only: nothing here
 releases or deploys it.
 
@@ -27,11 +27,12 @@ one), and `TT_CACHE_DNCACHE_NATIVE=0` turns native code off.
 
 | In the package | |
 | --- | --- |
+| `libexec/tt-cache` | The Rust program: the cache service for Turborepo |
 | `bin/`, `tt-gen/`, `tt-cache/`, `tt-dotnet/*.cs` | tt-cache itself, without tests |
 | `tt-dotnet/native/` | The library's sources. Required: tt-cache hashes them to check the library's stamp |
 | `tt-dotnet/prebuilt/x86_64-linux/` | `libtt_dncache_native.so` and its stamp, as `dncache.py native-build` wrote them |
 | `PACKAGE.json` | Commit, stamp, glibc floor, Rust version and build image |
-| `LICENSE`, `THIRD-PARTY-NOTICES.txt`, `THIRD-PARTY-LICENSES/` | tt-cache's license, and the [notices](#third-party-notices) of what the library contains |
+| `LICENSE`, `THIRD-PARTY-NOTICES.txt`, `THIRD-PARTY-LICENSES/` | tt-cache's license, and the [notices](#third-party-notices) of what the library and the program contain |
 
 The library and the sources only work together. Replace the whole install when you upgrade.
 
@@ -47,7 +48,7 @@ The library and the sources only work together. Replace the whole install when y
 
 | Target | State |
 | --- | --- |
-| AlmaLinux 8.10, glibc 2.28, .NET SDK 10.0.116, Python 3.12, no cargo or rustc | `smoke.sh`: tt-cache finds the bundled library by itself; it writes entries and restores them; `TT_CACHE_DNCACHE_NATIVE_DIR` replaces it; managed code reads the entries too |
+| AlmaLinux 8.10, glibc 2.28, .NET SDK 10.0.116, Python 3.12, no cargo or rustc | `smoke.sh`: tt-cache finds its Rust program and the bundled library by itself; it writes entries and restores them; `TT_CACHE_DNCACHE_NATIVE_DIR` replaces it; managed code reads the entries too |
 | glibc 2.27 (Ubuntu 18.04) and 2.17 (CentOS 7) | Unsupported. A forced immediate-binding load fails on `statx@GLIBC_2.28` |
 | Other glibc distributions from 2.28 on | Expected to work, not tested |
 | aarch64 | Unsupported: `package.sh` refuses to build there; no artifact and no test |
@@ -68,7 +69,7 @@ because the archive carries the commit id and time.
 
 [notices.py](notices.py) writes them inside the build container, from what built the library:
 
-- `THIRD-PARTY-NOTICES.txt`: each crate that `cargo metadata --locked` links into the x86_64 Linux library (normal
+- `THIRD-PARTY-NOTICES.txt`: each crate that `cargo metadata --locked` links into the x86_64 Linux library or program (normal
   dependencies; no build or dev dependencies, no proc macros), with its license expression, every license and notice file of
   its published source, and the copyright lines of its source file headers.
 - `THIRD-PARTY-LICENSES/rust-std/`: the pinned toolchain's `COPYRIGHT-library.html` and the license texts for the statically
@@ -86,6 +87,9 @@ Expressions that are not the usual MIT or Apache-2.0 choice, as of the current `
 | `zlib-rs` | `Zlib` | |
 | `constant_time_eq` | `CC0-1.0 OR MIT-0 OR Apache-2.0` | |
 | `memchr` | `Unlicense OR MIT` | |
+| `aws-lc-sys`, `aws-lc-rs` | several, all of them apply (`ISC AND ... AND BSD-3-Clause ...`) | TLS of the Rust program. Amazon's fork of BoringSSL, C and assembly |
+| `subtle`, `matchit` | `BSD-3-Clause`, `MIT AND BSD-3-Clause` | |
+| `icu_*`, `zerovec` and related | `Unicode-3.0` | Host names in URLs |
 
 Open points, to settle before passing the package on outside the organization:
 
@@ -96,5 +100,5 @@ Open points, to settle before passing the package on outside the organization:
 - The C toolchain of the build image links small parts of GCC's runtime (startup objects, `libgcc`) into the library. They
   are not crates, the package has no notice for them, and whether GCC's Runtime Library Exception leaves anything to do has
   not been reviewed.
-- The Rust project's document is not filtered by target. It also names code that this library cannot contain, for example
+- The Rust project's document is not filtered by target. It also names code that neither file can contain, for example
   an MPL-2.0 crate for the SGX target and crates for UEFI that offer LGPL-2.1-or-later as one choice.
