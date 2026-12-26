@@ -23,5 +23,6 @@ tt-cache-layers = { path = "../tt-cache-layers" }
 tt-cache-model = { path = "../tt-cache-model" }
 tt-cache-run = { path = "../tt-cache-run" }
 tt-cache-service = { path = "../tt-cache-service" }
+tt-cache-stage = { path = "../tt-cache-stage" }
 tt-cache-storage = { path = "../tt-cache-storage" }
 tt-cache-stores = { path = "../tt-cache-stores" }

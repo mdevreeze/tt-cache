@@ -7,13 +7,13 @@ mod dotnet;
 mod env;
 mod job;
 mod layers;
-mod lock;
 mod remote;
 mod repository;
 mod run;
 mod sccache;
 mod service;
 mod shell;
+mod stage;
 mod stop;
 mod storage_settings;
 mod store;
@@ -75,21 +75,30 @@ async fn main() -> ExitCode {
                 if !folder.is_generated() {
                     return Err(format!("{} missing - run 'tt-cache gen' first", folder.path().display()));
                 }
-                lock::under_lock(home, folder, &args)?;
-                Ok(run::run(home, folder, &args[1..]).await)
+                match stage::under_lock(folder, &args)? {
+                    Some(code) => Ok(code),
+                    None => Ok(run::run(home, folder, &args[1..]).await),
+                }
             })
             .await;
         }
         ["gen", "--check", ..] => return with_checkout(async |home, folder| Err(python(home, "gen.py", folder, &args[1..]))).await,
         [command @ ("gen" | "verify"), ..] => {
             return with_checkout(async |home, folder| {
-                lock::under_lock(home, folder, &args)?;
-                Err(python(home, &format!("{command}.py"), folder, &args[1..]))
+                let done = stage::under_lock(folder, &args)?;
+                done.ok_or_else(|| python(home, &format!("{command}.py"), folder, &args[1..]))
             })
             .await;
         }
         ["summary"] if !summary::print(&Env::read(), &Folder::of(Path::new(".")), None) => return ExitCode::FAILURE,
         ["summary"] => {}
+        ["stage", ref step @ ..] => {
+            if let Some(code) = stage::run(step) {
+                return code;
+            }
+            eprintln!("{USAGE}");
+            return ExitCode::from(2);
+        }
         ["service", "start"] => {
             let started = service::start(&Env::read());
             started.said.iter().for_each(|line| eprintln!("{line}"));

@@ -6,17 +6,16 @@ use std::{
     collections::HashSet,
     fs,
     path::{Path, PathBuf},
-    process::Stdio,
 };
 
 use futures_util::{StreamExt, stream};
 use serde_json::json;
-use tokio::process::Command;
 use tokio_util::sync::CancellationToken;
 use tt_cache_model::{Digest, ObjectName};
+use tt_cache_stage::is_clean_entry;
 use tt_cache_storage::{Created, Storage, StorageError, Stored, Writer};
 
-use crate::{env::Env, job::Job, remote, stop::stop_after};
+use crate::{env::Env, job::Job, remote, stage, stop::stop_after};
 
 /// Entries are small.
 const AT_ONCE: usize = 8;
@@ -104,17 +103,12 @@ async fn upload_one(storage: &Storage, writer: &Writer, job: &Job, entry: &Entry
     storage.create(writer, &ObjectName::dotnet(&entry.key), &entry.file, &stored, stop).await
 }
 
-/// The files that the secret scan of tt-gen vouches for. `None` unless it looked at every one: a scan that broke off vouches for nothing.
+/// The files that the secret scan lets through. `None` when it did not finish.
 async fn scanned(env: &Env, new: &[Entry]) -> Option<HashSet<PathBuf>> {
-    let mut scan = Command::new("python3");
-    scan.arg("-I").arg(env.path("TT_CACHE_HOME")?.join("tt-gen/dncache.py")).arg("scan").args(new.iter().map(|entry| &entry.file));
-    let output = scan.stdin(Stdio::null()).stderr(Stdio::null()).kill_on_drop(true).output().await.ok()?;
-    vouched_for(&String::from_utf8(output.stdout).ok()?, new.len())
-}
-
-fn vouched_for(answer: &str, asked: usize) -> Option<HashSet<PathBuf>> {
-    let mut lines: Vec<&str> = answer.lines().collect();
-    (lines.pop()? == format!("done\t{asked}")).then(|| lines.iter().filter_map(|line| Some(line.strip_prefix("ok\t")?.into())).collect())
+    let (limits, files): (_, Vec<_>) = (stage::limits(env), new.iter().map(|entry| entry.file.clone()).collect());
+    let scan = move |file: PathBuf| async move { tokio::task::spawn_blocking(move || is_clean_entry(&file, limits).then_some(file)).await };
+    let results: Vec<_> = stream::iter(files).map(scan).buffer_unordered(AT_ONCE).collect().await;
+    results.into_iter().map(Result::ok).collect::<Option<Vec<_>>>().map(|files| files.into_iter().flatten().collect())
 }
 
 fn say(text: &str) {
@@ -124,14 +118,6 @@ fn say(text: &str) {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn a_scan_that_broke_off_vouches_for_nothing() {
-        assert_eq!(vouched_for("ok\t/a\ndone\t2\n", 2), Some(HashSet::from(["/a".into()])));
-        for broken in ["", "ok\t/a\n", "ok\t/a\ndone\t1\n", "done\t2\nok\t/a\n"] {
-            assert_eq!(vouched_for(broken, 2), None, "{broken}");
-        }
-    }
 
     #[test]
     fn only_entries_that_this_run_names() {

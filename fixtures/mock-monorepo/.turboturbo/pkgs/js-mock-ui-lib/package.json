@@ -7,8 +7,8 @@
     "@tt-cache/js-mock-utils": "workspace:*"
   },
   "scripts": {
-    "build": "python3 -I \"${TT_CACHE_HOME:?run through bin/tt-cache}/tt-gen/stage.py\" --gen ../.. run js-mock-ui-lib build",
-    "test": "python3 -I \"${TT_CACHE_HOME:?run through bin/tt-cache}/tt-gen/stage.py\" --gen ../.. run js-mock-ui-lib test"
+    "build": "\"${TT_CACHE_HOME:?run through bin/tt-cache}/bin/tt-cache\" stage ../.. run js-mock-ui-lib build",
+    "test": "\"${TT_CACHE_HOME:?run through bin/tt-cache}/bin/tt-cache\" stage ../.. run js-mock-ui-lib test"
   },
   "tt": {
     "lang": "js",

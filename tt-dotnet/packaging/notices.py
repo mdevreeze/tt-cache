@@ -19,11 +19,13 @@ from pathlib import Path
 
 # the expressions of the crates linked today.  A new one stops the build: read it, then list it here and in README.md
 REVIEWED = {
+    "0BSD OR MIT OR Apache-2.0",
     "Apache-2.0",
     "Apache-2.0 AND ISC",
     "Apache-2.0 OR ISC OR MIT",
     "Apache-2.0 OR MIT",
     "Apache-2.0 WITH LLVM-exception OR Apache-2.0 OR MIT",
+    "BSD-2-Clause",
     "BSD-3-Clause",
     "BSD-3-Clause AND BSD-2-Clause",
     "CC0-1.0 OR MIT-0 OR Apache-2.0",
@@ -34,10 +36,12 @@ REVIEWED = {
     "MIT AND BSD-3-Clause",
     "MIT OR Apache-2.0",
     "MIT OR Apache-2.0 OR Zlib",
+    "MIT OR Zlib OR Apache-2.0",
     "Unicode-3.0",
     "Unlicense OR MIT",
     "Zlib",
     "Zlib OR Apache-2.0 OR MIT",
+    "bzip2-1.0.6",
 }
 NOTICE = re.compile(r"(un)?licen[cs]e|copying|copyright|notice|authors", re.I)
 NOT_NOTICE = {".rs", ".c", ".h", ".py", ".sh"}

@@ -16,13 +16,15 @@ use tokio::{
     signal::unix::{SignalKind, signal},
     task::JoinHandle,
 };
-use tt_cache_run::{Folder, Scripts, Turbo, Vars, exit_code};
+use tt_cache_run::{Folder, Scripts, Turbo, Vars};
+use tt_cache_stage::{Checkout, Error};
 
 use crate::{
     env::Env,
     job::now,
     sccache,
     service::{self, Started},
+    stage,
     stop::within,
     store, summary,
 };
@@ -146,7 +148,7 @@ impl Run<'_> {
 
     async fn prepare(&mut self) -> Result<(), Failed> {
         self.folder.start_run().map_err(|why| Failed(2, why))?;
-        self.folder.mark("graph check");
+        self.folder.mark("tt-cache: graph check");
         for (name, value) in [("TURBO_TELEMETRY_DISABLED", "1"), ("DO_NOT_TRACK", "1"), ("TURBO_NO_UPDATE_NOTIFIER", "1")] {
             self.vars.set(name, value);
         }
@@ -172,7 +174,7 @@ impl Run<'_> {
 
     /// Turborepo, the package stores, and the JavaScript packages of the repository.
     async fn install(&mut self) -> Result<(), Failed> {
-        self.folder.mark("turbo install check");
+        self.folder.mark("tt-cache: turbo install check");
         if !self.turbo.is_installed() {
             eprintln!("tt-cache: installing turbo into .turboturbo/ ...");
             if !self.folder.path().join("pnpm-lock.yaml").is_file() {
@@ -183,7 +185,7 @@ impl Run<'_> {
             }
         }
 
-        self.folder.mark("package store restores");
+        self.folder.mark("tt-cache: package store restores");
         let env = self.env();
         if let Some(budget) = store::budget_for_all(&env).filter(|_| !self.local_only) {
             let (manifest, logs) = (self.folder.path().join("manifest.json"), self.folder.state());
@@ -194,7 +196,7 @@ impl Run<'_> {
         // while pnpm installs, but not before the stores: a toolchain is looked up as the build will see it
         self.fingerprint = self.scripts.fingerprint(&self.vars, &self.fingerprint_log()).ok();
 
-        self.folder.mark("js install");
+        self.folder.mark("tt-cache: js install");
         if self.folder.checkout().join("pnpm-lock.yaml").is_file() {
             self.install_packages().await?;
         }
@@ -205,12 +207,12 @@ impl Run<'_> {
     async fn install_packages(&self) -> Result<(), Failed> {
         let start = Instant::now();
         let log = self.folder.state().join("pnpm-install.log");
-        let note = async |when| {
-            if !self.scripts.note_installed(&self.vars, when).await {
+        let note = async |step: fn(&Checkout) -> Result<(), Error>| {
+            if self.staging(move |checkout| step(checkout).map(|()| 0)).await != 0 {
                 eprintln!("tt-cache: cannot tell what pnpm install built");
             }
         };
-        note("before").await;
+        note(tt_cache_stage::before_install).await;
         let mut pnpm = self.vars.command("pnpm", self.folder.checkout());
         let status = match File::create(&log).and_then(|output| Ok((output.try_clone()?, output))) {
             Ok((out, err)) => pnpm.args(["install", "--frozen-lockfile"]).stdout(out).stderr(err).status().await,
@@ -220,14 +222,14 @@ impl Run<'_> {
             show(&log);
             return Err(Failed(1, "pnpm install failed".to_owned()));
         }
-        note("after").await;
+        note(tt_cache_stage::after_install).await;
         let _ = fs::write(self.folder.state().join("pnpm-install.sec"), format!("{:.2}", start.elapsed().as_secs_f64()));
         Ok(())
     }
 
     /// After the installs, because an install script can leave files that no task may read or that make the checkout unclean.
     async fn decide(&mut self) -> Result<(), Failed> {
-        self.folder.mark("taint + clean-checkout checks");
+        self.folder.mark("tt-cache: taint + clean-checkout checks");
         if !self.scripts.find_uncached(&self.vars).await {
             return Err(Failed::silently(2));
         }
@@ -263,7 +265,7 @@ impl Run<'_> {
     }
 
     async fn start_caches(&mut self) {
-        self.folder.mark("cache start-up");
+        self.folder.mark("tt-cache: cache start-up");
         if self.local_only {
             self.vars.set("TURBO_CACHE", "local:rw");
             return;
@@ -289,7 +291,7 @@ impl Run<'_> {
     }
 
     async fn fingerprints_are_ready(&mut self) -> Result<(), Failed> {
-        self.folder.mark("fingerprint wait");
+        self.folder.mark("tt-cache: fingerprint wait");
         let done = match &mut self.fingerprint {
             Some(child) => child.wait().await.is_ok_and(|status| status.success()),
             None => false,
@@ -300,7 +302,7 @@ impl Run<'_> {
 
     /// A task whose outputs were refused before, with the same inputs, runs uncached from the start. That saves a second pass.
     async fn recall_refusals(&self) -> Result<(), Failed> {
-        self.folder.mark("dry runs (refusals, remote sizes)");
+        self.folder.mark("tt-cache: dry runs (refusals, remote sizes)");
         let known = fs::read_to_string(self.folder.state().join("refusals.json")).unwrap_or_default();
         if matches!(known.trim(), "" | "{}") {
             return Ok(());
@@ -336,9 +338,9 @@ impl Run<'_> {
     async fn build(&mut self) -> Result<u8, Failed> {
         self.folder.clear_reports().map_err(|e| Failed(1, format!("cannot clear the reports of Turborepo: {e}")))?;
         self.note_cache_mode("cache-mode-start");
-        self.folder.mark("turbo run");
+        self.folder.mark("tt-cache: turbo run");
         let (mut code, refused) = self.pass().await?;
-        self.folder.mark("artifact check");
+        self.folder.mark("tt-cache: artifact check");
         if refused && self.turbo.plan(&self.vars, PLAN_LIMIT).await && !self.scripts.remember_refusals(&self.vars, &self.turbo.plan_file()).await {
             eprintln!("tt-cache: could not record the refusals");
         }
@@ -379,7 +381,17 @@ impl Run<'_> {
             eprintln!("tt-cache: no turbo run summary: outputs not checked");
             return 1;
         };
-        self.scripts.check_outputs(&self.vars, &report, self.publish).await.map_or(1, exit_code)
+        let publish = self.publish;
+        self.staging(move |checkout| tt_cache_stage::check_report(checkout, &report, publish).map(|fine| if fine { 0 } else { INVALID })).await
+    }
+
+    /// A step that works on the files of the checkout. Returns the exit code.
+    async fn staging(&self, step: impl FnOnce(&Checkout) -> Result<u8, Error> + Send + 'static) -> u8 {
+        let (folder, vars) = (self.folder.path().to_owned(), self.vars.clone());
+        let step = tokio::task::spawn_blocking(move || {
+            stage::exit_code(stage::open(&folder, &vars).map_err(Error::Fatal).and_then(|checkout| step(&checkout)))
+        });
+        step.await.unwrap_or(1)
     }
 
     /// The summary, and the uploads next to it. They never change the exit code.
@@ -388,12 +400,12 @@ impl Run<'_> {
         if let Some(stats) = stats {
             let _ = fs::write(self.folder.state().join("sccache-stats.json"), stats);
         }
-        self.folder.mark("saves (start)");
+        self.folder.mark("tt-cache: saves (start)");
         let saves = self.start_saves();
         let wall = self.started.elapsed().as_secs_f64();
         self.leave_failed_storage();
         self.note_cache_mode("cache-mode");
-        self.folder.mark("summary");
+        self.folder.mark("tt-cache: summary");
         let env = self.env();
         summary::print(&env, self.folder, Some(wall));
         if !saves.is_empty() {
