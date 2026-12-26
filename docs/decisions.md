@@ -2,6 +2,12 @@
 
 One entry per decision, newest first. Each entry says what was decided, why, and what it changes. Superseded entries stay, marked as such.
 
+## 2026-12-26 · The summary of a run moves to Rust
+
+The first of three parts of the fourth step of the Rust program (2026-12-23), before `tt-cache run` itself and the staging code. `tt-cache summary` replaces
+`summary.py` and prints the same lines. It reads the files that the run left, and a broken one only costs its own lines. Without the Rust program there is
+no summary. The generator tests now need the program, so a change in `crates/` runs them again.
+
 ## 2026-12-25 · Rust compiles go through the cache service
 
 The last part of the third step of the Rust program (2026-12-23). `tt-cache sccache` replaces `sccache.env.sh`. sccache no longer talks to the storage: it

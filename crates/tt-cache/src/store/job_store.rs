@@ -16,6 +16,7 @@ use crate::{
     env::Env,
     job::Job,
     remote::{self, NoStorage},
+    repository::{self, line_of},
     shell::quoted,
 };
 
@@ -314,7 +315,7 @@ impl JobStore<'_> {
     }
 
     pub fn bench_file(&self) -> PathBuf {
-        self.env.path("TT_CACHE_BENCH_FILE").unwrap_or_else(|| self.repository().join(".tt-cache/bench.json"))
+        repository::bench_file(self.env, self.dir())
     }
 
     /// The folder of the first lockfile.
@@ -323,8 +324,7 @@ impl JobStore<'_> {
     }
 
     pub fn repository(&self) -> PathBuf {
-        let root = line_of(Command::new("git").arg("-C").arg(self.dir()).args(["rev-parse", "--show-toplevel"]));
-        root.map_or_else(|| Path::new(".").canonicalize().unwrap_or_default(), PathBuf::from)
+        repository::root(self.dir())
     }
 
     /// A second look at a folder that is about to be published.
@@ -389,13 +389,6 @@ fn is_worth_it(bench: &str, tool: PackageTool, margin: f64) -> bool {
     let bench: serde_json::Value = serde_json::from_str(bench).unwrap_or_default();
     let ms = |name| bench[tool.name()][name].as_f64();
     matches!((ms("with_cache_ms"), ms("fresh_install_ms")), (Some(cached), Some(fresh)) if cached * 100.0 < fresh * (100.0 - margin))
-}
-
-/// The first line that a command prints.
-fn line_of(command: &mut Command) -> Option<String> {
-    let output = command.stderr(std::process::Stdio::null()).output().ok()?;
-    let line = String::from_utf8(output.stdout).ok()?.lines().next()?.to_owned();
-    (output.status.success() && !line.is_empty()).then_some(line)
 }
 
 #[cfg(test)]

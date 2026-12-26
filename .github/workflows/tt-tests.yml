@@ -82,6 +82,12 @@ jobs:
         run: ci/suite.sh lookup generator
       - uses: ./.github/actions/test-setup
         if: steps.lookup.outputs.done != 'true'
+      # in the checkout, where the `bin/tt-cache` of the tests looks for it
+      - name: Give the suite the Rust program
+        if: steps.lookup.outputs.done != 'true'
+        run: |
+          if [ -x "$TT_CACHE_CI_SERVICE" ]; then install -D "$TT_CACHE_CI_SERVICE" crates/target/release/tt-cache
+          else cargo build --release --locked --manifest-path crates/Cargo.toml; fi
       - name: Check compile cache targets on Python 3.11
         if: matrix.part == 1 && steps.lookup.outputs.done != 'true'
         env:

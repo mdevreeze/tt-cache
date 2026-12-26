@@ -22,7 +22,7 @@
   dncache.py guard --list <file> --tracked <file> --top <git checkout>
       the check of a compile's output files when tt-cache's MSBuild task could not be built (see render_plain).  Prints the reason and
       exits 1 when the compiler would write a git-tracked file
-  dncache.py stats --gen <.turboturbo>          the per-run counts as JSON (also used by summary.py)
+  dncache.py stats --gen <.turboturbo>          the per-run counts as JSON, for the tests (`tt-cache summary` counts itself)
   dncache.py native-build --out <dir>
       builds tt-dotnet/native with cargo (--locked) into <dir>, stamped: an artifact to review and hand to runners
       (TT_CACHE_DNCACHE_NATIVE_DIR).  Needs a Rust toolchain; nothing else here does

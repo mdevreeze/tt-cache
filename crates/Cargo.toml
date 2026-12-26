@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["tt-cache", "tt-cache-layers", "tt-cache-model", "tt-cache-service", "tt-cache-storage", "tt-cache-stores"]
+members = ["tt-cache", "tt-cache-layers", "tt-cache-model", "tt-cache-run", "tt-cache-service", "tt-cache-storage", "tt-cache-stores"]
 
 [workspace.package]
 version = "0.1.0"

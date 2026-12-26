@@ -1,11 +1,13 @@
 # The Rust program
 
 It replaces the scripts step by step ([decision](../docs/decisions.md)). So far it has the cache service with doors for Turborepo, sccache and the .NET
-compile cache, the package stores of pnpm, uv and NuGet, and the layer cache of Docker builds. [bin/tt-cache](../bin/tt-cache) still plans and runs, and calls it.
+compile cache, the package stores of pnpm, uv and NuGet, the layer cache of Docker builds, and the summary of a run. [bin/tt-cache](../bin/tt-cache) still plans and runs,
+and calls it.
 
 | Crate | Job |
 | --- | --- |
 | [tt-cache](tt-cache/src/main.rs) | The command. The only crate that reads the environment, and the one that turns a cache failure into a warning. |
+| [tt-cache-run](tt-cache-run/src/lib.rs) | A run of the build. So far its summary, from the files that the run left in `.turboturbo/`. |
 | [tt-cache-service](tt-cache-service/src/lib.rs) | The service of one run. `turbo.rs` speaks Turborepo's protocol, `dotnet.rs` serves the MSBuild task, `sccache.rs` the sccache server. What every door needs is in `door.rs`, `shared.rs`, `checked.rs` and `spool.rs`. |
 | [tt-cache-stores](tt-cache-stores/src/lib.rs) | The package stores: keys, archives, and the proof that a store was made by this job. |
 | [tt-cache-layers](tt-cache-layers/src/lib.rs) | The layers of Docker images, in the folder layout that BuildKit reads and writes. |
