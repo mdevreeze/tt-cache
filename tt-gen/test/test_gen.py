@@ -1481,6 +1481,20 @@ class R6_InPlaceGuards(unittest.TestCase):
         self.assertEqual(r.returncode, 1, "a changed file is not tt-cache's to remove")
         self.assertEqual((self.t.root / "p/dist/p.js").read_text(), "EDITED BY THE USER")
 
+    def test_a_build_that_writes_outside_its_outputs_runs_uncached(self):
+        for step in ("mkdir -p dist types && echo built > dist/p.js && echo t > types/p.d.ts", "mkdir -p types && echo t > types/p.d.ts"):
+            with self.subTest(step):
+                shutil.rmtree(self.t.gen / "local/node_modules/state/refused", ignore_errors=True)
+                shutil.rmtree(self.t.root / "p/types", ignore_errors=True)
+                self.t.task("p", "build", step, mode="inplace", cwd="p")
+                r = self.t.run_task("p", "build")
+                self.assertEqual(r.returncode, 1, r.stderr)
+                self.assertIn("a cache hit would leave them out: p/types/p.d.ts (", r.stderr)
+                self.assertFalse((self.t.gen / "pkgs/p/out/build").exists(), "nothing captured")
+                r = self.t.run_task("p", "build")
+                self.assertEqual(r.returncode, 0, r.stderr)
+                self.assertIn("handed to this run's consumers only", r.stderr)
+
     def test_a_symlinked_output_dir_or_file_is_never_written_through(self):
         """finding: native writes could go through a symlinked dist/"""
         for name, make in (("dir", lambda: os.symlink(self.victim, self.t.root / "p/dist")),
@@ -1896,7 +1910,7 @@ class R8_Fixes(unittest.TestCase):
 
     def test_1_a_collision_is_refused_before_the_build(self):
         t = self.tree(INPLACE)
-        t.task("p", "build", "touch ran && mkdir -p dist && echo built > dist/p.js", mode="inplace", cwd="p")
+        t.task("p", "build", "mkdir -p .cache && touch .cache/ran && mkdir -p dist && echo built > dist/p.js", mode="inplace", cwd="p")
         t.w("p/dist/p.js", "USER\n")
         before = (t.root / "p/dist/p.js").stat()
         for _ in range(2):
@@ -1904,7 +1918,7 @@ class R8_Fixes(unittest.TestCase):
             self.assertEqual(r.returncode, 1)
             self.assertIn("COLLISION p/dist/p.js: already in the output folder of p#build", r.stderr)
             self.assertNotIn("killed", r.stderr)
-            self.assertFalse((t.root / "p/ran").exists(), "no step ran")
+            self.assertFalse((t.root / "p/.cache/ran").exists(), "no step ran")
             self.assertEqual((t.root / "p/dist/p.js").stat(), before, "not touched at all")
             self.assertFalse((t.gen / "pkgs/p/out/build").exists(), "nothing captured")
             self.assertFalse((t.gen / "local/node_modules/pkgs/p/work/build").exists(), "no scratch folder stays")
@@ -2083,6 +2097,65 @@ class R8_Fixes(unittest.TestCase):
                                              "p/lib/tsconfig.json": json.dumps({"extends": "./b.json", "compilerOptions": {"rootDir": "src"}})})
         lib = next(p for p in gen.discover_js(gen.Ctx(r)) if p.meta["name"] == "lib")
         self.assertEqual(lib.tasks["build"]["outputs"], ["p/lib/lib/**"], "an inherited outDir inside the project is used")
+
+    def lib(self, pj, files=None, config=""):
+        r = js_repo(self, {}, {"p/lib/package.json": pj if isinstance(pj, str) else json.dumps({"name": "lib", **pj}),
+                               "turboturbo.toml": config, **(files or {})})
+        ctx = gen.Ctx(r)
+        projects = gen.discover_js(ctx)
+        gen.apply_overrides(ctx, projects)
+        return ctx, next(p for p in projects if p.meta["name"] == "lib").tasks["build"]
+
+    def test_outputs_are_where_the_entries_of_a_package_are(self):
+        tsup, both = {"scripts": {"build": "tsup"}}, {"scripts": {"build": "npm run types && tsup", "types": "tsc -p ."}}
+        for pj, files, want in (
+                ({**tsup, "main": "dist/cjs/index.js", "types": "./dist/index.d.ts"}, {}, ["dist/**"]),
+                ({**tsup, "main": "build/legacy/i.cjs", "exports": {".": {"import": {"types": "./build/modern/i.d.ts"}}}}, {}, ["build/**"]),
+                ({**both, "main": "build/i.js"}, {}, ["build/**", "dist/**"]),
+                ({**tsup, "main": "lib/out/i.js"}, {"p/lib/lib/a.ts": ""}, ["lib/out/**"]),
+                ({**tsup, "main": "src/i.ts", "publishConfig": {"main": "esm/i.js"}}, {}, ["esm/**"]),
+                ({**tsup, "main": "index.js", "exports": {"./*": "./types/*.d.ts"}}, {}, ["index.js", "types/**"]),
+                ({**tsup, "main": "dist/i.js", "files": ["dist", "!dist/x", "src", "adapters", "LICENSE", "README.md", "*.d.ts"]}, {"p/lib/README.md": ""},
+                 ["dist/**", "adapters/**"]),
+                ({**tsup, "main": "../x/i.js", "bin": {"a": "src/i.ts"}}, {}, ["dist/**"]),
+                (tsup, {}, ["dist/**"])):
+            with self.subTest(pj):
+                task = self.lib(pj, files)[1]
+                self.assertEqual(task["outputs"], [f"p/lib/{x}" for x in want])
+                self.assertEqual(task["optional"], task["outputs"][1:])
+
+    def test_a_type_check_before_the_bundler_does_not_hide_its_outputs(self):
+        self.assertEqual(self.lib({"scripts": {"build": "tsc --noEmit"}})[1]["outputs"], [])
+        task = self.lib({"scripts": {"build": "tsc --noEmit && vite build"}})[1]
+        self.assertEqual((task["outputs"], task["optional"]), (["p/lib/dist/**"],) * 2)
+
+    def test_outputs_from_the_settings(self):
+        over = '[[override]]\nproject = "p/%s"\noutputs = %s\n'
+        self.assertEqual(self.lib({"scripts": {"build": "x"}, "main": "a/i.js"}, None, over % ("lib", '["b/**", "c.js"]'))[1]["outputs"],
+                         ["p/lib/b/**", "p/lib/c.js"])
+        for bad in ("[]", '"b/**"', "[1]"):
+            self.assertIn("outputs must be a list", str(self.lib({"scripts": {"build": "x"}}, None, over % ("lib", bad))[0].errors))
+
+    def test_excluded_folders(self):
+        files = {"samples/x/Cargo.toml": '[package]\nname = "x"\n', "p/app/package.json": '{"name":"app","dependencies":{"lib":"workspace:*"}}',
+                 "p/lib/package.json": '{"name":"lib"}'}
+        def found(config):
+            ctx = gen.Ctx(js_repo(self, {}, {**files, "turboturbo.toml": config}))
+            return sorted(p.dir for p in gen.drop_excluded(ctx, gen.discover_js(ctx))), [ctx.rel(f) for f in ctx.walk(names={"Cargo.toml"})], ctx.errors
+        self.assertEqual(found(""), (["p/app", "p/lib"], ["samples/x/Cargo.toml"], []))
+        self.assertEqual(found('exclude = ["samples", "p/app"]'), (["p/lib"], [], []))
+        self.assertIn("p/app depends on it", str(found('exclude = ["p/lib"]')[2]))
+        for bad in ('"p"', "[1]", '["../x"]', '["."]', '["p/*"]', '["gone"]'):
+            self.assertEqual(len(found(f"exclude = {bad}")[2]), 1, bad)
+
+    def test_a_sample_env_file_gets_a_suggestion(self):
+        for text, count in (("A=1\n", 1), ("API_KEY=abc\n", 0)):
+            ctx = gen.Ctx(js_repo(self, {}, {"p/lib/tests/.env": text}))
+            gen.load_public_env(ctx)
+            self.assertEqual(sum("p/lib/tests/.env" in x for x in ctx.suggest), count, text)
+
+    def test_a_package_json_with_a_byte_order_mark(self):
+        self.assertEqual(self.lib('\ufeff{"name":"lib","scripts":{"build":"x"}}')[1]["outputs"], ["p/lib/dist/**"])
 
     def test_5_and_7_turbo_log_archives_are_redacted_and_staged_payloads_are_invisible_to_source_tools(self):
         root = fixture_repo(self)

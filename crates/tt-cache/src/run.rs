@@ -214,6 +214,7 @@ impl Run<'_> {
             }
         };
         note(tt_cache_stage::before_install).await;
+        self.plan(Decisions::before_install).await.map_err(|why| Failed(2, why))?;
         let mut pnpm = self.vars.command("pnpm", self.folder.checkout());
         let status = match File::create(&log).and_then(|output| Ok((output.try_clone()?, output))) {
             Ok((out, err)) => pnpm.args(["install", "--frozen-lockfile"]).stdout(out).stderr(err).status().await,
@@ -224,6 +225,7 @@ impl Run<'_> {
             return Err(Failed(1, "pnpm install failed".to_owned()));
         }
         note(tt_cache_stage::after_install).await;
+        self.plan(Decisions::after_install).await.map_err(|why| Failed(2, why))?;
         let _ = fs::write(self.folder.state().join("pnpm-install.sec"), format!("{:.2}", start.elapsed().as_secs_f64()));
         Ok(())
     }

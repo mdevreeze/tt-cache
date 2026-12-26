@@ -8,6 +8,7 @@ mod developer;
 mod files;
 mod git;
 mod includes;
+mod installed;
 mod manifest;
 mod refusals;
 mod secrets;
@@ -31,6 +32,15 @@ impl Decisions {
     /// Decides which tasks run uncached, says so, and writes the settings that Turborepo gets for this run.
     pub fn find_uncached(&self) -> Result<(), String> {
         uncached::find(self)
+    }
+
+    /// Around the install of the JavaScript packages: which files its scripts make.
+    pub fn before_install(&self) -> Result<(), String> {
+        installed::before_install(self)
+    }
+
+    pub fn after_install(&self) -> Result<(), String> {
+        installed::after_install(self)
     }
 
     /// Whether this run may write: not when the checkout has files that Git does not know.

@@ -10,6 +10,7 @@ use tt_cache_stage::Glob;
 use crate::{
     Decisions,
     files::{join, write_json},
+    installed,
     manifest::{Manifest, Project},
 };
 
@@ -29,7 +30,12 @@ struct Report<'a> {
 
 pub fn check(decisions: &Decisions) -> Result<bool, String> {
     let manifest = Manifest::read(&decisions.folder)?;
-    let others = other_files(decisions, &expected(decisions, &manifest));
+    let mut others = other_files(decisions, &manifest);
+    let installed = installed::unchanged(decisions, others.as_deref().unwrap_or_default());
+    installed::write_inputs(decisions, &manifest, &installed)?;
+    if let Some(files) = &mut others {
+        files.retain(|path| !installed.contains_key(path));
+    }
     let (files, wanted) = (others.as_deref().unwrap_or_default(), decisions.is_writer());
     let clean = others.is_some() && files.is_empty();
     let paths = &files[..files.len().min(SHOWN)];
@@ -70,6 +76,9 @@ fn expected(decisions: &Decisions, manifest: &Manifest) -> Patterns {
     {
         patterns.add(format!("{store}/**"));
     }
+    if let Some(hooks) = hooks_folder(decisions) {
+        patterns.add(format!("{hooks}/**"));
+    }
     if !decisions.is_writer() {
         // a developer keeps these on purpose
         let kept = json(&decisions.state("dev.json"));
@@ -97,7 +106,8 @@ impl Patterns {
 }
 
 /// The files that Git does not track, also ignored ones, apart from the expected. `None` when Git cannot tell.
-fn other_files(decisions: &Decisions, expected: &Patterns) -> Option<Vec<String>> {
+pub fn other_files(decisions: &Decisions, manifest: &Manifest) -> Option<Vec<String>> {
+    let expected = expected(decisions, manifest);
     let not_ours = [".", ":(exclude).turboturbo", ":(exclude,glob)**/node_modules/**", ":(exclude,glob)**/.turbo/**"];
     let args = ["status", "--porcelain=v1", "-z", "--ignored=traditional", "--untracked-files=all", "--"];
     let list = decisions.git(&[&args[..], &not_ours].concat())?;
@@ -109,6 +119,20 @@ fn other_files(decisions: &Decisions, expected: &Patterns) -> Option<Vec<String>
         paths.map(|path| path.strip_prefix(above).unwrap_or(path)).filter(|path| !expected.matches(path)).map(str::to_owned).collect();
     files.sort_unstable();
     Some(files)
+}
+
+/// The folder of Git's hooks, when it is in the checkout: husky and others write it in every install. No build reads it.
+fn hooks_folder(decisions: &Decisions) -> Option<String> {
+    let hooks = decisions.git(&["config", "core.hooksPath"])?;
+    let (hooks, above) = (hooks.trim(), decisions.git(&["rev-parse", "--show-prefix"])?);
+    let root = decisions.root().canonicalize().ok()?;
+    // a relative one starts at the root of the repository
+    let inside = if hooks.starts_with('/') {
+        hooks.strip_prefix(root.to_str()?)?.strip_prefix('/')?.to_owned()
+    } else {
+        join("", hooks).strip_prefix(above.trim_end_matches('\n'))?.to_owned()
+    };
+    Some(join("", &inside)).filter(|path| !path.is_empty() && !path.starts_with(".."))
 }
 
 /// The package store of pnpm, when a setting puts it into the checkout.
@@ -154,6 +178,21 @@ mod tests {
         }
         fs::remove_dir_all(sample.dir.path().join(".git")).unwrap();
         assert!(!may_write(&mut sample), "Git cannot tell");
+    }
+
+    #[test]
+    fn the_hooks_of_git() {
+        let mut sample = Sample::new(json!({}));
+        sample.write(".husky/_/pre-commit", "");
+        assert!(!may_write(&mut sample));
+        for folder in [".husky/_", "./.husky/_/", &format!("{}/.husky/_", sample.dir.path().canonicalize().unwrap().display())] {
+            sample.git(&["config", "core.hooksPath", folder]);
+            assert!(may_write(&mut sample), "{folder}");
+        }
+        for folder in [".", "..", "/elsewhere"] {
+            sample.git(&["config", "core.hooksPath", folder]);
+            assert!(!may_write(&mut sample), "{folder}");
+        }
     }
 
     #[test]
