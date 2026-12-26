@@ -48,4 +48,5 @@ The builds run code of other people's projects. They run as a normal user in a c
 
 [projects.toml](projects.toml) lists them. To add one, copy an entry of the same language, pin a commit, and run `check`, then `run --repeat 1`. A project needs a
 lockfile that tt-cache reads: `pnpm-lock.yaml`, `Cargo.lock` or `uv.lock`; a .NET project needs a solution.
-Compare the same work on both sides: `tt_args` leaves out what the normal build leaves out, such as examples.
+What tt-cache asks of a project that takes it up goes in `config` (its `turboturbo.toml`) and `adopt` (a command). The .NET projects get their missing
+`packages.lock.json` files that way, on the tt-cache side only. Compare the same work on both sides: `tt_args` leaves out what the normal build leaves out, such as examples.
