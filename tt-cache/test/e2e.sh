@@ -671,13 +671,16 @@ job reader run4 TT_CACHE_STORAGE_URL=http://127.0.0.1:1/cache
 check "storage that is down: the run goes on with the local cache" bash -c 'test "$2" = 0 && grep -q "remote reads OFF" <<<"$1" && grep -Eq "HIT  rust-a#build +local" <<<"$1"' _ "$out" "$rc"
 job reader run5 TT_CACHE_OFF=1
 check "TT_CACHE_OFF=1: no caches but the local one" bash -c 'test "$2" = 0 && grep -q "remote reads off (TT_CACHE_OFF=1" <<<"$1" && ! grep -q cache/ "$3"' _ "$out" "$rc" "$MOCK_LOG"
-# a run that somebody stops while it builds
-printf 'fn main() { std::thread::sleep(std::time::Duration::from_secs(60)); }\n' > "$w/reader/a/build.rs"; commit "$w/reader"
-out=$(tt reader gen 2>&1); commit "$w/reader"; newjob run6
+# a run that somebody stops while it builds. The build says its process id and then takes a minute
+printf 'fn main() { std::fs::write("%s", std::process::id().to_string()).unwrap(); std::thread::sleep(std::time::Duration::from_secs(60)); }\n' "$w/building" > "$w/reader/a/build.rs"
+commit "$w/reader"; out=$(tt reader gen 2>&1); commit "$w/reader"; newjob run6
 (cd "$w/reader" && TT_CACHE_HOME=$REPO SCCACHE_DIR=$T/run6.disk exec "$SERVICE" run build > "$w/stopped.log" 2>&1) & pid=$!
-for _ in $(seq 100); do pgrep -f "$w/reader/.*build-script-build" >/dev/null && break; sleep 0.2; done
-check "stopped while it builds: it was building" test -n "$(pgrep -f "$w/reader/.*build-script-build")"; kill -TERM "$pid"; wait "$pid"; rc=$?
-check "  ends with an error, and leaves no server and no build ($rc)" bash -c 'test "$1" != 0 && ! pgrep -f "$2/reader/.*build-script-build"' _ "$rc" "$w"
+for _ in $(seq 150); do [ -s "$w/building" ] && break; sleep 0.2; done
+builds() { [ -s "$w/building" ] && kill -0 "$(cat "$w/building")" 2>/dev/null; }
+check "stopped while it builds: it was building" builds; builds || { echo "$out"; tail -40 "$w/stopped.log"; }
+kill -TERM "$pid"; wait "$pid"; rc=$?
+check "  ends with an error ($rc)" test "$rc" != 0
+check "  leaves no build" bash -c '! kill -0 "$(cat "$1")" 2>/dev/null' _ "$w/building"
 check "  the service and the sccache server are gone" nothing_left
 export TMPDIR=${T%/*}; clearjob
 }
