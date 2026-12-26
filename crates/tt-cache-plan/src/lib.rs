@@ -1,0 +1,136 @@
+//! What a run may cache. A key can only cover what Git knows about the checkout. So a task whose build could read something else runs uncached, with
+//! everything that depends on it, and a checkout with such files does not write to the shared cache.
+//!
+//! The decisions depend on the files on this machine when the run starts. The generated files do not: they are the same everywhere.
+
+mod clean;
+mod developer;
+mod files;
+mod git;
+mod includes;
+mod manifest;
+mod refusals;
+mod secrets;
+mod uncached;
+
+use std::path::{Path, PathBuf};
+
+use tt_cache_run::{Folder, Vars};
+
+/// The steps take what an earlier one left in the state folder. An error is a message for the user.
+pub struct Decisions {
+    folder: Folder,
+    vars: Vars,
+}
+
+impl Decisions {
+    pub fn of(checkout: &Path, vars: Vars) -> Self {
+        Self { folder: Folder::of(checkout), vars }
+    }
+
+    /// Decides which tasks run uncached, says so, and writes the settings that Turborepo gets for this run.
+    pub fn find_uncached(&self) -> Result<(), String> {
+        uncached::find(self)
+    }
+
+    /// Whether this run may write: not when the checkout has files that Git does not know.
+    pub fn may_write(&self) -> Result<bool, String> {
+        clean::check(self)
+    }
+
+    /// Whether a task made outputs that may not be stored, and nobody knew that before.
+    pub fn has_new_refusals(&self) -> bool {
+        !refusals::unexpected(&self.folder).is_empty()
+    }
+
+    /// Remembers the refusals of this run by the inputs of each task, which `plan` has: the report of Turborepo's dry run.
+    pub fn remember_refusals(&self, plan: &Path) -> Result<(), String> {
+        refusals::remember(&self.folder, plan)
+    }
+
+    /// Like [`Self::find_uncached`], with the refusals of earlier runs that had the same inputs.
+    pub fn recall_refusals(&self, plan: &Path) -> Result<(), String> {
+        refusals::recall(&self.folder, plan)?;
+        self.find_uncached()
+    }
+
+    fn root(&self) -> &Path {
+        self.folder.checkout()
+    }
+
+    fn state(&self, name: &str) -> PathBuf {
+        self.folder.state().join(name)
+    }
+
+    fn is_writer(&self) -> bool {
+        self.vars.get("TT_CACHE_WRITE") == Some("1")
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::{fs, process::Command};
+
+    use serde_json::{Value, json};
+    use tt_cache_run::json;
+
+    use super::*;
+
+    /// A checkout of its own, with a manifest.
+    pub struct Sample {
+        pub decisions: Decisions,
+        pub dir: tempfile::TempDir,
+    }
+
+    impl Sample {
+        /// Each project gets a package name and the tasks of `outputs`, or `build`.
+        pub fn new(mut projects: Value) -> Self {
+            let mut tasks = json!({});
+            for (name, project) in projects.as_object_mut().unwrap() {
+                project["package"] = json!(format!("@tt-cache/{name}"));
+                if project["tasks"].is_null() {
+                    project["tasks"] = json!(["build"]);
+                }
+                for task in project["tasks"].as_array().unwrap() {
+                    tasks[format!("@tt-cache/{name}#{}", task.as_str().unwrap())] = json!({});
+                }
+            }
+            let dir = tempfile::tempdir().unwrap();
+            let mut vars = Vars::inherited();
+            developer::CI.iter().chain(&["TT_CACHE_WRITE", "TT_CACHE_DEV", "TT_CACHE_OFF"]).for_each(|name| vars.unset(name));
+            let sample = Self { decisions: Decisions::of(dir.path(), vars), dir };
+            sample.git(&["init", "-q"]);
+            sample.write(".gitignore", "dist/\nbin/\nobj/\n.turboturbo/\nnode_modules/\n");
+            sample.git(&["add", ".gitignore"]);
+            sample.write(".turboturbo/manifest.json", &json!({ "projects": projects }).to_string());
+            sample.write(".turboturbo/turbo.json", &json!({ "tasks": tasks }).to_string());
+            sample
+        }
+
+        pub fn write(&self, path: &str, text: &str) {
+            let file = self.dir.path().join(path);
+            fs::create_dir_all(file.parent().unwrap()).unwrap();
+            fs::write(file, text).unwrap();
+        }
+
+        pub fn git(&self, args: &[&str]) -> String {
+            let who = ["-c", "user.name=t", "-c", "user.email=t@example.invalid"];
+            let output = Command::new("git").arg("-C").arg(self.dir.path()).args(who).args(args).output().unwrap();
+            assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
+            String::from_utf8(output.stdout).unwrap().trim().to_owned()
+        }
+
+        pub fn state(&self, name: &str) -> Value {
+            json(&self.decisions.state(name))
+        }
+
+        pub fn write_state(&self, name: &str, text: &str) {
+            self.write(&format!(".turboturbo/local/node_modules/state/{name}"), text);
+        }
+
+        pub fn uncached(&self) -> Value {
+            self.decisions.find_uncached().unwrap();
+            self.state("uncached.json")
+        }
+    }
+}

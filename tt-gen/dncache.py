@@ -13,7 +13,7 @@
           lookup right before Csc (handing the task EVERY parameter CoreCompile passes to Csc, with their final values) and the
           save right after it; a parameter tt-cache does not know (a newer SDK) turns the cache off for every project, with the reason.
           The hook it prints imports that copy only for C# projects that use this SDK's own CoreCompile
-        * in a local `tt-cache run` (state/protect-tracked, written by gen.py taint) the hook also fails a project whose compiler would
+        * in a local `tt-cache run` (state/protect-tracked, written by crates/tt-cache-plan) the hook also fails a project whose compiler would
           write a git-tracked file.  Then there is a hook with the cache off as well: it caches nothing and only protects
   dncache.py flush --gen <.turboturbo> --work <$W>
       called by the build step right after `dotnet build`: writes the entries of this build's compiles into the local dir
@@ -913,7 +913,7 @@ def write_tracked(state: Path, files: list[str]) -> Path:
 
 
 def protects(gen: Path) -> bool:
-    """a local `tt-cache run` (decided by gen.py taint): the compiler must not write a git-tracked file.  CI's checkout is disposable"""
+    """a local `tt-cache run` (decided by crates/tt-cache-plan): the compiler must not write a git-tracked file.  CI's checkout is disposable"""
     return (gen / LOCAL / "state" / "protect-tracked").is_file()
 
 

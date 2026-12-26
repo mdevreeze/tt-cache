@@ -1,9 +1,9 @@
 //! `<include file="..." path="..."/>` in a documentation comment of .NET: the compiler copies XML from a file that is no input of the project.
 //!
-//! The generator reads the sources in the checkout and puts these files into the key. A source that a generator makes during the build is only in the
+//! `tt-cache-plan` reads the sources in the checkout and puts these files into the key. A source that a generator makes during the build is only in the
 //! pdb, so the outputs are checked after the build. Only a project with a documentation file counts: without one the compiler reads no such file.
 
-mod include;
+pub mod include;
 mod pdb;
 
 use std::{
