@@ -709,26 +709,6 @@ class R11_NoExecutableGeneratedSource(unittest.TestCase):
             gen.STAGE_FILE = orig
 
 
-class Finding8_Budget(unittest.TestCase):
-    def test_sccache_env_respects_shared_deadline_and_probe_timeout(self):
-        td = tempfile.TemporaryDirectory(prefix="tt-bud-")
-        self.addCleanup(td.cleanup)
-        d = Path(td.name)
-        (d / "sccache").write_text("#!/bin/sh\nsleep 30\n")
-        os.chmod(d / "sccache", 0o755)
-        env = dict(os.environ, PATH=f"{d}:{os.environ['PATH']}", RUSTC_WRAPPER="sccache", TT_CACHE_TOOLS_DIR=str(d / "none"),
-                   TT_CACHE_DEADLINE=str(int(time.time()) + 2), HOME=td.name)
-        t0 = time.time()
-        r = run("bash", "-c", f". {REPO}/tt-cache/sccache.env.sh; echo wrapper=${{RUSTC_WRAPPER:-none}}", env=env)
-        self.assertLess(time.time() - t0, 8, "a hanging `sccache --version` must be cut by the budget")
-        self.assertIn("wrapper=none", r.stdout)
-        env["TT_CACHE_DEADLINE"] = str(int(time.time()) - 5)                           # budget already spent: sccache is skipped at once
-        t0 = time.time()
-        r = run("bash", "-c", f". {REPO}/tt-cache/sccache.env.sh; echo wrapper=${{RUSTC_WRAPPER:-none}}", env=env)
-        self.assertLess(time.time() - t0, 2)
-        self.assertIn("wrapper=none", r.stdout)
-
-
 def write_tree(root, files):
     for rel, text in files.items():
         (root / rel).parent.mkdir(parents=True, exist_ok=True)
@@ -3118,47 +3098,11 @@ class T10_DotnetBuildsDoNotEmbedTheCommit(unittest.TestCase):
         self.assertIn("DIFFERS FROM NATIVE", (REPO / "tt-gen/summary.py").read_text())
 
 
-class F8_WritesNeedTrustedCI(unittest.TestCase):
-    def trusted(self, **env):
-        e = {k: v for k, v in os.environ.items() if k not in ("TF_BUILD", "SYSTEM_PULLREQUEST_ISFORK", "GITHUB_ACTIONS", "GITHUB_EVENT_NAME",
-                                                        "GITHUB_EVENT_PATH", "BUILD_REASON", "SYSTEM_PULLREQUEST_PULLREQUESTID")}
-        e.update(env, TT_CACHE_WRITE="1", TT_CACHE_STORAGE_URL="https://acct.blob.core.windows.net/cache", TT_CACHE_STORAGE_KEY_SECRET="sv=1&sp=racwl&sig=x")
-        return run("bash", "-c", f'. "{REPO}/tt-cache/lib.sh"; tt_load_sas; tt_writer', env=e).returncode == 0
-
-    def test_a_developer_shell_with_a_write_sas_is_no_writer(self):
-        self.assertFalse(self.trusted())
-        self.assertTrue(self.trusted(TF_BUILD="True"))
-        self.assertFalse(self.trusted(TF_BUILD="True", SYSTEM_PULLREQUEST_ISFORK="True"))
-        self.assertTrue(self.trusted(TF_BUILD="True", SYSTEM_PULLREQUEST_ISFORK="False"))
-        self.assertTrue(self.trusted(GITHUB_ACTIONS="true", GITHUB_EVENT_NAME="push"))
-        self.assertFalse(self.trusted(GITHUB_ACTIONS="true", GITHUB_EVENT_NAME="pull_request_target"))
-
-    def test_fork_prs_and_missing_pr_metadata_cannot_write(self):
-        # review #8: a GitHub pull_request from a fork wrote
-        def ev(head, base, fork):
-            p = Path(tempfile.mkstemp(suffix=".json")[1])
-            self.addCleanup(p.unlink)
-            p.write_text(json.dumps({"pull_request": {"head": {"repo": {"full_name": head, "fork": fork}},
-                                                      "base": {"repo": {"full_name": base}}}}))
-            return str(p)
-        gh = dict(GITHUB_ACTIONS="true", GITHUB_EVENT_NAME="pull_request")
-        self.assertFalse(self.trusted(**gh, GITHUB_EVENT_PATH=ev("evil/r", "o/r", True)))
-        self.assertFalse(self.trusted(**gh, GITHUB_EVENT_PATH=ev("o/r", "o/r", None)), "ambiguous fork flag")
-        self.assertFalse(self.trusted(**gh), "no payload")
-        self.assertFalse(self.trusted(**gh, GITHUB_EVENT_PATH="/nonexistent"))
-        self.assertFalse(self.trusted(GITHUB_ACTIONS="true"), "no event name")
-        self.assertTrue(self.trusted(**gh, GITHUB_EVENT_PATH=ev("o/r", "o/r", False)))
-        self.assertFalse(self.trusted(TF_BUILD="True", BUILD_REASON="PullRequest"), "ADO PR without the fork flag")
-        self.assertTrue(self.trusted(TF_BUILD="True", BUILD_REASON="PullRequest", SYSTEM_PULLREQUEST_ISFORK="False"))
-        self.assertNotIn('"${TT_CACHE_WRITE:-0}" = 1 ] && tt_sas_can_write', (REPO / "tt-cache/sccache.env.sh").read_text())
-
-
 class S3_CredentialsKeepTheTrustModel(unittest.TestCase):
     """tt-cache/lib.sh with an S3 bucket: an access key does not show its permissions, the name of its setting does"""
     URL = "https://abc.r2.cloudflarestorage.com/cache"
     KEY = dict(TT_CACHE_STORAGE_KEY_ID="AK", TT_CACHE_STORAGE_KEY_SECRET="s/k+=\n")
     READ = dict(TT_CACHE_STORAGE_READ_KEY_ID="RK", TT_CACHE_STORAGE_READ_KEY_SECRET="rs")
-    CI = dict(GITHUB_ACTIONS="true", GITHUB_EVENT_NAME="push")
 
     def lib(self, code, **env):
         e = {k: v for k, v in os.environ.items() if not k.startswith(("TT_", "TF_", "GITHUB_", "SYSTEM_", "BUILD_", "AWS_"))}
@@ -3166,22 +3110,13 @@ class S3_CredentialsKeepTheTrustModel(unittest.TestCase):
                 env={**e, "TT_CACHE_STORAGE_URL": self.URL, "TT_CACHE_STORAGE_FILE": "/nonexistent", **env})
         return r.stdout.strip()
 
-    def writer(self, **env):
-        return self.lib("tt_writer && echo yes", TT_CACHE_WRITE="1", **env) == "yes"
-
-    def test_only_trusted_ci_writes(self):
-        self.assertTrue(self.writer(**self.KEY, **self.CI))
-        self.assertFalse(self.writer(**self.KEY), "a developer shell")
-        self.assertFalse(self.writer(**self.READ, **self.CI), "a read-only key")
-        self.assertFalse(self.writer(**self.KEY, GITHUB_ACTIONS="true", GITHUB_EVENT_NAME="pull_request"), "no proof of the same repo")
-
     def test_the_keys(self):
-        show = "tt_sas_readonly && echo ro; tt_sas_field ak; echo; tt_sas_field sk"
-        self.assertEqual(self.lib(show, **self.KEY).split(), ["AK", "s/k+="])
-        self.assertEqual(self.lib(show, **self.READ).split(), ["ro", "RK", "rs"], "a reader has only the read key")
-        self.assertEqual(self.lib("tt_load_sas_ro; " + show, **self.KEY, **self.READ).split(), ["ro", "RK", "rs"])
+        show = "tt_sas_field sp; echo; tt_sas_field ak; echo; tt_sas_field sk"
+        self.assertEqual(self.lib(show, **self.KEY).split(), ["racwl", "AK", "s/k+="])
+        self.assertEqual(self.lib(show, **self.READ).split(), ["rl", "RK", "rs"], "a reader has only the read key")
+        self.assertEqual(self.lib("tt_load_sas_ro; " + show, **self.KEY, **self.READ).split(), ["rl", "RK", "rs"])
         self.assertEqual(self.lib("tt_load_sas_ro; " + show, **self.KEY), "", "the write key never stands in for the read-only one")
-        self.assertEqual(self.lib(show, AWS_ACCESS_KEY_ID="AMBIENT", AWS_SECRET_ACCESS_KEY="s", **self.CI), "", "AWS_* are keys for other work")
+        self.assertEqual(self.lib(show, AWS_ACCESS_KEY_ID="AMBIENT", AWS_SECRET_ACCESS_KEY="s"), "", "AWS_* are keys for other work")
         self.assertEqual(self.lib('echo "$TT_CACHE_SAS"', TT_CACHE_STORAGE_URL="https://acc.blob.core.windows.net/cache",
                                   TT_CACHE_STORAGE_KEY_SECRET="?sp=racwl&sig=x"), "sp=racwl&sig=x")
 
@@ -3391,7 +3326,7 @@ class R6_2_ChecksAfterTheWorkspaceInstall(unittest.TestCase):
         inst = src.index('pnpm install --frozen-lockfile >"$STATE/pnpm-install.log"')
         taint = src.index('gen.py" --root "$ROOT" taint || exit 2')
         clean = src.index('gen.py" --root "$ROOT" clean-check')
-        for later in ('[ -n "$SIDECAR_PID" ] || sidecar_start', '  sidecar_collect\n  export TT_CACHE_DEADLINE', 'sccache.env.sh"', "--dry=json", "run_all \"$@\""):
+        for later in ('[ -n "$SIDECAR_PID" ] || sidecar_start', '  sidecar_collect\n  export TT_CACHE_DEADLINE', '"$SERVICE" sccache start', "--dry=json", "run_all \"$@\""):
             self.assertLess(max(taint, clean), src.index(later), later)
         self.assertLess(inst, taint)
         self.assertLess(inst, clean)
@@ -3799,7 +3734,7 @@ class P4_6_SccacheStatsInTheSummary(unittest.TestCase):
 
     @unittest.skipUnless(shutil.which("cargo"), "needs cargo")
     def test_tt_run_records_this_runs_stats_and_never_an_earlier_runs(self):
-        """the real bin/tt-cache with a stand-in turbo and sccache: a good answer, then a hanging one over the previous run's file"""
+        """the real bin/tt-cache with a stand-in Rust program, turbo and sccache: a good answer, then a hanging one over the previous run's file"""
         td = tempfile.TemporaryDirectory(prefix="tt-p4-")
         self.addCleanup(td.cleanup)
         r = Path(td.name).resolve() / "repo"
@@ -3812,18 +3747,24 @@ class P4_6_SccacheStatsInTheSummary(unittest.TestCase):
         turbo = r / ".turboturbo/node_modules/turbo/bin/turbo"
         write_tree(r, {".turboturbo/node_modules/turbo/bin/turbo": f"#!/bin/sh\nmkdir -p .turbo/runs; echo '{run_json}' > .turbo/runs/1.json; exit 7\n"})
         write_tree(r.parent, {"tools/stats.json": json.dumps(self.STATS), "tools/sccache":
-                   '#!/bin/sh\ncase "$*" in --version) echo "sccache 0.21.0";; *json*) [ -z "$SC_HANG" ] || exec sleep 60; '
+                   '#!/bin/sh\ncase "$*" in *json*) [ -z "$SC_HANG" ] || exec sleep 60; '
                    'cat "$(dirname "$0")/stats.json";; esac\n'})
-        for f in (turbo, tools / "sccache"):
+        home = r.parent / "home"                    # an install, so that this needs no build of the Rust program
+        write_tree(home, {"bin/tt-cache": BIN.read_text(), "libexec/tt-cache": '#!/bin/sh\n[ "$*" != "sccache start" ] || '
+                          f'echo "export RUSTC_WRAPPER=sccache TT_CACHE_SCCACHE_DIR=x SCCACHE_SERVER_UDS=x PATH={tools}:$PATH"\n'})
+        for d in ("tt-gen", "tt-cache", "tt-dotnet"):
+            (home / d).symlink_to(REPO / d)
+        tt = home / "bin/tt-cache"
+        for f in (turbo, tools / "sccache", tt, home / "libexec/tt-cache"):
             f.chmod(0o755)
         env = {k: v for k, v in os.environ.items() if not k.startswith(("TT_", "SCCACHE_", "TURBO_")) and k != "RUSTC_WRAPPER"}
-        env.update(TT_CACHE_TOOLS_DIR=str(tools), TT_CACHE_STORAGE_FILE="/nonexistent")
-        res = run("bash", str(BIN), "run", "build", cwd=r, env=env)
+        env.update(TT_CACHE_STORAGE_FILE="/nonexistent")
+        res = run("bash", str(tt), "run", "build", cwd=r, env=env)
         self.assertEqual(res.returncode, 7, res.stderr)
         self.assertIn("Rust 90 hit / 10 miss", res.stdout, res.stderr)
         self.assertIn("Rust 90 hit / 10 miss", run("bash", str(BIN), "summary", cwd=r).stdout)      # a later CI step
         t0 = time.time()
-        res = run("bash", str(BIN), "run", "build", cwd=r, env=dict(env, SC_HANG="1"))
+        res = run("bash", str(tt), "run", "build", cwd=r, env=dict(env, SC_HANG="1"))
         self.assertLess(time.time() - t0, 40)
         self.assertEqual(res.returncode, 7, res.stderr)
         self.assertNotIn("Rust 90", res.stdout)
@@ -4185,7 +4126,7 @@ class P5_CompileCachePrepare(unittest.TestCase):
     @unittest.skipUnless(shutil.which("dotnet"), "no dotnet")
     def test_tt_no_cache_keeps_the_path_map_of_a_cached_run_and_nothing_else(self):
         """tt-cache verify compares a cached run with a TT_CACHE_OFF=1 rebuild byte for byte"""
-        r = self.prepare(TT_CACHE_OFF="1", TT_CACHE_DNCACHE_REMOTE="https://x/cache/dotnet", TT_CACHE_DNCACHE_SAS_FILE="/tmp/sas")
+        r = self.prepare(TT_CACHE_OFF="1", TT_CACHE_DNCACHE_REMOTE="http://127.0.0.1:1/dotnet", TT_CACHE_DNCACHE_TOKEN_FILE="/tmp/token")
         self.assertIn("off (TT_CACHE_OFF", r.stderr)
         t = Path(r.stdout.strip()).read_text()
         self.assertIn("<_TtDncMapOnly>true</_TtDncMapOnly>", t)
@@ -4227,18 +4168,18 @@ class P5_CompileCachePrepare(unittest.TestCase):
         self.assertEqual(loaded(r.stdout).read_bytes(), good, "byte-identical on another agent: same MVID, so the same keys")
 
     @unittest.skipUnless(shutil.which("dotnet"), "no dotnet")
-    def test_an_uncached_solution_build_reads_but_spools_nothing_and_no_sas_means_no_remote(self):
-        r = self.prepare(TT_CACHE_DNCACHE_REMOTE="https://x/cache/dotnet")
+    def test_an_uncached_solution_build_reads_but_spools_nothing_and_no_token_means_no_remote(self):
+        r = self.prepare(TT_CACHE_DNCACHE_REMOTE="http://127.0.0.1:1/dotnet")
         self.assertEqual(r.returncode, 0, r.stderr)
         t = Path(r.stdout.strip()).read_text()
         self.assertIn(f"<_TtDncSpool>{self.gen.resolve()}/local/node_modules/state/dncache/spool</_TtDncSpool>", t)
-        self.assertIn("<_TtDncRemote></_TtDncRemote>", t, "a remote without a read SAS file is not used")
+        self.assertIn("<_TtDncRemote></_TtDncRemote>", t, "a remote without a token file is not used")
         self.assertIn(f"<_TtDncLocal>{self.gen.resolve()}/.dncache</_TtDncLocal>", t)
         (self.gen / "manifest.json").write_text(json.dumps({"projects": {"sln-a": {"uncached": {"build": "secret in x"}}}}))
-        r = self.prepare(TT_CACHE_DNCACHE_REMOTE="https://x/cache/dotnet", TT_CACHE_DNCACHE_SAS_FILE="/tmp/sas")
+        r = self.prepare(TT_CACHE_DNCACHE_REMOTE="http://127.0.0.1:1/dotnet", TT_CACHE_DNCACHE_TOKEN_FILE="/tmp/token")
         t = Path(r.stdout.strip()).read_text()
         self.assertIn("<_TtDncSpool></_TtDncSpool>", t)
-        self.assertIn("<_TtDncRemote>https://x/cache/dotnet</_TtDncRemote>", t)
+        self.assertIn("<_TtDncRemote>http://127.0.0.1:1/dotnet</_TtDncRemote>", t)
         self.assertIn("runs uncached (secret in x)", r.stderr)
 
 
@@ -4605,87 +4546,17 @@ class P5_CompileCacheStatsAndScan(unittest.TestCase):
         r = run(sys.executable, "-I", str(REPO / "tt-gen/dncache.py"), "scan", str(pem), str(noname), str(extra), str(ok))
         self.assertEqual(r.stdout.splitlines(), [f"ok\t{ok}", "done\t4"])
 
-    def save_sh(self, scanner_python):
-        """dncache-save.sh as a CI writer against a fake curl: which entries does it PUT?"""
-        import zipfile
-        d = self.r / "save"
-        (d / "bin").mkdir(parents=True)
-        local = d / "local"
-        spool = self.gen / "local/node_modules/state/dncache/spool"
-        spool.mkdir(parents=True)
-        keys = []
-        for name, data in (("App.dll", b"MZ\x00"), ("generated.pem", b"MZ\x00")):
-            k = hashlib.sha256(name.encode()).hexdigest()
-            (local / k[:2]).mkdir(parents=True, exist_ok=True)
-            with zipfile.ZipFile(local / k[:2] / f"{k}.zip", "w") as z:
-                z.writestr("manifest.json", json.dumps({"key": k, "files": {"0-OutputAssembly": "x"},
-                                                        "names": {"0-OutputAssembly": name}}))
-                z.writestr("0-OutputAssembly", data)
-            (spool / k).write_text("n\n")
-            keys.append(k)
-        (d / "bin/curl").write_text(f'#!/bin/sh\necho "$@" >> {d}/puts\nprintf 201\n')
-        (d / "bin/python3").write_text(f"#!/bin/sh\n{scanner_python} \"$@\"\n")
-        for f in ("curl", "python3"):
-            os.chmod(d / "bin" / f, 0o755)
-        e = {k: v for k, v in os.environ.items() if not k.startswith(("TT_", "TF_", "GITHUB_", "SYSTEM_", "BUILD_"))}
-        e.update(PATH=f"{d}/bin:{e['PATH']}", TT_CACHE_JOB_DIR=str(d / "job"), TT_CACHE_STORAGE_FILE="/nonexistent",
-                 TT_CACHE_STORAGE_URL="https://acct.blob.core.windows.net/cache", TT_CACHE_STORAGE_KEY_SECRET="sv=1&sp=racwl&se=2999-01-01T00%3A00%3A00Z&sig=rw", TT_CACHE_WRITE="1", GITHUB_ACTIONS="true",
-                 GITHUB_EVENT_NAME="push")
-        r = run("bash", str(REPO / "tt-cache/dncache-save.sh"), str(self.gen), str(local), env=e)
-        puts = (d / "puts").read_text() if (d / "puts").exists() else ""
-        return r, keys, puts, json.loads((self.gen / "local/node_modules/state/dncache/upload.json").read_text())
-
-    def test_upload_sends_only_entries_the_scan_vouched_for(self):
-        r, (dll, pem), puts, rep = self.save_sh(sys.executable)
-        self.assertIn(f"/{dll}.zip", puts, r.stdout + r.stderr)
-        self.assertNotIn(f"/{pem}.zip", puts, "generated.pem is refused by name")
-        self.assertEqual((rep["uploaded"], rep["flagged"]), (1, 1))
-
-    def test_upload_nothing_when_the_scanner_fails(self):
-        r, (dll, pem), puts, rep = self.save_sh("exit 1; :")
-        self.assertEqual(puts, "", r.stdout + r.stderr)
-        self.assertEqual((rep["uploaded"], rep["flagged"]), (0, 2))
-        self.assertIn("did not complete", r.stdout + r.stderr)
-
 
 class P5_CompileCacheWiring(unittest.TestCase):
     """bin/tt-cache: the cache env is set up only after the decisive checks; uploads are a writer's, off the critical path"""
 
     def test_bin_tt(self):
         t = (REPO / "bin/tt-cache").read_text()
-        self.assertLess(t.index("clean-check"), t.index("dncache.env.sh"), "writes are decided before the writer flag")
+        self.assertLess(t.index("unset TT_CACHE_DNCACHE_REMOTE"), t.index("sidecar_start"), "only the service of this run sets them")
         self.assertIn('"$STATE/dncache"', t.split("prerun")[0], "a run never reports an earlier run's events")
-        up = t[t.index("dncache-save.sh") - 300:t.index("dncache-save.sh")]
+        up = t[t.index("dotnet save") - 300:t.index("dotnet save")]
         self.assertIn('"${TT_CACHE_DNCACHE_WRITER:-0}" = 1', up)
-        self.assertIn('TT_CACHE_WRITE:-0}" = 1', t[t.index("# 5. saves"):t.index("dncache-save.sh")])
-        self.assertIn('rm -f -- "$TT_CACHE_DNCACHE_SAS_FILE"', t)
-
-    def env_sh(self, **env):
-        td = tempfile.TemporaryDirectory(prefix="tt-p5-")
-        self.addCleanup(td.cleanup)
-        d = Path(td.name)
-        e = {k: v for k, v in os.environ.items() if not k.startswith(("TT_", "TF_", "GITHUB_", "SYSTEM_", "BUILD_"))}
-        e.update(TT_CACHE_JOB_DIR=str(d / "job"), TT_CACHE_GEN=str(d / "gen"), TT_CACHE_STORAGE_FILE="/nonexistent", TT_CACHE_STORAGE_URL="https://acct.blob.core.windows.net/cache",
-                 TT_CACHE_STORAGE_KEY_SECRET="sv=1&sp=racwl&se=2999-01-01T00%3A00%3A00Z&sig=rw",
-                 TT_CACHE_STORAGE_READ_KEY_SECRET="sv=1&sp=rl&se=2999-01-01T00%3A00%3A00Z&sig=ro")
-        e.update(env)
-        out = run("bash", "-c", f'. "{REPO}/tt-cache/dncache.env.sh"; env | grep ^TT_CACHE_DNCACHE; '
-                                'cat "$TT_CACHE_DNCACHE_SAS_FILE"; echo; stat -c %a "$TT_CACHE_DNCACHE_SAS_FILE"', env=e).stdout
-        return out, d
-
-    def test_env_sh(self):
-        out, d = self.env_sh(TT_CACHE_WRITE="1")
-        self.assertNotIn("TT_CACHE_DNCACHE_WRITER", out, "a developer shell with a write SAS stays a reader")
-        self.assertIn(f"TT_CACHE_DNCACHE_DIR={d}/gen/.dncache", out)
-        self.assertIn("TT_CACHE_DNCACHE_REMOTE=https://acct.blob.core.windows.net/cache/dotnet", out)
-        self.assertIn("sig=ro\n600", out, "MSBuild gets the READ-ONLY SAS, in a private file")
-        self.assertNotIn("sig=rw", out)
-        out, d = self.env_sh(TT_CACHE_WRITE="1", TF_BUILD="True")
-        self.assertIn("TT_CACHE_DNCACHE_WRITER=1", out)
-        self.assertIn(f"TT_CACHE_DNCACHE_DIR={d}/job/dncache.", out, "a writer starts from an empty private dir")
-        self.assertIn("sig=ro\n600", out)
-        out, _ = self.env_sh(TT_CACHE_WRITE="1", TF_BUILD="True", SYSTEM_PULLREQUEST_ISFORK="True")
-        self.assertNotIn("TT_CACHE_DNCACHE_WRITER", out, "fork PR")
+        self.assertIn('TT_CACHE_WRITE:-0}" = 1', t[t.index("# 5. saves"):t.index("dotnet save")])
 
 
 def find_turbo():
@@ -5705,7 +5576,7 @@ case $2 in start) w=${{TT_CACHE_WRITE:-0}}; c=remote:r,local:rw; [ "$w" = 1 ] &&
 ''')
         fake.chmod(0o755)
         t = (REPO / "bin/tt-cache").read_text()
-        a = t.index("STARTED_SERVER=0 SIDECAR_PID=")
+        a = t.index("STARTED_SERVER=0 STARTED_SCCACHE=0 SIDECAR_PID=")
         b = t.index("decide() {", a)
         c = t.index('  [ -n "$SIDECAR_PID" ] || sidecar_start', t.index("clean-check;"))
         e = t.index("  export TT_CACHE_DEADLINE=", c)

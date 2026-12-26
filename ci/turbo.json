@@ -45,8 +45,8 @@
       "inputs": [
         "package.json", "$TURBO_ROOT$/*.*",
         "$TURBO_ROOT$/../.github/workflows/tt-dotnet-tests.yml", "$TURBO_ROOT$/../.github/actions/test-setup/**",
-        "$TURBO_ROOT$/../bin/**", "$TURBO_ROOT$/../tt-cache/**", "$TURBO_ROOT$/../tt-gen/**", "$TURBO_ROOT$/../tt-dotnet/**", "$TURBO_ROOT$/../fixtures/**",
-        "!$TURBO_ROOT$/../tt-gen/test/**", "!$TURBO_ROOT$/../tt-dotnet/packaging/**", "!$TURBO_ROOT$/../tt-dotnet/native/target/**",
+        "$TURBO_ROOT$/../bin/**", "$TURBO_ROOT$/../tt-cache/**", "$TURBO_ROOT$/../tt-gen/**", "$TURBO_ROOT$/../tt-dotnet/**", "$TURBO_ROOT$/../fixtures/**", "$TURBO_ROOT$/../crates/**",
+        "!$TURBO_ROOT$/../tt-gen/test/**", "!$TURBO_ROOT$/../tt-dotnet/packaging/**", "!$TURBO_ROOT$/../tt-dotnet/native/target/**", "!$TURBO_ROOT$/../crates/target/**",
         "!$TURBO_ROOT$/../**/__pycache__/**", "!$TURBO_ROOT$/../*/*.md"
       ]
     }

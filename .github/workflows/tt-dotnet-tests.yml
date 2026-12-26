@@ -66,6 +66,12 @@ jobs:
         run: ci/suite.sh lookup dotnet-cache
       - uses: ./.github/actions/test-setup
         if: steps.lookup.outputs.done != 'true'
+      # in the checkout, where the `tt-cache run` of the tests looks for it
+      - name: Give the suite the Rust program
+        if: steps.lookup.outputs.done != 'true'
+        run: |
+          if [ -x "$TT_CACHE_CI_SERVICE" ]; then install -D "$TT_CACHE_CI_SERVICE" crates/target/release/tt-cache
+          else cargo build --release --locked --manifest-path crates/Cargo.toml; fi
       - name: Compile cache suite, dev-reuse-worker included
         if: steps.lookup.outputs.done != 'true'
         env: *storage

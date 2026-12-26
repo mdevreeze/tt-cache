@@ -2,6 +2,21 @@
 
 One entry per decision, newest first. Each entry says what was decided, why, and what it changes. Superseded entries stay, marked as such.
 
+## 2026-12-25 · Rust compiles go through the cache service
+
+The last part of the third step of the Rust program (2026-12-23). `tt-cache sccache` replaces `sccache.env.sh`. sccache no longer talks to the storage: it
+speaks WebDAV to a door in the cache service, with the same names in the storage. The token goes to the sccache server only, so the build has neither a
+storage key, as it had on Azure, nor a way to upload. Entries from before have no checksum and are used as they are, until they expire. Without the Rust
+program there is no sccache. `lib.sh` lost everything that only the caches used.
+
+## 2026-12-25 · The .NET compile cache reads through the cache service
+
+Part of the third step of the Rust program (2026-12-23). `dncache.env.sh` and `dncache-save.sh` are gone. The MSBuild task no longer signs storage
+requests: it asks the cache service, with a token that only opens the .NET entries and cannot upload. So no storage key, not even a read-only
+one, reaches a process that runs the code of the projects it builds. `tt-cache dotnet save` uploads the new entries after the build, and the
+secret scan stays in Python with the other output checks until Run moves to Rust. Every .NET entry is made once more, because the
+code of the MSBuild task is in its key. Without the Rust program, a build uses its local entries only.
+
 ## 2026-12-25 · CI runs on our own cache
 
 Michael asked to use tt-cache in this repository's CI, with a bucket on Cloudflare R2. The test suites are the time in CI, not compiling, so each one is a

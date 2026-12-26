@@ -60,7 +60,7 @@ s3_key() {
   TT_CACHE_STORAGE_READ_KEY_ID=$ID TT_CACHE_STORAGE_READ_KEY_SECRET=$SECRET TT_CACHE_STORAGE_READ_KEY_TOKEN=$TOKEN TT_CACHE_STORAGE_READ_KEY_EXPIRES=$EXPIRES
   tt_load_sas_ro
   tt_sas_usable login || return 1
-  TT_CACHE_PROBE_NOTRIP=1 tt_probe || { echo "login: these keys cannot list $TT_CACHE_CONTAINER_NAME (needs s3:ListBucket and s3:GetObject; R2: a token with 'Object Read only' on this bucket)" >&2; return 1; }
+  tt_probe || { echo "login: these keys cannot list $TT_CACHE_CONTAINER_NAME (needs s3:ListBucket and s3:GetObject; R2: a token with 'Object Read only' on this bucket)" >&2; return 1; }
   # A write that cannot happen: If-Match on an object that does not exist. S3 answers 403 without write permission, 404 or 412 with it.
   code=$(tt_curl "$(tt_blob_url "access-check/$(date +%s)-$$" PUT)" -X PUT -H 'If-Match: "none"' --data-binary '' --max-time 10 -o /dev/null -w '%{http_code}' 2>/dev/null) || code=000
   [ "$code" = 403 ] || { echo "login: refusing: the bucket did not deny these keys a write (http $code, expected 403); use a read-only key" >&2; return 1; }

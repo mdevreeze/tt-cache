@@ -6,12 +6,16 @@ pub struct Env(BTreeMap<String, String>);
 
 /// What the caches need to know. Everything else in the environment stays behind.
 const PREFIXES: [&str; 4] = ["TT_CACHE_", "GITHUB_", "SYSTEM_PULLREQUEST_", "TURBO_"];
-const NAMES: [&str; 13] = [
+const NAMES: [&str; 16] = [
     "TF_BUILD",
     "BUILD_REASON",
     "HOME",
     "RUNNER_TEMP",
     "TMPDIR",
+    // where sccache and cargo are
+    "PATH",
+    "XDG_CACHE_HOME",
+    "RUSTC_WRAPPER",
     // where the package managers keep their stores, and what changes the content of one
     "npm_config_store_dir",
     "UV_CACHE_DIR",

@@ -4,6 +4,9 @@
 //! that were stored, and when the storage counts as down.
 
 mod checked;
+mod door;
+mod dotnet;
+mod sccache;
 mod shared;
 mod spool;
 mod turbo;
@@ -16,5 +19,6 @@ pub use shared::{Counts, Event, Settings, Shared};
 
 /// Serves every door on `listener` until `stop` completes. Requests that are under way are finished first.
 pub async fn serve(listener: TcpListener, shared: Arc<Shared>, stop: impl Future<Output = ()> + Send + 'static) -> io::Result<()> {
-    axum::serve(listener, turbo::door(shared)).with_graceful_shutdown(stop).await
+    let doors = turbo::door(shared.clone()).nest("/dotnet", dotnet::door(shared.clone())).nest("/sccache", sccache::door(shared));
+    axum::serve(listener, doors).with_graceful_shutdown(stop).await
 }

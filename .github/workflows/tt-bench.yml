@@ -116,27 +116,26 @@ jobs:
           start=$(date +%s%3N); cargo build --locked; end=$(date +%s%3N)
           echo "rust_none_ms=$((end-start))" | tee -a "$RUNNER_TEMP/bench-results"
           cargo clean
-          export SCCACHE_DIR="$RUNNER_TEMP/sccache-cold"
-          rm -rf "$SCCACHE_DIR"; mkdir -p "$SCCACHE_DIR"
-          source "$GITHUB_WORKSPACE/tt-cache/sccache.env.sh"
-          export SCCACHE_AZURE_KEY_PREFIX="sccache/bench-$GITHUB_RUN_ID"
-          sccache --stop-server >/dev/null 2>&1 || true
-          sccache --zero-stats >/dev/null 2>&1 || true
+          tt="$GITHUB_WORKSPACE/bin/tt-cache" service="$GITHUB_WORKSPACE/crates/target/release/tt-cache"
+          sccache_up() { # <empty disk cache>
+            export SCCACHE_DIR=$1; rm -rf "$SCCACHE_DIR"; mkdir -p "$SCCACHE_DIR"
+            eval "$("$service" service start)"; eval "$("$tt" sccache start)"
+          }
+          sccache_down() { "$tt" sccache stop; "$service" service stop; }
+          export RUSTFLAGS="--cfg tt_bench_$GITHUB_RUN_ID"       # in every key, so no earlier run has filled the cache
+          sccache_up "$RUNNER_TEMP/sccache-cold"
           start=$(date +%s%3N); cargo build --locked; end=$(date +%s%3N)
           echo "rust_sccache_cold_ms=$((end-start))" | tee -a "$RUNNER_TEMP/bench-results"
+          sccache_down
           # Warm build reuses the remote artifact produced by the cold build.
           cargo clean
-          sccache --stop-server >/dev/null 2>&1 || true
-          export SCCACHE_DIR="$RUNNER_TEMP/sccache-warm"
-          rm -rf "$SCCACHE_DIR"; mkdir -p "$SCCACHE_DIR"
-          source "$GITHUB_WORKSPACE/tt-cache/sccache.env.sh"
-          export SCCACHE_AZURE_KEY_PREFIX="sccache/bench-$GITHUB_RUN_ID"
+          sccache_up "$RUNNER_TEMP/sccache-warm"
           start=$(date +%s%3N); cargo build --locked; end=$(date +%s%3N)
           echo "rust_sccache_warm_ms=$((end-start))" | tee -a "$RUNNER_TEMP/bench-results"
           sccache --show-stats || true
+          sccache_down
           cd "$root"
           # Only a store that this job restored from nothing and then filled is uploaded.
-          tt="$GITHUB_WORKSPACE/bin/tt-cache"
           unset TT_CACHE_STORE_DIR
           eval "$("$tt" store restore pnpm pnpm-lock.yaml)"
           eval "$("$tt" store restore uv py/analytics/uv.lock)"

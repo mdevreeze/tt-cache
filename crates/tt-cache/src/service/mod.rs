@@ -1,6 +1,6 @@
 //! The cache service as a process of its own, which outlives the command that starts it.
 //!
-//! `start` prints shell exports for Turborepo. `env` says, before each Turborepo run, whether the storage went down since. `sizes` fits
+//! `start` prints shell exports for the tools. `env` says, before each Turborepo run, whether the storage went down since. `sizes` fits
 //! Turborepo's time limits to what this run will download. `stop` ends the service.
 
 mod process;
@@ -17,10 +17,10 @@ use std::{
 pub use serve::serve;
 pub use sizes::sizes;
 
-use crate::{env::Env, job::Job};
+use crate::{env::Env, job::Job, shell::quoted};
 use process::Service;
 
-/// What the service process tells the one that started it, one per line.
+/// What the service process tells the one that started it, one per line: `say <text>`, and once it runs `ready <name>=<value>`.
 const SAY: &str = "say ";
 const READY: &str = "ready ";
 
@@ -55,15 +55,17 @@ fn try_start(env: &Env) -> Result<(), String> {
         .map_err(|e| format!("cannot start: {}", e.kind()))?;
     child.stdin.take().ok_or("no pipe")?.write_all(env.to_json().as_bytes()).map_err(|e| format!("cannot start: {}", e.kind()))?;
     let output = std::io::read_to_string(child.stdout.take().ok_or("no pipe")?).map_err(|e| format!("cannot start: {}", e.kind()))?;
+    let mut is_ready = false;
     for line in output.lines() {
         if let Some(text) = line.strip_prefix(SAY) {
             say(text);
-        } else if let Some(exports) = line.strip_prefix(READY) {
-            for export in exports.split(' ') {
-                println!("export {export}");
-            }
-            println!("export TT_CACHE_TURBO_NAME={}", Service::of(child.id()));
+        } else if let Some((name, value)) = line.strip_prefix(READY).and_then(|export| export.split_once('=')) {
+            println!("export {name}={}", quoted(value));
+            is_ready = true;
         }
+    }
+    if is_ready {
+        println!("export TT_CACHE_TURBO_NAME={}", Service::of(child.id()));
     }
     Ok(())
 }

@@ -116,6 +116,14 @@ fn expected(stored: Stored, known: Option<&Stored>) -> Result<Stored, StorageErr
     }
 }
 
+impl Stored {
+    /// What the storage should know about a local file.
+    pub fn of(file: &Path, stop: &CancellationToken) -> Result<Self, StorageError> {
+        let size = std::fs::metadata(file).map_err(file_error)?.len();
+        Ok(Self { size, digest: Some(digest_of(file, stop)?) })
+    }
+}
+
 fn digest_of(file: &Path, stop: &CancellationToken) -> Result<Digest, StorageError> {
     let (mut file, mut hash, mut buffer) = (File::open(file).map_err(file_error)?, Sha256::new(), vec![0; 1 << 20]);
     loop {

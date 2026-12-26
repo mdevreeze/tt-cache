@@ -15,7 +15,7 @@ Start with the [behavior and settings](../docs/reference.md#net-solution-builds)
   answer has a managed function in `PathPlan`, which also reads every file the library left alone. Change both together.
 - [save.rs](native/src/save.rs) copies a compile's outputs for `Save` and writes entries for `Save` and `dncache.py flush`. Its
   fallbacks are `Entry.Snapshot`, `Entry.Write` and `write_entry` in `dncache.py`: change the format in all of them.
-- [Cache scripts](../tt-cache/AGENTS.md) handle remote access and uploads.
+- [The cache service](../crates/AGENTS.md) hands out remote entries (`ReadRemote`), and `tt-cache dotnet save` uploads new ones after the build.
 
 Keep build-specific state out of static fields. MSBuild workers can serve multiple
 checkouts. For ownership changes, exercise both the compiled guard and Python fallback.

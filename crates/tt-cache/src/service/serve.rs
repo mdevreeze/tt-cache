@@ -3,7 +3,7 @@
 use std::{
     fs::{self, File, OpenOptions},
     io::{Read, Write},
-    os::unix::fs::OpenOptionsExt,
+    os::unix::fs::{OpenOptionsExt, PermissionsExt},
     path::Path,
     sync::{Arc, Mutex},
     time::Duration,
@@ -73,10 +73,21 @@ async fn prepare(env: &Env) -> Result<Ready, String> {
 
     let listener = TcpListener::bind("127.0.0.1:0").await.map_err(|e| format!("no port: {}", e.kind()))?;
     let port = listener.local_addr().map_err(|e| format!("no port: {}", e.kind()))?.port();
-    let spool = tempfile::Builder::new().prefix("spool-").tempdir_in(&job.dir).map_err(|e| format!("no upload folder: {}", e.kind()))?;
-    let token = random_token().map_err(|e| format!("no random token: {}", e.kind()))?;
+    let private = fs::Permissions::from_mode(0o700);
+    let spool = tempfile::Builder::new().prefix("service-").permissions(private).tempdir_in(&job.dir);
+    let spool = spool.map_err(|e| format!("no private folder: {}", e.kind()))?;
+    let token = || random_token().map_err(|e| format!("no random token: {}", e.kind()));
+    let (turbo_token, dotnet_token, sccache_token) = (token()?, token()?, token()?);
+    // a build process gets it as a file: its environment is shown in build logs
+    let dotnet_token_file = spool.path().join("dotnet-token");
+    fs::write(&dotnet_token_file, &dotnet_token).map_err(|e| format!("no token file: {}", e.kind()))?;
+    // what a writer uploads was compiled in this run, never in an earlier and perhaps dirty build on this computer
+    let entries = spool.path().join("dotnet");
+    fs::create_dir(&entries).map_err(|e| format!("no folder for .NET entries: {}", e.kind()))?;
     let settings = Settings {
-        token: Secret::new(token.clone()),
+        turbo_token: Secret::new(turbo_token.clone()),
+        dotnet_token: Secret::new(dotnet_token),
+        sccache_token: Secret::new(sccache_token.clone()),
         writer,
         spool_dir: spool.path().to_owned(),
         max_upload: env.number("TT_CACHE_REMOTE_BODY_LIMIT", 2 << 30),
@@ -92,12 +103,22 @@ async fn prepare(env: &Env) -> Result<Ready, String> {
     let (cache, may) = if writer.is_some() { ("remote:rw,local:rw", "read-write") } else { ("remote:r,local:rw", "read-only") };
     let limits = TimeLimits::new(env);
     println!("{SAY}up on 127.0.0.1:{port} ({may})");
-    println!(
-        "{READY}TURBO_API=http://127.0.0.1:{port} TURBO_TOKEN={token} TURBO_TEAM={TEAM} TURBO_CACHE={cache} \
-         TURBO_REMOTE_CACHE_TIMEOUT={} TURBO_REMOTE_CACHE_UPLOAD_TIMEOUT={}",
-        limits.download(0),
-        limits.upload(0)
-    );
+    let ready = |name: &str, value: &dyn std::fmt::Display| println!("{READY}{name}={value}");
+    ready("TURBO_API", &format_args!("http://127.0.0.1:{port}"));
+    ready("TURBO_TOKEN", &turbo_token);
+    ready("TURBO_TEAM", &TEAM);
+    ready("TURBO_CACHE", &cache);
+    ready("TURBO_REMOTE_CACHE_TIMEOUT", &limits.download(0));
+    ready("TURBO_REMOTE_CACHE_UPLOAD_TIMEOUT", &limits.upload(0));
+    ready("TT_CACHE_DNCACHE_REMOTE", &format_args!("http://127.0.0.1:{port}/dotnet"));
+    ready("TT_CACHE_DNCACHE_TOKEN_FILE", &dotnet_token_file.display());
+    ready("TT_CACHE_SCCACHE_REMOTE", &format_args!("http://127.0.0.1:{port}/sccache"));
+    ready("TT_CACHE_SCCACHE_TOKEN", &sccache_token);
+    if writer.is_some() {
+        ready("TT_CACHE_SCCACHE_WRITER", &1);
+        ready("TT_CACHE_DNCACHE_DIR", &entries.display());
+        ready("TT_CACHE_DNCACHE_WRITER", &1);
+    }
     Ok(Ready { listener, shared, _spool: spool })
 }
 
