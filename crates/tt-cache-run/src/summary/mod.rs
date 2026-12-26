@@ -51,7 +51,11 @@ pub fn summary(folder: &Folder, options: &Options) -> Option<String> {
     if let Ok(seconds) = fs::read_to_string(state.join("pnpm-install.sec")) {
         out.push(format!("  pnpm install (workspace) {seconds}s"));
     }
-    out.extend(overrides(projects));
+    // the exceptions of `turboturbo.toml`: the builds read these, and no key has them
+    let excluded: Vec<_> = manifest["secretFiles"].as_array().into_iter().flatten().filter_map(|file| file.as_str()).collect();
+    if !excluded.is_empty() {
+        out.push(format!("  OUT OF THE CACHE: {}", excluded.join(", ")));
+    }
     if projects.as_object().is_some_and(|all| all.values().any(|p| p["lang"] == "dotnet" && p["tasks"].as_array().is_some_and(|t| !t.is_empty()))) {
         out.push(
             "  DIFFERS FROM NATIVE: .NET builds run with -p:EnableSourceControlManagerQueries=false -p:IncludeSourceRevisionInInformationalVersion=false: \
@@ -112,21 +116,6 @@ impl Total {
             duration(self.ran_ms)
         )
     }
-}
-
-/// The exceptions of `turboturbo.toml`: what is cached although it holds a secret.
-fn overrides(projects: &Value) -> Vec<String> {
-    let mut lines = Vec::new();
-    for (name, project) in projects.as_object().into_iter().flatten() {
-        for o in project["overrides"].as_array().into_iter().flatten() {
-            let text = |key: &str| o[key].as_str().unwrap_or("?");
-            let line = format!("  OVERRIDE: {} {}={} ({})", o["project"].as_str().unwrap_or(name), text("kind"), text("value"), text("detail"));
-            if !lines.contains(&line) {
-                lines.push(line);
-            }
-        }
-    }
-    lines
 }
 
 fn short(id: &str) -> &str {
@@ -206,9 +195,9 @@ mod tests {
                 "manifest.json",
                 json!({"projects": {
                     "lib": {"lang": "dotnet", "tasks": ["test"], "uncached": {"test": "reads the network"}},
-                    "web": {"lang": "js", "tasks": ["build"], "overrides": [{"project": "lib", "kind": "secrets", "value": "exclude", "detail": "a.pem"}]},
-                    "all": {"lang": "js", "tasks": ["build"], "overrides": [{"project": "lib", "kind": "secrets", "value": "exclude", "detail": "a.pem"}]},
-                }}),
+                    "web": {"lang": "js", "tasks": ["build"]},
+                    "all": {"lang": "js", "tasks": ["build"]},
+                }, "secretFiles": ["a.pem", "b/c.key"]}),
             ),
         ])
         .unwrap();
@@ -221,7 +210,7 @@ mod tests {
        UNCACHED: reads the network
   HIT  web#build                      remote saved 4.2s
   pnpm install (workspace) 1.25s
-  OVERRIDE: lib secrets=exclude (a.pem)
+  OUT OF THE CACHE: a.pem, b/c.key
   DIFFERS FROM NATIVE: .NET builds run with -p:EnableSourceControlManagerQueries=false -p:IncludeSourceRevisionInInformationalVersion=false: no commit SHA in InformationalVersion, no SourceLink in the pdbs (a cached assembly must not carry the commit it was first built at)
   TOTAL 2 hit / 1 miss / 1 FAILED of 4 tasks; time saved by cache 4.3s; executed 2.5s; wall 12.50s
 ";

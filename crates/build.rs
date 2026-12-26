@@ -20,7 +20,7 @@ fn main() {
         hash.update(format!("{}\n{}\n{code}", file.display(), code.len()));
     }
     let version: String = hash.finalize()[..8].iter().map(|byte| format!("{byte:02x}")).collect();
-    println!("cargo::rustc-env=TT_CACHE_STAGE_VERSION={version}");
+    println!("cargo::rustc-env=TT_CACHE_SOURCES={version}");
 }
 
 fn collect(folder: &Path, files: &mut Vec<PathBuf>) {

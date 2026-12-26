@@ -22,7 +22,8 @@ use crate::{
     secrets,
 };
 
-const SOURCES: [&str; 7] = [".cs", ".vb", ".fs", ".fsi", ".razor", ".cshtml", ".tt"];
+/// Endings of what .NET compiles.
+pub const SOURCES: [&str; 7] = [".cs", ".vb", ".fs", ".fsi", ".razor", ".cshtml", ".tt"];
 
 /// What the key of a project gets. The staging code also takes the sources from it: those are no result of a generator.
 #[derive(Clone, Default, Serialize)]

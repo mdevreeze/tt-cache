@@ -1,29 +1,39 @@
 {
-  "name": "@tt-cache/js-mock-utils",
-  "version": "0.0.0",
-  "private": true,
-  "description": "generated wrapper for js project packages/utils",
   "dependencies": {},
+  "description": "generated wrapper for js project packages/utils",
+  "name": "@tt-cache/js-mock-utils",
+  "private": true,
   "scripts": {
     "build": "\"${TT_CACHE_HOME:?run through bin/tt-cache}/bin/tt-cache\" stage ../.. run js-mock-utils build",
     "test": "\"${TT_CACHE_HOME:?run through bin/tt-cache}/bin/tt-cache\" stage ../.. run js-mock-utils test"
   },
   "tt": {
-    "lang": "js",
-    "dir": "packages/utils",
-    "outputs": {
-      "build": [
-        "packages/utils/dist/**"
-      ],
-      "test": []
+    "cwd": {
+      "build": "packages/utils",
+      "test": "packages/utils"
     },
+    "dir": "packages/utils",
+    "lang": "js",
     "modes": {
       "build": "inplace",
       "test": "inplace"
     },
-    "cwd": {
-      "build": "packages/utils",
-      "test": "packages/utils"
+    "native": {
+      "build": "pnpm run build",
+      "test": "pnpm run test"
+    },
+    "outputs": {
+      "build": [
+        "packages/utils/dist/**"
+      ]
+    },
+    "restores": {
+      "test": [
+        [
+          "js-mock-utils",
+          "build"
+        ]
+      ]
     },
     "steps": {
       "build": [
@@ -32,21 +42,7 @@
       "test": [
         "pnpm run test"
       ]
-    },
-    "shared": {},
-    "restores": {
-      "build": [],
-      "test": [
-        [
-          "js-mock-utils",
-          "build"
-        ]
-      ]
-    },
-    "native": {
-      "build": "pnpm run build",
-      "test": "pnpm run test"
-    },
-    "uncached": {}
-  }
+    }
+  },
+  "version": "0.0.0"
 }

@@ -7,10 +7,10 @@ use tt_cache_model::Digest;
 /// What counts as a secret: the same rules for the inputs (the generator reads the same file), the outputs and what comes from the cache.
 #[derive(Deserialize)]
 pub struct Policy {
-    dirs: Vec<String>,
-    names: Vec<String>,
-    allow: Vec<String>,
-    exts: Vec<String>,
+    pub dirs: Vec<String>,
+    pub names: Vec<String>,
+    pub allow: Vec<String>,
+    pub exts: Vec<String>,
     /// File names that are a secret only when the content matches.
     content_checked: BTreeMap<String, Pattern>,
     /// What no output may contain.
@@ -18,7 +18,7 @@ pub struct Policy {
     /// Packages that nobody can open here, but that somebody has looked at: the checksum, and what it is.
     opaque_allow: BTreeMap<String, String>,
     /// Names of files that are never in a cache key.
-    never_input: Vec<String>,
+    pub never_input: Vec<String>,
     /// For `tt-cache verify`.
     pub verify_noise: Vec<Noise>,
 }

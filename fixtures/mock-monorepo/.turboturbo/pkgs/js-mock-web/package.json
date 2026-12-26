@@ -1,49 +1,39 @@
 {
-  "name": "@tt-cache/js-mock-web",
-  "version": "0.0.0",
-  "private": true,
-  "description": "generated wrapper for js project apps/web",
   "dependencies": {
     "@tt-cache/js-mock-ui-lib": "workspace:*",
     "@tt-cache/js-mock-utils": "workspace:*"
   },
+  "description": "generated wrapper for js project apps/web",
+  "name": "@tt-cache/js-mock-web",
+  "private": true,
   "scripts": {
     "build": "\"${TT_CACHE_HOME:?run through bin/tt-cache}/bin/tt-cache\" stage ../.. run js-mock-web build",
     "bundle": "\"${TT_CACHE_HOME:?run through bin/tt-cache}/bin/tt-cache\" stage ../.. run js-mock-web bundle",
     "test": "\"${TT_CACHE_HOME:?run through bin/tt-cache}/bin/tt-cache\" stage ../.. run js-mock-web test"
   },
   "tt": {
-    "lang": "js",
-    "dir": "apps/web",
-    "outputs": {
-      "build": [],
-      "bundle": [
-        "apps/web/dist/**"
-      ],
-      "test": []
-    },
-    "modes": {
-      "build": "inplace",
-      "bundle": "inplace",
-      "test": "inplace"
-    },
     "cwd": {
       "build": "apps/web",
       "bundle": "apps/web",
       "test": "apps/web"
     },
-    "steps": {
-      "build": [
-        "pnpm run build"
-      ],
+    "dir": "apps/web",
+    "lang": "js",
+    "modes": {
+      "build": "inplace",
+      "bundle": "inplace",
+      "test": "inplace"
+    },
+    "native": {
+      "build": "pnpm run build",
+      "bundle": "pnpm run bundle",
+      "test": "pnpm run test"
+    },
+    "outputs": {
       "bundle": [
-        "pnpm run bundle"
-      ],
-      "test": [
-        "pnpm run test"
+        "apps/web/dist/**"
       ]
     },
-    "shared": {},
     "restores": {
       "build": [
         [
@@ -80,11 +70,17 @@
         ]
       ]
     },
-    "native": {
-      "build": "pnpm run build",
-      "bundle": "pnpm run bundle",
-      "test": "pnpm run test"
-    },
-    "uncached": {}
-  }
+    "steps": {
+      "build": [
+        "pnpm run build"
+      ],
+      "bundle": [
+        "pnpm run bundle"
+      ],
+      "test": [
+        "pnpm run test"
+      ]
+    }
+  },
+  "version": "0.0.0"
 }

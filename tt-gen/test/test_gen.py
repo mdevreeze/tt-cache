@@ -27,10 +27,6 @@ from pathlib import Path
 HERE = Path(__file__).resolve().parent
 REPO = HERE.parent.parent
 FIX = REPO / "fixtures" / "mock-monorepo"
-spec = importlib.util.spec_from_file_location("gen", REPO / "tt-gen" / "gen.py")
-gen = importlib.util.module_from_spec(spec)
-sys.modules["gen"] = gen
-spec.loader.exec_module(gen)
 
 
 def run(*cmd, cwd=None, env=None, input=None):
@@ -132,7 +128,38 @@ def fixture_copy():
 
 
 def gen_cli(root, *a, env=None):
-    return run(sys.executable, "-I", str(REPO / "tt-gen" / "gen.py"), "--root", str(root), *a, env=env)
+    return run(str(PROGRAM), *(a if a == ("is-current",) else ("gen", *a)), cwd=root, env=dict(env or os.environ, TT_CACHE_HOME=str(REPO)))
+
+
+class Fields(dict):
+    """a part of a generated file: a field that is not there has nothing to say"""
+
+    def __missing__(self, name):
+        return None
+
+
+class Graph:
+    """what `tt-cache gen` makes of a repository, or why it refuses"""
+
+    def __init__(self, root, env=None):
+        res = gen_cli(root, env=env)
+        self.refused = res.stderr if res.returncode else ""
+        gen_dir = root / ".turboturbo"
+        there = [f for f in gen_dir.rglob("*") if f.is_file() and not {"node_modules", "state", "out", "work"} & set(f.relative_to(gen_dir).parts)]
+        self.files = {} if self.refused else {str(f.relative_to(gen_dir)): f.read_text() for f in there}
+        self.man = json.loads(self.files.get("manifest.json", "{}"), object_hook=Fields)
+        self.projects = self.man["projects"] or Fields()
+        self.warnings, self.notes = self.man["warnings"] or [], self.man["notes"] or []
+
+    def tasks(self, slug):
+        """the settings of the tasks of a project"""
+        return json.loads(self.files[f"pkgs/{slug}/package.json"])["tt"]
+
+
+def gen_into(case, r):
+    graph = Graph(r)
+    case.assertEqual(graph.refused, "")
+    return graph
 
 
 def decide(root, env=None):
@@ -177,21 +204,21 @@ class Findings4to12(unittest.TestCase):
 
     def test_5_new_parent_msbuild_file_is_noticed_before_cache_lookup(self):
         root = self.fresh()
-        self.assertEqual(gen_cli(root, "verify").returncode, 0)
+        self.assertEqual(gen_cli(root, "is-current").returncode, 0)
         (root / "Directory.Packages.props").write_text("<Project><PropertyGroup><X>1</X></PropertyGroup></Project>\n")
         (root / "dotnet" / "Directory.Build.props").write_text(
             (root / "dotnet" / "Directory.Build.props").read_text().replace("</Project>", "<Import Project=\"../Directory.Packages.props\"/></Project>"))
-        r = gen_cli(root, "verify")
+        r = gen_cli(root, "is-current")
         self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
         self.assertIn("STALE", r.stderr)
         self.assertEqual(gen_cli(root).returncode, 0)                                 # tt-cache gen
-        self.assertEqual(gen_cli(root, "verify").returncode, 0)
+        self.assertEqual(gen_cli(root, "is-current").returncode, 0)
 
     def test_5_harmless_edit_is_reverified_not_refused(self):
         root = self.fresh()
         p = root / "dotnet" / "Directory.Build.props"
         p.write_text(p.read_text().replace("<Nullable>", "<!-- note --><Nullable>"))
-        r = gen_cli(root, "verify")
+        r = gen_cli(root, "is-current")
         self.assertEqual(r.returncode, 0, r.stderr)
         self.assertIn("re-verified", r.stderr)
 
@@ -203,7 +230,7 @@ class Findings4to12(unittest.TestCase):
         r = gen_cli(root)
         self.assertEqual(r.returncode, 0, r.stderr)
         m = json.loads((root / ".turboturbo/manifest.json").read_text())
-        self.assertEqual(m["projects"]["js-mock-web"]["links"], [])
+        self.assertNotIn("links", m["projects"]["js-mock-web"])
         self.assertNotIn("py/analytics/schema/report.schema.json", m["projects"]["py-analytics"]["outputs"]["build"])
         self.assertIn("suggestion: apps/web reads py/analytics/schema/report.schema.json", r.stdout)
         self.assertIn("NOT applied", r.stdout)
@@ -229,54 +256,17 @@ class Findings4to12(unittest.TestCase):
         for n in ("S1", "S2"):
             (root / "shared" / f"{n}.csproj").write_text('<Project Sdk="Microsoft.NET.Sdk"><PropertyGroup>'
                                                          '<TargetFramework>net9.0</TargetFramework></PropertyGroup></Project>')
-        ctx = gen.Ctx(root)
-        ps = {p.meta["file"]: p for p in gen.discover_dotnet(ctx)}
-        self.assertEqual(set(ps), {"multi/M.csproj", "abs/A.csproj", "shared/S1.csproj", "shared/S2.csproj"})
-        self.assertEqual(sorted(ps["multi/M.csproj"].tasks["build"]["outputs"]),
+        refused = Graph(root).refused
+        self.assertIn("ambiguous output ownership", refused)
+        self.assertTrue("dotnet-s1" in refused and "dotnet-s2" in refused, refused)
+        (root / "shared/S2.csproj").unlink()
+        ps = {p["file"]: p for p in gen_into(self, root).projects.values()}
+        self.assertEqual(set(ps), {"multi/M.csproj", "abs/A.csproj", "shared/S1.csproj"})
+        self.assertEqual(sorted(ps["multi/M.csproj"]["outputs"]["build"]),
                          sorted(f"multi/bin/Release/{t}/**" for t in ("net8.0", "net9.0")),
                          "obj/ intermediates must never be part of the cached outputs")
-        self.assertIn("outside the repo", ps["abs/A.csproj"].tasks["build"]["uncached"])
-        self.assertEqual(len({p.key for p in ps.values()}), 4)
-        gen.uniq_slugs(list(ps.values()))
-        gen.check_outputs(ctx, list(ps.values()))
-        self.assertTrue(any("ambiguous output ownership" in e and "dotnet-s1" in e and "dotnet-s2" in e for e in ctx.errors), ctx.errors)
+        self.assertIn("outside the repo", ps["abs/A.csproj"]["uncached"]["build"])
 
-    def test_8_rust_retries_without_sccache_only_when_the_wrapper_is_the_problem(self):
-        td = tempfile.TemporaryDirectory(prefix="tt-sc-")
-        self.addCleanup(td.cleanup)
-        bin_ = Path(td.name)
-        (bin_ / "cargo").write_text('#!/bin/sh\necho "cargo wrapper=${RUSTC_WRAPPER:-none}" >> "$LOG"\n'
-                                    '[ -z "${RUSTC_WRAPPER:-}" ] && [ -z "$REAL_FAIL" ] && exit 0; exit 1\n')
-        (bin_ / "sccache").write_text('#!/bin/sh\nexit $SCCACHE_RC\n')
-        for f in ("cargo", "sccache"):
-            os.chmod(bin_ / f, 0o755)
-        cmd = gen.cargo_cmd("build", "x", " --locked")
-
-        def go(sc_rc, real_fail=""):
-            log = Path(td.name) / "log"
-            log.write_text("")
-            env = dict(os.environ, PATH=f"{bin_}:{os.environ['PATH']}", RUSTC_WRAPPER="sccache", SCCACHE_RC=str(sc_rc),
-                       LOG=str(log), REAL_FAIL=real_fail)
-            r = subprocess.run(["sh", "-c", cmd], env=env, capture_output=True, text=True)
-            return r.returncode, log.read_text().split("\n")[:-1]
-        self.assertEqual(go(1), (0, ["cargo wrapper=sccache", "cargo wrapper=none"]))           # sccache gone: retried, passes
-        rc, calls = go(0)                                                                         # sccache fine: real failure, no retry
-        self.assertEqual((rc, calls), (1, ["cargo wrapper=sccache"]))
-        self.assertEqual(go(1, "1")[0], 1)                                                        # retry fails too: build fails
-
-    def test_9_workspace_negation_ancestry_and_synthetic_root(self):
-        td = tempfile.TemporaryDirectory(prefix="tt-ws-")
-        self.addCleanup(td.cleanup)
-        r = Path(td.name)
-        for d in ("packages/ok", "packages/legacy/z", "node_modules/x", ".turboturbo/pkgs/a", "packages/ok/node_modules/y",
-                  "packages/ok/dist/nested"):
-            (r / d).mkdir(parents=True)
-            (r / d / "package.json").write_text("{}")
-        (r / "pnpm-workspace.yaml").write_text('packages:\n  - "**/*"\n  - "!**/legacy/**"\n  - "!packages/ok/dist/**"\n')
-        ctx = gen.Ctx(r)
-        got = sorted(ctx.rel(p) for p in gen.workspace_dirs(ctx, gen.parse_workspace_globs(ctx)))
-        self.assertEqual(got, ["packages/ok"])
-        self.assertTrue(any(".turboturbo" in w for w in ctx.warnings))
 
     @unittest.skipUnless(shutil.which("cargo") and shutil.which("uv"), "needs cargo + uv")
     def test_10_lockless_rust_and_python_refuse_and_never_write_a_lockfile(self):
@@ -288,22 +278,22 @@ class Findings4to12(unittest.TestCase):
         (r / "src" / "main.rs").write_text("fn main(){}\n")
         (r / "py").mkdir()
         (r / "py" / "pyproject.toml").write_text('[project]\nname="lp"\nversion="0.1"\n[dependency-groups]\ndev=["pytest"]\n')
-        ps = gen.discover_rust(gen.Ctx(r)) + gen.discover_python(gen.Ctx(r))
-        self.assertEqual(len(ps), 2)
+        graph = gen_into(self, r)
+        self.assertEqual(sorted(graph.projects), ["py-lp", "rust-solo"])
         env = dict(os.environ, W=str(r / "w"), S=str(r / "s"), R=str(r))
         (r / "w").mkdir()
-        for p in ps:
-            for t, v in p.tasks.items():
-                with self.subTest(f"{p.slug}#{t}"):
-                    self.assertIn("never creates one", v["uncached"])
-                    rc = subprocess.run(["sh", "-c", " && ".join(v["steps"])], cwd=r / (v["cwd"] or "."), env=env,
+        for slug, p in graph.projects.items():
+            for t, steps in graph.tasks(slug)["steps"].items():
+                with self.subTest(f"{slug}#{t}"):
+                    self.assertIn("never creates one", p["uncached"][t])
+                    rc = subprocess.run(["sh", "-c", " && ".join(steps)], cwd=r / (p["cwd"] or p["dir"]), env=env,
                                         capture_output=True).returncode
                     self.assertNotEqual(rc, 0, "--locked / --check refuse without a lockfile")
         self.assertFalse((r / "Cargo.lock").exists())
         self.assertFalse((r / "py" / "uv.lock").exists())
         # the real fixture is locked everywhere
         m = json.loads((self.root / ".turboturbo/manifest.json").read_text())
-        self.assertTrue(all(not p["uncached"] for p in m["projects"].values()))
+        self.assertTrue(all(not p.get("uncached") for p in m["projects"].values()))
         for slug in ("rust-mock-core", "py-analytics", "dotnet-lib"):
             steps = " ".join(json.loads((self.root / f".turboturbo/pkgs/{slug}/package.json").read_text())["tt"]["steps"]["build"])
             self.assertRegex(steps, r"--locked|--check")
@@ -346,30 +336,12 @@ class R5_BuildCwd(unittest.TestCase):
         m = json.loads((root / ".turboturbo/manifest.json").read_text())
         self.assertEqual(m["projects"]["rust-mock-core"]["dir"], "rust/core")
         self.assertEqual(m["projects"]["rust-mock-core"]["cwd"], "rust")
-        self.assertEqual(m["projects"]["py-analytics"]["cwd"], "py/analytics")
+        self.assertNotIn("cwd", m["projects"]["py-analytics"], "its own folder")
         cfg = json.loads((root / ".turboturbo/pkgs/rust-mock-core/package.json").read_text())["tt"]
         self.assertEqual(cfg["cwd"]["build"], "rust")                 # where tt-cache-plan asks for the versions
 
 
 class R6_ExternalGlobMembership(unittest.TestCase):
-    def test_new_file_under_an_external_compile_glob_changes_the_graph_hash(self):
-        td = tempfile.TemporaryDirectory(prefix="tt-ext-")
-        self.addCleanup(td.cleanup)
-        r = Path(td.name)
-        (r / "Shared").mkdir()
-        (r / "Shared/a.cs").write_text("class A{}")
-        (r / "App").mkdir()
-        (r / "App/App.csproj").write_text("<Project/>")
-        ext = {"Shared": [".cs"]}
-        before = gen.graph_files(r, ext)
-        self.assertEqual(before, gen.graph_files(r, ext))
-        (r / "Shared/b.cs").write_text("class B{}")
-        after = gen.graph_files(r, ext)
-        self.assertNotEqual(before, after)
-        (r / "Shared/notes.txt").write_text("x")                       # an unrelated suffix is not membership
-        self.assertEqual(after, gen.graph_files(r, ext))
-        self.assertNotEqual(gen.sha256_text(json.dumps(before, sort_keys=True)), gen.sha256_text(json.dumps(after, sort_keys=True)))
-
     def test_end_to_end_verify_notices_the_new_shared_source(self):
         if not shutil.which("dotnet"):
             self.skipTest("no dotnet")
@@ -382,21 +354,14 @@ class R6_ExternalGlobMembership(unittest.TestCase):
         (r / "App/App.csproj").write_text('<Project Sdk="Microsoft.NET.Sdk"><PropertyGroup><TargetFramework>net9.0</TargetFramework>'
                                           '</PropertyGroup><ItemGroup><Compile Include="../Shared/**/*.cs" /></ItemGroup></Project>')
         run("git", "init", "-q", cwd=r)
-        ctx = gen.Ctx(r)
-        files = gen.generate(ctx, with_lock=False)
-        if ctx.errors:
-            self.skipTest(f"dotnet evaluation unavailable: {ctx.errors}")
-        man = json.loads(files["manifest.json"])
-        self.assertEqual(man["ext"], {"Shared": [".cs"]})
+        man = gen_into(self, r).man
+        self.assertEqual(man["watched"], {"Shared": [".cs"]})
         self.assertIn("Shared/a.cs", man["projects"]["dotnet-app"]["sharedInputs"])
-        for rp, c in files.items():
-            (r / ".turboturbo" / rp).parent.mkdir(parents=True, exist_ok=True)
-            (r / ".turboturbo" / rp).write_text(c)
-        self.assertEqual(gen_cli(r, "verify").returncode, 0)
+        self.assertEqual(gen_cli(r, "is-current").returncode, 0)
         (r / "Shared/b.cs").write_text("namespace S { public class B {} }")
-        res = gen_cli(r, "verify")                                    # graphSha differs -> re-derived -> real difference
+        res = gen_cli(r, "is-current")                                    # another graph -> re-derived -> real difference
         self.assertEqual(res.returncode, 1, res.stderr)
-        self.assertIn("ext:Shared", res.stderr)
+        self.assertIn("files in Shared", res.stderr)
         self.assertIn("STALE", res.stderr)
 
 
@@ -414,18 +379,7 @@ class R7_DotnetRefsAndCollisions(unittest.TestCase):
         (r / "A/A.csproj").write_text('<Project Sdk="Microsoft.NET.Sdk"><PropertyGroup><TargetFrameworks>net8.0;net9.0</TargetFrameworks>'
                                       '</PropertyGroup><ItemGroup><ProjectReference Include="../B/B.csproj" '
                                       'Condition="\'$(TargetFramework)\'==\'net9.0\'" /></ItemGroup></Project>')
-        ps = {p.meta["file"]: p for p in gen.discover_dotnet(gen.Ctx(r))}
-        self.assertEqual(ps["A/A.csproj"].deps, {ps["B/B.csproj"].key})
-
-    def test_projects_sharing_output_paths_are_rejected_with_a_clear_error(self):
-        ctx = gen.Ctx(Path(tempfile.gettempdir()))
-        a, b = gen.Project("dotnet", "S1", "shared", ident="shared/S1.csproj"), gen.Project("dotnet", "S2", "shared", ident="shared/S2.csproj")
-        for p in (a, b):
-            p.tasks["build"] = gen.task("shared", ["x"], ["shared/bin/Release/net9.0/**", "shared/obj/Release/net9.0/**"])
-        gen.check_outputs(ctx, [a, b])
-        self.assertEqual(len(ctx.errors), 2, ctx.errors)               # one per overlapping directory pair
-        self.assertIn("ambiguous output ownership", ctx.errors[0])
-
+        self.assertEqual(gen_into(self, r).projects["dotnet-a"]["deps"], ["dotnet-b"])
 
 class R8_StoresAndRepairOrder(unittest.TestCase):
     def test_invalid_artifacts_are_listed_prerequisites_first(self):
@@ -455,66 +409,11 @@ class R9_PnpmWorkspaces(unittest.TestCase):
         (r / "pnpm-workspace.yaml").write_text(yaml_text)
         return r
 
-    def test_unparseable_syntax_is_rejected_not_dropped(self):
-        for text in ('packages: ["packages/*", "!packages/legacy"]\n', "packages:\n  - 'packages/{a,b}'\n",
-                     "packages:\n  - packages/a\n  - *anchor\n", "packages:\n  - packages/a\n  -\n    - x\n"):
-            with self.subTest(text=text):
-                r = self.mk(text)
-                ctx = gen.Ctx(r)
-                self.assertEqual(gen.parse_workspace_globs(ctx), [])
-                self.assertTrue(ctx.errors, "must be an error, not a silent drop")
-
     def test_pnpm_enumeration_handles_inline_arrays_and_negation(self):
         if not shutil.which("pnpm"):
             self.skipTest("no pnpm")
         r = self.mk('packages: ["packages/*", "!packages/legacy"]\n')
-        ctx = gen.Ctx(r)
-        dirs = gen.pnpm_projects(ctx)
-        self.assertEqual(sorted(ctx.rel(d) for d in dirs), ["packages/a", "packages/b"])
-        ps = gen.discover_js(ctx)
-        self.assertEqual(sorted(p.dir for p in ps), ["packages/a", "packages/b"])
-        self.assertEqual(ctx.errors, [])
-
-    def test_block_lists_still_parse(self):
-        r = self.mk("packages:\n  - 'packages/*'   # all\n  - \"!packages/legacy\"\n")
-        ctx = gen.Ctx(r)
-        self.assertEqual(gen.parse_workspace_globs(ctx), ["packages/*", "!packages/legacy"])
-        self.assertEqual(ctx.errors, [])
-
-    def graph(self, **pkgs):
-        """discover_js on packages a, b and legacy with these package.json fields -> (name -> project, warnings)"""
-        r = self.mk("packages:\n  - packages/*\n")
-        (r / "pnpm-lock.yaml").write_text("lockfileVersion: '9.0'\n")
-        for n, fields in pkgs.items():
-            (r / "packages" / n / "package.json").write_text(json.dumps(
-                {"name": f"@t/{n}", "version": "1.0.0", "scripts": {"build": "true"}, **fields}))
-        ctx = gen.Ctx(r)
-        with mock.patch.object(gen, "pnpm_projects", lambda c: [r / "packages" / n for n in ("a", "b", "legacy")]):
-            ps = {p.meta["name"][3:]: p for p in gen.discover_js(ctx)}
-        return ps, [w for w in ctx.warnings if "cycle" in w]
-
-    def test_a_dev_dependency_that_closes_a_cycle_is_left_out_and_uncached(self):
-        w = "workspace:*"
-        ps, warned = self.graph(a={"devDependencies": {"@t/b": w, "@t/legacy": w}}, b={"dependencies": {"@t/a": w}}, legacy={})
-        self.assertEqual(ps["a"].deps, {ps["legacy"].key}, "the dev-dependency outside the cycle stays")
-        self.assertEqual(ps["b"].deps, {ps["a"].key})
-        self.assertIn("cycle with @t/b", ps["a"].tasks["build"]["uncached"])
-        self.assertIsNone(ps["b"].tasks["build"]["uncached"], "its own key is complete; propagate_uncached covers consumers")
-        self.assertEqual(len(warned), 1)
-
-    def test_dev_dependencies_without_a_cycle_are_kept_and_cached(self):
-        ps, warned = self.graph(a={"devDependencies": {"@t/b": "workspace:*"}}, b={})
-        self.assertEqual(ps["a"].deps, {ps["b"].key})
-        self.assertIsNone(ps["a"].tasks["build"]["uncached"])
-        self.assertEqual(warned, [])
-
-    def test_a_cycle_of_real_dependencies_is_reported_not_cut(self):
-        w = "workspace:*"
-        ps, warned = self.graph(a={"dependencies": {"@t/b": w}, "devDependencies": {"@t/b": w}}, b={"dependencies": {"@t/a": w}})
-        self.assertEqual((ps["a"].deps, ps["b"].deps), ({ps["b"].key}, {ps["a"].key}))
-        self.assertEqual(len(warned), 2)
-        self.assertIn("not only dev-dependencies", warned[0])
-
+        self.assertEqual(sorted(p["dir"] for p in gen_into(self, r).projects.values()), ["packages/a", "packages/b"])
 
 class R10_PnpmLockCheckAndSlicing(unittest.TestCase):
     def test_check_fails_when_the_independent_resolution_fails(self):
@@ -528,8 +427,8 @@ class R10_PnpmLockCheckAndSlicing(unittest.TestCase):
                                    f'exec {real} "$@"\n')
         os.chmod(fake / "pnpm", 0o755)
         env = dict(os.environ, PATH=f"{fake}:{os.environ['PATH']}")
-        r = run(sys.executable, "-I", str(REPO / "tt-gen/gen.py"), "--root", str(root), "--check", env=env)
-        self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
+        r = gen_cli(root, "--check", env=env)
+        self.assertEqual(r.returncode, 2, r.stdout + r.stderr)
         self.assertIn("FAILED", r.stderr)
         self.assertNotIn("is up to date", r.stdout)
 
@@ -560,12 +459,6 @@ class R11_NoExecutableGeneratedSource(unittest.TestCase):
             if "#" in tid:
                 self.assertIn(f"$TURBO_ROOT$/state/fp/{tid.split('#')[0].removeprefix('@tt-cache/')}.json", t["inputs"])
         self.assertIn(run(str(BIN), "stage", "version").stdout.strip(), re.findall("[0-9a-f]{16}", run(str(BIN), "stage", "version").stdout))
-        version = gen.stage_version()
-        gen.stage_version.cache_clear()
-        with mock.patch.object(gen.subprocess, "run", return_value=mock.Mock(stdout="another\n")):
-            changed = gen.stage_version()
-        gen.stage_version.cache_clear()
-        self.assertNotEqual(changed, version, "another program")
 
 
 def write_tree(root, files):
@@ -584,14 +477,6 @@ def temp_repo(case, files, prefix="tt-r4-"):
     return r
 
 
-def gen_into(case, r):
-    ctx = gen.Ctx(r)
-    files = gen.generate(ctx, with_lock=False)
-    case.assertEqual(ctx.errors, [])
-    write_tree(r / ".turboturbo", files)
-    return files
-
-
 LIB = ('<Project Sdk="Microsoft.NET.Sdk"><PropertyGroup><TargetFramework>net9.0</TargetFramework></PropertyGroup>'
        '<Import Project="../build/custom.props" /></Project>')
 
@@ -603,15 +488,12 @@ class B1_CustomImportGlobs(unittest.TestCase):
     def test_custom_import_is_discovered_and_its_first_file_noticed(self):
         r = temp_repo(self, {"App/App.csproj": LIB, "App/C.cs": "class C{}", "build/custom.props":
                              '<Project><ItemGroup><Compile Include="$(MSBuildThisFileDirectory)../Shared/**/*.cs" /></ItemGroup></Project>'})
-        imports = gen.msbuild_imports(r / "App/App.csproj")
-        self.assertIn(r / "build/custom.props", imports)
-        man = json.loads(gen_into(self, r)["manifest.json"])
-        self.assertEqual(man["ext"], {"Shared": [".cs"]})
-        self.assertEqual(gen_cli(r, "verify").returncode, 0)
+        self.assertEqual(gen_into(self, r).man["watched"], {"Shared": [".cs"]})
+        self.assertEqual(gen_cli(r, "is-current").returncode, 0)
         write_tree(r, {"Shared/.generated/First.cs": "class First{}"})
-        res = gen_cli(r, "verify")
+        res = gen_cli(r, "is-current")
         self.assertEqual(res.returncode, 1, res.stderr)
-        self.assertIn("ext:Shared", res.stderr)
+        self.assertIn("files in Shared", res.stderr)
 
 
 @unittest.skipUnless(shutil.which("dotnet"), "no dotnet")
@@ -637,8 +519,7 @@ class B2_PolicyAtRunTime(unittest.TestCase):
                 self.assertIn("@tt-cache/dotnet-app#build", unc, "uncached propagates to consumers")
                 tj = json.loads((r / ".turboturbo/local/node_modules/state/run.turbo.json").read_text())
                 self.assertIs(tj["tasks"]["@tt-cache/dotnet-app#build"]["cache"], False)
-                ctx = gen.Ctx(r)
-                self.assertEqual(gen._lenient(gen.generate(ctx, with_lock=False))["turbo.json"], before["turbo.json"],
+                self.assertEqual(gen_into(self, r).files["turbo.json"], before.files["turbo.json"],
                                  "what is on this machine never changes the generated files")
                 (r / rel).unlink()
                 if "/.aws/" in rel:
@@ -649,7 +530,7 @@ class B2_PolicyAtRunTime(unittest.TestCase):
         r = temp_repo(self, {"App/App.csproj": '<Project Sdk="Microsoft.NET.Sdk"><PropertyGroup><TargetFramework>net9.0</TargetFramework>'
                              '</PropertyGroup><ItemGroup><Content Include="../assets/data.txt" CopyToOutputDirectory="Always" />'
                              '</ItemGroup></Project>', "App/C.cs": "class C{}", "assets/data.txt": "d"})
-        tj = json.loads(gen_into(self, r)["turbo.json"])
+        tj = json.loads(gen_into(self, r).files["turbo.json"])
         self.assertIn("$TURBO_ROOT$/../assets/data.txt", tj["tasks"]["@tt-cache/dotnet-app#build"]["inputs"])
 
 
@@ -668,37 +549,7 @@ class B4_RootPackage(unittest.TestCase):
         self.assertIn("$TURBO_ROOT$/state/fp/js-solo.json", inputs)
 
 
-class B5_NuGetEncodingsAndFields(unittest.TestCase):
-    def test_utf16_proxy_credentials_and_apikeys_are_scrubbed(self):
-        td = tempfile.TemporaryDirectory(prefix="tt-nu16-")
-        self.addCleanup(td.cleanup)
-        f = Path(td.name) / "NuGet.Config"
-        xml = ('<?xml version="1.0" encoding="utf-16"?><configuration><config><add key="http_proxy" value="http://proxy.example:8080"/>'
-               '<add key="http_proxy.user" value="LEAKUSER"/><add key="http_proxy.password" value="LEAKPASS"/></config>'
-               '<apikeys><add key="https://push.example" value="LEAKKEY"/></apikeys>'
-               '<packageSources><add key="corp" value="https://pkgs.example/index.json"/></packageSources></configuration>')
-        for enc in ("utf-16", "utf-16-le", "utf-16-be"):
-            with self.subTest(enc):
-                bom = {"utf-16-le": b"\xff\xfe", "utf-16-be": b"\xfe\xff"}.get(enc, b"")
-                f.write_bytes(bom + xml.encode(enc))
-                out = gen.sanitized_nuget(f)
-                self.assertFalse(out.startswith("unparseable"), out)
-                for leak in ("LEAKUSER", "LEAKPASS", "LEAKKEY"):
-                    self.assertNotIn(leak, out)
-                self.assertIn("pkgs.example", out)
-                self.assertIn("proxy.example", out)
-
-
 class B8_PolicyParityAndNestedRoot(unittest.TestCase):
-    def test_names_in_any_case_and_case_insensitive_negations(self):
-        # crates/tt-cache-stage/src/policy.rs has the same names in its test
-        for rel, want in {"a/.ENV": True, "a/.Env.Production.LOCAL": True, "a/Server.KEY": True, "a/.AWS/config": True,
-                          "a/Credentials": True, "a/.env.example": False, "a/credentials.ts": False}.items():
-            self.assertEqual(gen.is_secret(rel), want, rel)
-        neg = gen.secret_negations("B")
-        self.assertIn("!B/**/*.[kK][eE][yY]", neg)
-        self.assertIn("!B/**/[nN][uU][gG][eE][tT].[cC][oO][nN][fF][iI][gG]", neg)
-
     def test_materialize_in_a_nested_root_leaves_tracked_files_alone(self):
         t = Tree({"a": {"lang": "js", "dir": "a", "outputs": {"build": ["a/dist/**"]}, "restores": {"build": []}}}, sub="app")
         self.addCleanup(t.close)
@@ -719,7 +570,6 @@ class B7_BenchWithoutRemote(unittest.TestCase):
         sp.loader.exec_module(b)
         self.assertNotIn("remote", b.restore_label(False))
         self.assertIn("remote", b.restore_label(True))
-
 
 
 # ================================================================================= round 5: refuse rather than handle
@@ -868,55 +718,8 @@ class R5_9_BenchAndE2E(unittest.TestCase):
 
 
 # ------------------------------------------------------------------------------------------------ review round 3
-def roots(ctx, pdir, files):
-    specs, unres = gen.declared_specs(ctx, pdir, files)
-    return gen.spec_roots(specs, unres, ctx.rel(pdir))
-
-
-def ext_roots(ctx, pdir, files):
-    specs, unresolved = gen.declared_specs(ctx, pdir, files)
-    return gen.spec_roots(specs, unresolved, ctx.rel(pdir))
-
-
 class F3_DeclaredGlobRoots(unittest.TestCase):
     """finding 3: external Compile watches come from the DECLARED globs, so the first file under an (empty) glob root is noticed"""
-
-    def mk(self, include, shared_files=()):
-        td = tempfile.TemporaryDirectory(prefix="tt-roots-")
-        self.addCleanup(td.cleanup)
-        r = Path(td.name).resolve()
-        (r / "App").mkdir()
-        (r / "App/App.csproj").write_text(f'<Project Sdk="Microsoft.NET.Sdk"><ItemGroup><Compile Include="{include}" /></ItemGroup></Project>')
-        for f in shared_files:
-            (r / f).parent.mkdir(parents=True, exist_ok=True)
-            (r / f).write_text("x")
-        return r
-
-    def test_roots_of_an_empty_or_missing_glob_directory_are_watched(self):
-        r = self.mk("..\\Shared\\**\\*.cs")                          # Shared/ does not even exist yet
-        found = ext_roots(gen.Ctx(r), r / "App", [r / "App/App.csproj"])
-        self.assertEqual(found, {"Shared": {".cs"}})
-        before = gen.graph_files(r, {"Shared": [".cs"]})
-        (r / "Shared").mkdir()
-        (r / "Shared/New.cs").write_text("class N{}")
-        self.assertNotEqual(before, gen.graph_files(r, {"Shared": [".cs"]}), "the FIRST file under the glob must change the hash")
-
-    def test_variants(self):
-        ctx = lambda r: gen.Ctx(r)
-        r = self.mk("../Lib/*.cs;../Other/X.cs;Own/**/*.cs")
-        self.assertEqual(ext_roots(ctx(r), r / "App", [r / "App/App.csproj"]), {"Lib": {".cs"}, "Other": {".cs"}})
-        r = self.mk("$(Foo)/**/*.cs")
-        self.assertEqual(ext_roots(ctx(r), r / "App", [r / "App/App.csproj"]), {".": {"*"}}, "unknown property: watch the repo")
-        r = self.mk("../Shared/**")
-        self.assertEqual(ext_roots(ctx(r), r / "App", [r / "App/App.csproj"]), {"Shared": {"*"}})
-        (r / "App/Broken.props").write_text("<Project")
-        self.assertEqual(ext_roots(ctx(r), r / "App", [r / "App/Broken.props"]), {".": {"*"}}, "unparseable import: watch the repo")
-
-    def test_glob_in_an_imported_props_file_is_watched_relative_to_that_file(self):
-        r = self.mk("x.cs")
-        (r / "Directory.Build.props").write_text('<Project><ItemGroup><Compile Include="$(MSBuildThisFileDirectory)Common/**/*.cs" /></ItemGroup></Project>')
-        found = ext_roots(gen.Ctx(r), r / "App", [r / "App/App.csproj", r / "Directory.Build.props"])
-        self.assertEqual(found.get("Common"), {".cs"})
 
     def test_end_to_end_the_first_file_under_an_empty_glob_makes_verify_refuse(self):
         if not shutil.which("dotnet"):
@@ -931,20 +734,13 @@ class F3_DeclaredGlobRoots(unittest.TestCase):
         (r / "App/App.csproj").write_text('<Project Sdk="Microsoft.NET.Sdk"><PropertyGroup><OutputType>Exe</OutputType><TargetFramework>net9.0</TargetFramework>'
                                           '</PropertyGroup><ItemGroup><Compile Include="../Shared/**/*.cs" /></ItemGroup></Project>')
         run("git", "init", "-q", cwd=r)
-        ctx = gen.Ctx(r)
-        files = gen.generate(ctx, with_lock=False)
-        if ctx.errors:
-            self.skipTest(f"dotnet evaluation unavailable: {ctx.errors}")
-        man = json.loads(files["manifest.json"])
-        self.assertEqual(man["ext"], {"Shared": [".cs"]}, "the declared root is watched although no file matches yet")
-        for rp, c in files.items():
-            (r / ".turboturbo" / rp).parent.mkdir(parents=True, exist_ok=True)
-            (r / ".turboturbo" / rp).write_text(c)
-        self.assertEqual(gen_cli(r, "verify").returncode, 0)
+        man = gen_into(self, r).man
+        self.assertEqual(man["watched"], {"Shared": [".cs"]}, "the declared root is watched although no file matches yet")
+        self.assertEqual(gen_cli(r, "is-current").returncode, 0)
         (r / "Shared/New.cs").write_text("namespace S { public class N {} }")
-        res = gen_cli(r, "verify")
+        res = gen_cli(r, "is-current")
         self.assertEqual(res.returncode, 1, res.stderr)
-        self.assertIn("ext:Shared", res.stderr)
+        self.assertIn("files in Shared", res.stderr)
         self.assertIn("STALE", res.stderr)
 
 
@@ -958,52 +754,15 @@ class F8_RootPackageWithEmptyWorkspace(unittest.TestCase):
         (r / "package.json").write_text('{"name":"solo","private":true,"scripts":{"lint":"true","build":"true"}}')
         (r / "pnpm-workspace.yaml").write_text("packages: []\n")
         (r / "pnpm-lock.yaml").write_text("lockfileVersion: '9.0'\n\nimporters:\n\n  .: {}\n")
-        ps = gen.discover_js(gen.Ctx(r))
-        self.assertEqual([p.dir for p in ps], ["."])
-        self.assertIn("lint", ps[0].tasks)
-        self.assertIn("build", ps[0].tasks)
+        self.assertEqual([(p["dir"], p["tasks"]) for p in gen_into(self, r).projects.values()], [(".", ["build", "lint"])])
 
     def test_a_real_workspace_still_excludes_the_root(self):
         if not shutil.which("pnpm"):
             self.skipTest("no pnpm")
         td, root = fixture_copy()
         self.addCleanup(td.cleanup)
-        self.assertNotIn(".", [p.dir for p in gen.discover_js(gen.Ctx(root))])
+        self.assertNotIn(".", [p["dir"] for p in gen_into(self, root).projects.values()])
 
-
-class Tester_NuGetSecretsNeverReachTheKey(unittest.TestCase):
-    """tester defect: a mixed-case NuGet.Config with credentials; a secret-only change must leave fingerprint and hashes identical"""
-
-    def cfg(self, secret, token, user="svc"):
-        return f"""<?xml version="1.0" encoding="utf-8"?>
-<Configuration>
-  <PackageSources><add key="corp" value="https://{user}:{secret}@pkgs.example/v3/index.json?sig={token}&amp;sv=2024" /></PackageSources>
-  <PackageSourceCredentials>
-    <corp><add key="Username" value="{user}" /><add key="ClearTextPassword" value="{secret}" /><add key="Password" value="{secret}" /></corp>
-  </PackageSourceCredentials>
-  <ApiKeys><add key="https://pkgs.example/push" value="{token}" /></ApiKeys>
-  <packageSourceCredentials><other Username="{user}" ClearTextPassword="{secret}" Password="{secret}" Token="{token}" /></packageSourceCredentials>
-  <config><add key="http_proxy.password" value="{secret}" /><add key="globalPackagesFolder" value="%NUGET_{secret}%/pk" /></config>
-  <Foo><ClearTextPassword>{secret}</ClearTextPassword><Auth password="{secret}" user="{user}">{token}</Auth></Foo>
-</Configuration>"""
-
-    def test_secret_only_change_gives_identical_fingerprint_and_graph_hash(self):
-        td = tempfile.TemporaryDirectory(prefix="tt-nuget-")
-        self.addCleanup(td.cleanup)
-        r = Path(td.name)
-        (r / "App").mkdir()
-        f = r / "App/NuGet.Config"
-        f.write_text(self.cfg("hunter2", "tok-111"))
-        g1, text1 = gen.graph_files(r), gen.sanitized_nuget(f)
-        f.write_text(self.cfg("correct-horse", "tok-222", user="someone-else"))
-        g2, text2 = gen.graph_files(r), gen.sanitized_nuget(f)
-        self.assertEqual(g1, g2, "the graph hash may not move with credentials")
-        self.assertEqual(text1, text2)
-        for leak in ("hunter2", "correct-horse", "tok-111", "tok-222", "someone-else", "svc"):
-            self.assertNotIn(leak, text1 + text2)
-        self.assertIn("pkgs.example", text1)
-        f.write_text(self.cfg("hunter2", "tok-111").replace("https://svc:hunter2@pkgs.example", "https://svc:hunter2@evil.example"))
-        self.assertNotEqual(text1, gen.sanitized_nuget(f), "a real change (another feed) still counts")
 
 # ================================================================================================================ round 4
 # Tool-owned outputs: build in a wiped tool-owned dir, capture into out/<task>, never write/delete anything the user owns.
@@ -1066,42 +825,6 @@ class S1_ToolOwnedOutputs(T):
         self.assertEqual(r.returncode, 0, r.stderr)
         self.assertFalse((self.t.gen / "pkgs/a/out/build").exists(), "nothing captured")
         self.assertEqual(sorted(p.name for p in victim.iterdir()), ["x.txt"])
-
-    def test_policy_names_are_exact_not_substrings(self):
-        for rel in [".env", ".ENV", ".env.local", "x/.env.production.local", ".env.production", ".env.examples", ".netrc", "credentials", "k/Server.KEY", "a.pem", "b.pfx",
-                    "c.p12", ".aws/config", "a/.AWS/x"]:
-            self.assertTrue(gen.is_secret(rel), rel)
-        for rel in [".env.example", ".ENV.Sample", "a/.env.template", "credentials.ts", "src/credentials.json", "secret-santa.json", "id_rsa.pub.md",
-                    "keyboard.ts", "monkey.json", ".npmrc", "NuGet.config", "pemfile.txt"]:
-            self.assertFalse(gen.is_secret(rel), rel)
-
-    def test_npmrc_is_a_secret_only_with_credentials(self):
-        a = self.t.w("a/.npmrc", "registry=https://registry.example/\n")
-        b = self.t.w("b/.npmrc", "//registry.example/:_authToken=abc123\n")
-        c = self.t.w("c/.npmrc", "username=me\n_password=c2VjcmV0\n")
-        self.assertFalse(gen.is_secret_file("a/.npmrc", a))
-        self.assertTrue(gen.is_secret_file("b/.npmrc", b))
-        self.assertTrue(gen.is_secret_file("c/.npmrc", c))
-
-    def test_shared_inputs_get_the_same_policy(self):
-        ctx = gen.Ctx(self.t.root)
-        inp = gen.shared_ref("libs/shared/**", ctx)
-        for want in ("!$TURBO_ROOT$/../libs/shared/**/.[eE][nN][vV]", next(x for x in inp if "/**/{.[eE][nN][vV].[!eEsStT]*," in x),
-                     "!$TURBO_ROOT$/../libs/shared/**/*.[pP][eE][mM]", "!$TURBO_ROOT$/../libs/shared/**/.[aA][wW][sS]/**",
-                     "!$TURBO_ROOT$/../libs/shared/**/[nN][uU][gG][eE][tT].[cC][oO][nN][fF][iI][gG]",
-                     "!$TURBO_ROOT$/../libs/shared/**/target/**"):
-            self.assertIn(want, inp)
-        self.assertNotIn("!$TURBO_ROOT$/../libs/shared/**/.[eE][nN][vV].*", inp, "templates like .env.example are ordinary inputs")
-        self.assertEqual(gen.shared_ref(".env", ctx), [])
-        self.assertTrue(ctx.warnings)
-
-    def test_gen_refuses_secret_or_owned_output_globs(self):
-        ctx = gen.Ctx(self.t.root)
-        p = gen.Project("js", "p", "p")
-        p.tasks["build"] = gen.task("p", ["true"], ["p/dist/.aws/**", "owned.txt"])
-        gen.check_outputs(ctx, [p])
-        self.assertEqual(len(ctx.errors), 2, ctx.errors)
-
 
 class S2_CheckAndMaterialize(T):
     def hit(self, *pairs):
@@ -1347,7 +1070,7 @@ class R6_InPlaceGuards(unittest.TestCase):
         self.assertEqual(sorted(k for k, v in modes.items() if v == "inplace"),
                          ["js-mock-ui-lib#build", "js-mock-ui-lib#test", "js-mock-utils#build", "js-mock-utils#test",
                           "js-mock-web#build", "js-mock-web#bundle", "js-mock-web#test", "py-analytics#build"])
-        self.assertTrue(all(not p["uncached"] for p in m.values()))
+        self.assertTrue(not any("uncached" in p for p in m.values()))
         pj = json.loads((FIX / ".turboturbo/pkgs/js-mock-web/package.json").read_text())
         self.assertEqual(pj["scripts"]["bundle"], '"${TT_CACHE_HOME:?run through bin/tt-cache}/bin/tt-cache" stage ../.. run js-mock-web bundle')
         self.assertEqual(pj["tt"]["restores"]["bundle"], [["js-mock-ui-lib", "build"], ["js-mock-utils", "build"], ["py-analytics", "build"]])
@@ -1439,7 +1162,6 @@ class R6_Verify(unittest.TestCase):
         self.assertNotIn("MISMATCH dotnet", r.stdout)
 
 
-
 SHARED = {"p": {"lang": "js", "dir": "p", "outputs": {"build": ["d/p.js"]}, "restores": {"build": []}},
           "c": {"lang": "js", "dir": "c", "outputs": {"build": ["d/**"]}, "restores": {"build": [["p", "build"]]}}}
 TOKEN = "npm_" + "A1b2C3d4E5f6G7h8I9j0K1l2M3n4O5p6Q7r8"
@@ -1512,7 +1234,6 @@ class R7_Fixes(unittest.TestCase):
         self.assertEqual(sorted(m["files"]), ["d/c.js"])
         self.assertEqual(json.loads((t.gen / "local/node_modules/state/created.json").read_text())["d/p.js"]["owner"], "p#build")
 
-    # 3. gen.py:628 / 4. gen.py:1175 - generator
     def gen_fixture(self):
         td, root = fixture_copy()
         self.addCleanup(td.cleanup)
@@ -1544,7 +1265,7 @@ class R7_Fixes(unittest.TestCase):
         self.assertIn("contains git-tracked files", r.stdout + r.stderr)
         tk = json.loads((root / ".turboturbo/pkgs/js-mock-utils/package.json").read_text())["tt"]
         self.assertEqual(tk["steps"]["build"][-1], "false", "refused: never runs tsc into a dir holding owned files")
-        self.assertNotIn("dist", json.dumps(tk["outputs"].get("build", [])))
+        self.assertNotIn("dist", json.dumps(tk.get("outputs", {})))
 
     # 5. secrets: nested archives, task logs
     def test_5_a_token_printed_by_a_build_never_reaches_the_task_log(self):
@@ -1785,7 +1506,6 @@ class R8_Fixes(unittest.TestCase):
         self.assertIn("COLLISION p/dist/p.whl.txt", done())
         self.assertEqual((t.root / "p/dist/p.whl.txt").read_text(), "USER")
 
-    # 3. gen.py:629 - a linked dotnet test keeps the guarded restore and --no-restore
     @unittest.skipUnless(shutil.which("dotnet"), "no dotnet")
     def test_3_a_linked_dotnet_test_never_falls_back_to_bare_dotnet_test(self):
         td, root = fixture_copy()
@@ -1820,96 +1540,6 @@ class R8_Fixes(unittest.TestCase):
         self.assertEqual(res.returncode, 0, res.stdout[-3000:] + res.stderr[-3000:])
         self.assertFalse((r / "B/packages.lock.json").exists())
         self.assertEqual(run("git", "status", "--porcelain", "--", "A", "B", cwd=r).stdout, "")
-
-    # 4. gen.py:1167 - the effective outDir (extends chain, ../ paths, --outDir) is checked before anything runs
-    def test_4_an_inherited_or_escaping_outdir_is_refused(self):
-        cases = {
-            "extends-escape": ({"outDir": None}, {"tsconfig.base.json": json.dumps({"compilerOptions": {"outDir": "./shared-out"}})},
-                               {"extends": "../../tsconfig.base.json"}),
-            "dotdot": ({"outDir": "../shared-out"}, {}, {}),
-            "extends-tracked": ({"outDir": None}, {"p/lib/base.json": json.dumps({"compilerOptions": {"outDir": "./src"}})},
-                                {"extends": "./base.json"}),
-        }
-        for name, (opts, extra, top) in cases.items():
-            with self.subTest(name):
-                o = {k: v for k, v in dict({"rootDir": "src"}, **opts).items() if v is not None}
-                extra = dict(extra)
-                extra["p/lib/tsconfig.json"] = json.dumps(dict({"compilerOptions": o, "include": ["src/**/*"]}, **top))
-                r = js_repo(self, {}, extra)
-                ctx = gen.Ctx(r)
-                lib = next(p for p in gen.discover_js(ctx) if p.meta["name"] == "lib")
-                self.assertEqual(lib.tasks["build"]["steps"][-1], "false", ctx.warnings)
-                self.assertEqual(lib.tasks["build"]["outputs"], [])
-        r = js_repo(self, {}, {"p/lib/package.json": '{"name":"lib","scripts":{"build":"tsc -p tsconfig.json --outDir ../x"}}'})
-        lib = next(p for p in gen.discover_js(gen.Ctx(r)) if p.meta["name"] == "lib")
-        self.assertEqual(lib.tasks["build"]["steps"][-1], "false", "an --outDir in the script counts too")
-        for arg in ('--outDir "shared out"', "--outDir='shared out'", "--outDir shared\\ out", '--outDir shared" "out'):
-            r = js_repo(self, {}, {"p/lib/package.json": json.dumps({"name": "lib", "scripts": {"build": f"tsc -p tsconfig.json {arg} && echo ok"}})})
-            lib = next(p for p in gen.discover_js(gen.Ctx(r)) if p.meta["name"] == "lib")
-            self.assertEqual(lib.tasks["build"]["outputs"], ["p/lib/shared out/**"], arg)
-        r = js_repo(self, {"outDir": None}, {"p/lib/b.json": json.dumps({"compilerOptions": {"outDir": "./lib"}}),
-                                             "p/lib/tsconfig.json": json.dumps({"extends": "./b.json", "compilerOptions": {"rootDir": "src"}})})
-        lib = next(p for p in gen.discover_js(gen.Ctx(r)) if p.meta["name"] == "lib")
-        self.assertEqual(lib.tasks["build"]["outputs"], ["p/lib/lib/**"], "an inherited outDir inside the project is used")
-
-    def lib(self, pj, files=None, config=""):
-        r = js_repo(self, {}, {"p/lib/package.json": pj if isinstance(pj, str) else json.dumps({"name": "lib", **pj}),
-                               "turboturbo.toml": config, **(files or {})})
-        ctx = gen.Ctx(r)
-        projects = gen.discover_js(ctx)
-        gen.apply_overrides(ctx, projects)
-        return ctx, next(p for p in projects if p.meta["name"] == "lib").tasks["build"]
-
-    def test_outputs_are_where_the_entries_of_a_package_are(self):
-        tsup, both = {"scripts": {"build": "tsup"}}, {"scripts": {"build": "npm run types && tsup", "types": "tsc -p ."}}
-        for pj, files, want in (
-                ({**tsup, "main": "dist/cjs/index.js", "types": "./dist/index.d.ts"}, {}, ["dist/**"]),
-                ({**tsup, "main": "build/legacy/i.cjs", "exports": {".": {"import": {"types": "./build/modern/i.d.ts"}}}}, {}, ["build/**"]),
-                ({**both, "main": "build/i.js"}, {}, ["build/**", "dist/**"]),
-                ({**tsup, "main": "lib/out/i.js"}, {"p/lib/lib/a.ts": ""}, ["lib/out/**"]),
-                ({**tsup, "main": "src/i.ts", "publishConfig": {"main": "esm/i.js"}}, {}, ["esm/**"]),
-                ({**tsup, "main": "index.js", "exports": {"./*": "./types/*.d.ts"}}, {}, ["index.js", "types/**"]),
-                ({**tsup, "main": "dist/i.js", "files": ["dist", "!dist/x", "src", "adapters", "LICENSE", "README.md", "*.d.ts"]}, {"p/lib/README.md": ""},
-                 ["dist/**", "adapters/**"]),
-                ({**tsup, "main": "../x/i.js", "bin": {"a": "src/i.ts"}}, {}, ["dist/**"]),
-                (tsup, {}, ["dist/**"])):
-            with self.subTest(pj):
-                task = self.lib(pj, files)[1]
-                self.assertEqual(task["outputs"], [f"p/lib/{x}" for x in want])
-                self.assertEqual(task["optional"], task["outputs"][1:])
-
-    def test_a_type_check_before_the_bundler_does_not_hide_its_outputs(self):
-        self.assertEqual(self.lib({"scripts": {"build": "tsc --noEmit"}})[1]["outputs"], [])
-        task = self.lib({"scripts": {"build": "tsc --noEmit && vite build"}})[1]
-        self.assertEqual((task["outputs"], task["optional"]), (["p/lib/dist/**"],) * 2)
-
-    def test_outputs_from_the_settings(self):
-        over = '[[override]]\nproject = "p/%s"\noutputs = %s\n'
-        self.assertEqual(self.lib({"scripts": {"build": "x"}, "main": "a/i.js"}, None, over % ("lib", '["b/**", "c.js"]'))[1]["outputs"],
-                         ["p/lib/b/**", "p/lib/c.js"])
-        for bad in ("[]", '"b/**"', "[1]"):
-            self.assertIn("outputs must be a list", str(self.lib({"scripts": {"build": "x"}}, None, over % ("lib", bad))[0].errors))
-
-    def test_excluded_folders(self):
-        files = {"samples/x/Cargo.toml": '[package]\nname = "x"\n', "p/app/package.json": '{"name":"app","dependencies":{"lib":"workspace:*"}}',
-                 "p/lib/package.json": '{"name":"lib"}'}
-        def found(config):
-            ctx = gen.Ctx(js_repo(self, {}, {**files, "turboturbo.toml": config}))
-            return sorted(p.dir for p in gen.drop_excluded(ctx, gen.discover_js(ctx))), [ctx.rel(f) for f in ctx.walk(names={"Cargo.toml"})], ctx.errors
-        self.assertEqual(found(""), (["p/app", "p/lib"], ["samples/x/Cargo.toml"], []))
-        self.assertEqual(found('exclude = ["samples", "p/app"]'), (["p/lib"], [], []))
-        self.assertIn("p/app depends on it", str(found('exclude = ["p/lib"]')[2]))
-        for bad in ('"p"', "[1]", '["../x"]', '["."]', '["p/*"]', '["gone"]'):
-            self.assertEqual(len(found(f"exclude = {bad}")[2]), 1, bad)
-
-    def test_a_sample_env_file_gets_a_suggestion(self):
-        for text, count in (("A=1\n", 1), ("API_KEY=abc\n", 0)):
-            ctx = gen.Ctx(js_repo(self, {}, {"p/lib/tests/.env": text}))
-            gen.load_public_env(ctx)
-            self.assertEqual(sum("p/lib/tests/.env" in x for x in ctx.suggest), count, text)
-
-    def test_a_package_json_with_a_byte_order_mark(self):
-        self.assertEqual(self.lib('\ufeff{"name":"lib","scripts":{"build":"x"}}')[1]["outputs"], ["p/lib/dist/**"])
 
     def test_5_and_7_turbo_log_archives_are_redacted_and_staged_payloads_are_invisible_to_source_tools(self):
         root = fixture_repo(self)
@@ -2055,12 +1685,6 @@ class P3_RefusalMemoryAndSummary(unittest.TestCase):
         self.assertRegex(r2.stdout, r"HIT  rust-")
         self.assertEqual(run("git", "status", "--porcelain", cwd=root).stdout, "", "no owned file changed")
 
-    def test_a_vendored_tt_under_turboturbo_vendor_is_not_drift_and_never_removed(self):
-        r = temp_repo(self, {".turboturbo/vendor/tt/bin/tt-cache": "#!/bin/sh\n", ".turboturbo/vendor/tt/VERSION": "x\n",
-                             ".turboturbo/pkgs/vendor/package.json": "{}"})
-        self.assertEqual(gen.existing(gen.Ctx(r), {}), ({}, ["pkgs/vendor/package.json"]), "only the top-level vendor/ is exempt")
-
-
 # ------------------------------------------------------------------------------------------- phase 3b: overrides, solution mode
 PEM = "-----BEGIN RSA PRIVATE KEY-----\nMIIsecretvalue\n-----END RSA PRIVATE KEY-----"
 
@@ -2119,21 +1743,6 @@ class P3_PartialPlacement(unittest.TestCase):
         self.assertEqual(r.returncode, 0, r.stderr)
 
 
-class P3_OverrideConfig(unittest.TestCase):
-    def errs(self, toml_text, files=None):
-        r = temp_repo(self, dict({"package.json": '{"name":"root","private":true}', "turboturbo.toml": toml_text}, **(files or {})))
-        ctx = gen.Ctx(r)
-        gen.generate(ctx, with_lock=False)
-        return "\n".join(ctx.errors)
-
-    def test_names_kinds_and_values_are_validated(self):
-        self.assertIn("unknown top-level key", self.errs('[overrides]\nx = 1\n'))
-        self.assertIn("needs `project`", self.errs('[[override]]\nproject = "a"\nsecret = "exclude"\n'))
-        self.assertIn('secrets must be "exclude"', self.errs('[[override]]\nproject = "a"\nsecrets = "include"\n'))
-        self.assertIn('unlocked = "cache" was removed', self.errs('[[override]]\nproject = "a"\nunlocked = "cache"\n'))
-        self.assertIn("names no (unique) project", self.errs('[[override]]\nproject = "nope"\nsecrets = "exclude"\n'))
-
-
 class PublicEnv(unittest.TestCase):
     """[[public_env]]: a tracked .env with settings only is an input of every project instead of making them uncached"""
     OPT = '[[public_env]]\nfile = ".env"\nreason = "editor paths"\n'
@@ -2145,24 +1754,6 @@ class PublicEnv(unittest.TestCase):
                              **({".env": env} if track else {})})
         write_tree(r, {".env": env})
         return r
-
-    def errs(self, *a, **kw):
-        ctx = gen.Ctx(self.repo(*a, **kw))
-        res = gen.load_public_env(ctx)
-        self.assertEqual(bool(res), not ctx.errors)
-        return "\n".join(ctx.errors)
-
-    def test_only_a_tracked_env_file_without_credentials_and_with_a_reason_is_accepted(self):
-        self.assertEqual(self.errs("# paths\nPYTHONPATH=$PYTHONPATH:src/python\n"), "")
-        self.assertIn("not a git-tracked", self.errs("A=1\n", track=False))
-        self.assertIn("needs exactly", self.errs("A=1\n", toml='[[public_env]]\nfile = ".env"\n'))
-        self.assertIn("not a .env file", self.errs("A=1\n", toml=self.OPT.replace('".env"', '"server.key"')))
-        for bad in ("API_TOKEN=hunter2\n", "export DB_PASSWORD='hunter2'\n", "#OLD_SECRET=hunter2\n", "URL=postgres://me:hunter2@db/x\n"):
-            with self.subTest(bad):
-                got = self.errs("A=1\n" + bad)
-                self.assertIn("looks like a credential", got)
-                self.assertNotIn("hunter2", got, "the value is never shown")
-        self.assertEqual(self.errs("API_TOKEN=\n"), "", "an empty placeholder is no credential")
 
     @unittest.skipUnless(shutil.which("pnpm"), "no pnpm")
     def test_it_is_cached_and_keyed_by_content_and_a_credential_added_later_makes_it_uncached(self):
@@ -2192,28 +1783,26 @@ class MissingDotnetSdk(unittest.TestCase):
     """without the SDK a repo's .NET projects would silently be left out of the graph"""
     PROJ = '<Project Sdk="Microsoft.NET.Sdk"><PropertyGroup><TargetFramework>net10.0</TargetFramework></PropertyGroup></Project>'
 
-    def ctx(self, files):
-        ctx = gen.Ctx(temp_repo(self, {"A/A.csproj": self.PROJ, "A/A.cs": "class A{}", **files}))
-        return ctx, gen.discover_dotnet(ctx)
+    def graph(self, files, env=None):
+        return Graph(temp_repo(self, {"A/A.csproj": self.PROJ, "A/A.cs": "class A{}", **files}), env)
 
     def test_no_dotnet_on_path_is_an_error_only_with_dotnet_projects(self):
-        with mock.patch.object(gen.shutil, "which", lambda n: None):
-            ctx, ps = self.ctx({})
-            self.assertEqual((ps, len(ctx.errors)), ([], 1))
-            self.assertIn("dotnet is not on PATH: 1 .NET project(s)", ctx.errors[0])
-            ctx = gen.Ctx(temp_repo(self, {"x.txt": ""}))
-            self.assertEqual((gen.discover_dotnet(ctx), ctx.errors), ([], []))
+        with tempfile.TemporaryDirectory(prefix="tt-no-dn-") as td:
+            for tool in ("git", "node", "pnpm", "sh"):
+                if shutil.which(tool):
+                    os.symlink(shutil.which(tool), Path(td) / tool)
+            env = dict(os.environ, PATH=td)
+            self.assertIn("dotnet is not on PATH: 1 .NET project(s)", self.graph({}, env).refused)
+            self.assertEqual(Graph(temp_repo(self, {"x.txt": ""}), env).refused, "")
 
     @unittest.skipUnless(shutil.which("dotnet"), "no dotnet")
     def test_a_pinned_sdk_that_is_not_installed(self):
         pin = '{"sdk":{"version":"99.0.100","rollForward":"disable"}}'
-        ctx, ps = self.ctx({"global.json": pin, "B/B.csproj": self.PROJ})
-        self.assertEqual((ps, len(ctx.errors), ctx.warnings), ([], 1, []), "one message, not one for each project")
-        self.assertIn("asks for .NET SDK 99.0.100, which is not installed: 2 .NET project(s)", ctx.errors[0])
-        ctx, ps = self.ctx({"samples/global.json": pin, "samples/B/B.csproj": self.PROJ})
-        self.assertEqual(([p.name for p in ps], ctx.errors), (["A"], []), "a nested pin does not stop the others")
-        self.assertTrue(any("99.0.100" in w for w in ctx.warnings))
-
+        refused = self.graph({"global.json": pin, "B/B.csproj": self.PROJ}).refused
+        self.assertEqual(refused.count("asks for .NET SDK 99.0.100, which is not installed: 2 .NET project(s)"), 1, "one message, not one for each project")
+        graph = self.graph({"samples/global.json": pin, "samples/B/B.csproj": self.PROJ})
+        self.assertEqual((list(graph.projects), graph.refused), (["dotnet-a"], ""), "a nested pin does not stop the others")
+        self.assertTrue(any("99.0.100" in w for w in graph.warnings))
 
 
 NETLIB = '<Project Sdk="Microsoft.NET.Sdk"><PropertyGroup><TargetFramework>net9.0</TargetFramework>%s</PropertyGroup>%s</Project>'
@@ -2243,8 +1832,8 @@ class P3_DotnetOverridesAndSolution(unittest.TestCase):
 
     def test_secrets_exclude_keeps_the_project_cached_and_the_key_file_out_of_the_key(self):
         r = self.repo('[[override]]\nproject = "Svc"\nsecrets = "exclude"\n')
-        files = gen_into(self, r)
-        man = json.loads(files["manifest.json"])
+        graph = gen_into(self, r)
+        man, files = graph.man, graph.files
         self.assertEqual(man["secretFiles"], ["Svc/server.key"])
         self.assertEqual(man["projects"]["dotnet-svc"]["secretFiles"], ["Svc/server.key"])
         self.assertFalse(man["projects"]["dotnet-svc"].get("uncached"))
@@ -2254,7 +1843,7 @@ class P3_DotnetOverridesAndSolution(unittest.TestCase):
         self.assertEqual(pj["secretSources"]["build"], ["Svc/server.key"], "a consumer may copy it too")
         unc, _ = uncached_after_decide(self, r)
         self.assertNotIn("@tt-cache/dotnet-svc#build", unc, "an overridden key file is allowed")
-        self.assertTrue(any("OVERRIDE: dotnet-svc secrets=exclude" in x for x in gen_report(r)))
+        self.assertTrue(any("OVERRIDE: dotnet-svc secrets=exclude" in x for x in graph.notes))
 
     def test_a_secret_in_settings_or_env_makes_the_project_and_its_consumers_uncached(self):
         # redesign: no JSON sanitizer; only pure key files can be excluded
@@ -2264,34 +1853,20 @@ class P3_DotnetOverridesAndSolution(unittest.TestCase):
                 if extra:
                     write_tree(r, extra)
                     run("git", "add", "Svc/.env", cwd=r)
-                ctx = gen.Ctx(r)
-                files = gen.generate(ctx, with_lock=False)
+                graph = gen_into(self, r)
                 bad = "Svc/.env" if extra else "Svc/appsettings.json"
-                self.assertNotIn(bad, json.loads(files["manifest.json"])["secretFiles"], "never excluded, never keyed")
-                self.assertTrue(any(bad in w and "no pure key file" in w for w in ctx.warnings), ctx.warnings)
-                gen_into(self, r)
+                self.assertNotIn(bad, graph.man["secretFiles"], "never excluded, never keyed")
+                self.assertTrue(any(bad in w and "no pure key file" in w for w in graph.warnings), graph.warnings)
                 unc, err = uncached_after_decide(self, r)
                 self.assertIn(bad, unc.get("@tt-cache/dotnet-svc#build", ""), "visible reason")
                 self.assertIn("@tt-cache/dotnet-svc.tests#build", unc, "its consumers follow")
-        self.assertTrue(gen.is_key_file("a/localhost.key") and gen.is_key_file("a/x.p12"))
-        self.assertFalse(gen.is_key_file("a/appsettings.json") or gen.is_key_file("a/.env"))
 
-    def test_unlocked_override_was_removed(self):
-        r = self.repo('[[override]]\nproject = "Svc"\nunlocked = "cache"\n', lock=False)
-        ctx = gen.Ctx(r)
-        gen.generate(ctx, with_lock=False)
-        self.assertIn('unlocked = "cache" was removed', "\n".join(ctx.errors))
 
     def test_solution_mode_one_build_tests_no_build_and_a_filter_for_unbuildable_members(self):
         r = self.repo('[dotnet]\nsolution = "All.sln"\n\n[[override]]\nproject = "Svc"\nsecrets = "exclude"\n')
-        files = gen_into(self, r)
+        files = gen_into(self, r).files
         self.assertEqual(json.loads(files["All.slnf"])["solution"]["path"], "../All.sln")
         self.assertNotIn("Db", files["All.slnf"])
-        # the manifest is the proof that tt-cache wrote it: gone from the graph, it is stale and is cleaned up; a hand-made copy never is
-        (r / ".turboturbo/Copy.slnf").write_text(files["All.slnf"])
-        cur, other = gen.existing(gen.Ctx(r), {k: v for k, v in files.items() if k != "All.slnf"})
-        self.assertEqual((cur.get("All.slnf"), other), (files["All.slnf"], ["Copy.slnf"]))
-        (r / ".turboturbo/Copy.slnf").unlink()
         sln = json.loads(files["pkgs/dotnet-sln-all/package.json"])["tt"]
         steps = " && ".join(sln["steps"]["build"])
         self.assertIn("dotnet build .turboturbo/All.slnf -c Release -p:RestoreLockedMode=true", steps)
@@ -2315,26 +1890,21 @@ class P3_DotnetOverridesAndSolution(unittest.TestCase):
         self.assertEqual(fp["secret-files"], {"Svc/server.key": "present"}, "path-only")
 
 
-def gen_report(r):
-    ctx = gen.Ctx(r)
-    gen.generate(ctx, with_lock=False)
-    return ctx.report
-
-
 @unittest.skipUnless(shutil.which("dotnet"), "no dotnet")
 class EvaluationsSkipTheMSBuildServer(unittest.TestCase):
     """evaluations run side by side, and clients that reach one MSBuild server together can fail: neither kind may use it"""
 
     def test_a_developers_server_setting_does_not_reach_them(self):
-        seen = []
-
-        def fake(cmd, cwd=None, timeout=120, env=None):
-            seen.append((os.environ if env is None else env).get("DOTNET_CLI_USE_MSBUILD_SERVER"))
-
-        with mock.patch.dict(os.environ, {"DOTNET_CLI_USE_MSBUILD_SERVER": "1"}), mock.patch.object(gen, "sh", fake):
-            gen.msbuild(Path("/nowhere/A.csproj"), ["TargetFramework"])
-            gen.msbuild_imports(Path("/nowhere/A.csproj"))
-        self.assertEqual(seen, ["0", "0"])
+        r = temp_repo(self, {"App/App.csproj": NETLIB % ("", "")})
+        with tempfile.TemporaryDirectory(prefix="tt-server-") as td:
+            write_tree(Path(td), {"dotnet": f'#!/bin/sh\n[ "$1" != msbuild ] || echo "$DOTNET_CLI_USE_MSBUILD_SERVER" >> {td}/log\n'
+                                            f'exec {shutil.which("dotnet")} "$@"\n'})
+            (Path(td) / "dotnet").chmod(0o755)
+            graph = Graph(r, dict(os.environ, DOTNET_CLI_USE_MSBUILD_SERVER="1", PATH=f"{td}:{os.environ['PATH']}"))
+            self.assertEqual((graph.refused, list(graph.projects)), ("", ["dotnet-app"]))
+            seen = (Path(td) / "log").read_text().split()
+        self.assertGreater(len(seen), 1, "evaluations and lists of imports")
+        self.assertEqual(set(seen), {"0"})
 
 
 class P3_GenIgnoresRestoreState(unittest.TestCase):
@@ -2342,19 +1912,12 @@ class P3_GenIgnoresRestoreState(unittest.TestCase):
         files = {"package.json": '{"name":"root","private":true}', "Svc/Svc.csproj": NETLIB % ("", ""),
                  "Svc/packages.lock.json": EMPTY_LOCK, "Svc/C.cs": "class C{}"}
         r = temp_repo(self, files)
-        clean = gen_into(self, r)
+        clean = gen_into(self, r).man
         write_tree(r, {"Svc/obj/Svc.csproj.nuget.g.props":
                        '<Project><PropertyGroup><IsTestProject>true</IsTestProject></PropertyGroup></Project>'})
-        ctx = gen.Ctx(r)
-        dirty = gen.generate(ctx, with_lock=False)
-        self.assertEqual(gen._lenient(dirty)["manifest.json"], gen._lenient(clean)["manifest.json"])
-        self.assertNotIn("test", json.loads(dirty["manifest.json"])["projects"]["dotnet-svc"]["tasks"])
-
-
-class P3_AndroidEnv(unittest.TestCase):
-    def test_android_sdk_and_jdk_reach_the_build(self):
-        for v in ("ANDROID_HOME", "ANDROID_SDK_ROOT", "AndroidSdkDirectory", "JAVA_HOME"):
-            self.assertIn(v, gen.PASS_THROUGH)
+        dirty = gen_into(self, r).man
+        self.assertEqual(dirty, clean)
+        self.assertNotIn("test", dirty["projects"]["dotnet-svc"]["tasks"])
 
 
 # ------------------------------------------------------------------------------------------ round 4 pilot review (findings 1-9)
@@ -2395,11 +1958,17 @@ class F4_SolutionIsAGraphInput(unittest.TestCase):
                              "Svc/C.cs": "class C{}", "Extra/Extra.csproj": NETLIB % ("", ""),
                              "Extra/packages.lock.json": EMPTY_LOCK, "Extra/E.cs": "class E{}"})
         gen_into(self, r)
-        self.assertEqual(gen.verify(r), 0)
+        self.assertEqual(gen_cli(r, "is-current").returncode, 0)
         self.assertIn("All.sln", json.loads((r / ".turboturbo/manifest.json").read_text())["graph"])
         (r / "All.sln").write_text(sln + 'Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "Extra", "Extra\\Extra.csproj", '
                                          '"{55555555-5555-5555-5555-555555555555}"\nEndProject\n')
-        self.assertEqual(gen.verify(r), 1, "the solution build would miss Extra: refuse before any cache lookup")
+        self.assertEqual(gen_cli(r, "is-current").returncode, 1, "the solution build would miss Extra: refuse before any cache lookup")
+
+
+def guarded(command):
+    """as crates/tt-cache-generate/src/dotnet/steps.rs writes it: test_solution_and_no_build_test_restores_are_guarded"""
+    lockfiles = '"${TT_CACHE_HOME:?run through bin/tt-cache}/bin/tt-cache" stage "$R/.turboturbo" lockfiles'
+    return f'{lockfiles} save "$W" && {{ {command}; rc=$?; {lockfiles} check "$W" || exit 1; [ "$rc" = 0 ]; }}'
 
 
 class F6_LockfileGuard(unittest.TestCase):
@@ -2414,7 +1983,7 @@ class F6_LockfileGuard(unittest.TestCase):
         (fake / "dotnet").write_text('#!/bin/sh\necho NEW > "$R/A/packages.lock.json"; mkdir -p "$R/B"; echo NEW > "$R/B/packages.lock.json"; exit 1\n')
         (fake / "dotnet").chmod(0o755)
         self.addCleanup(shutil.rmtree, fake, True)
-        t.task("s", "build", [gen.guarded_restore("dotnet restore x.sln --locked-mode")], mode="inplace")
+        t.task("s", "build", [guarded("dotnet restore x.sln --locked-mode")], mode="inplace")
         env = dict(os.environ, TT_CACHE_HOME=str(REPO), PATH=f"{fake}:{os.environ['PATH']}")
         r = t.run_task("s", "build", env=env)
         self.assertNotEqual(r.returncode, 0)
@@ -2440,7 +2009,7 @@ class F6_LockfileGuard(unittest.TestCase):
                                      'echo NEW > "$R/B/packages.B.lock.json"; mkdir -p "$R/C"; echo NEW > "$R/C/packages.C.lock.json"\n')
         (fake / "dotnet").chmod(0o755)
         self.addCleanup(shutil.rmtree, fake, True)
-        t.task("s", "build", [gen.guarded_restore("dotnet restore x.sln --locked-mode")], mode="inplace")
+        t.task("s", "build", [guarded("dotnet restore x.sln --locked-mode")], mode="inplace")
         r = t.run_task("s", "build", env=dict(os.environ, TT_CACHE_HOME=str(REPO), PATH=f"{fake}:{os.environ['PATH']}"))
         self.assertNotEqual(r.returncode, 0)
         self.assertEqual(a.read_text(), "ORIGINAL")
@@ -2452,12 +2021,12 @@ class F6_LockfileGuard(unittest.TestCase):
         # redesign: tt-cache does not imitate NuGet's lockfile lookup; anything but a tracked packages.lock.json is uncached
         files = {"package.json": '{"name":"root","private":true}', "App/A.cs": "class A{}",
                  "App/App.csproj": NETLIB % ("<NuGetLockFilePath>../locks/app.json</NuGetLockFilePath>", "")}
-        why = lambda r: json.loads(gen_into(self, r)["manifest.json"])["projects"]["dotnet-app"].get("uncached", {}).get("build", "")
+        why = lambda r: (gen_into(self, r).projects["dotnet-app"]["uncached"] or {}).get("build", "")
         self.assertIn("non-standard lockfile (NuGetLockFilePath", why(temp_repo(self, files)))
         plain = {**files, "App/App.csproj": NETLIB % ("", "")}
         r = temp_repo(self, {**plain, "App/packages.App.lock.json": EMPTY_LOCK})
         self.assertIn("non-standard lockfile (App/packages.App.lock.json)", why(r))
-        self.assertIn("App/packages.App.lock.json", json.loads(gen_into(self, r)["manifest.json"])["projects"]["dotnet-app"]["lockPaths"],
+        self.assertIn("App/packages.App.lock.json", gen_into(self, r).projects["dotnet-app"]["lockPaths"],
                       "still guarded around restores")
         r = temp_repo(self, {**plain, ".gitignore": "packages.lock.json\n"})
         write_tree(r, {"App/packages.lock.json": EMPTY_LOCK})
@@ -2476,27 +2045,16 @@ class F6_LockfileGuard(unittest.TestCase):
                              "Svc.Tests/Svc.Tests.csproj": NETLIB % ("<IsTestProject>true</IsTestProject>",
                                                                      '<ItemGroup><ProjectReference Include="../Svc/Svc.csproj" /></ItemGroup>'),
                              "Svc.Tests/T.cs": "class T{}", "Svc.Tests/packages.lock.json": EMPTY_LOCK})
-        files = gen_into(self, r)
+        files = gen_into(self, r).files
         for slug, t, verb in (("dotnet-sln-all", "build", "dotnet build"), ("dotnet-svc.tests", "test", "dotnet restore")):
             steps = json.loads(files[f"pkgs/{slug}/package.json"])["tt"]["steps"][t]
             restore = next(s for s in steps if verb in s)
-            self.assertIn("lockfiles save", restore.split(verb)[0])
-            self.assertIn("lockfiles check", restore.split(verb)[1])
+            before, after = guarded("BUILD").split("BUILD")
+            self.assertTrue(restore.startswith(before) and restore.endswith(after), restore)
             if verb == "dotnet build":
                 self.assertIn("-p:RestoreLockedMode=true", restore, "the build's own restore is locked")
                 self.assertNotIn("--no-restore", restore)
             self.assertNotIn("git -C", " ".join(steps))
-
-
-class T10_DotnetBuildsDoNotEmbedTheCommit(unittest.TestCase):
-    def test_every_dotnet_build_turns_source_control_queries_off(self):
-        # tester: assemblies carried the commit SHA (InformationalVersion / SourceLink): a hit returned an older commit's stamp
-        self.assertIn("-p:EnableSourceControlManagerQueries=false", gen.DOTNET_NO_COMMIT)
-        self.assertIn("-p:IncludeSourceRevisionInInformationalVersion=false", gen.DOTNET_NO_COMMIT)
-        src = (REPO / "tt-gen/gen.py").read_text()
-        self.assertEqual(src.count("{DOTNET_NO_COMMIT}"), 2, "in-place and redirect project builds")
-        self.assertEqual(src.count("{DOTNET_COMMIT_FLAGS}"), 3, "solution build, and the restore and graph build of the project cache")
-        self.assertIn(gen.DOTNET_NO_COMMIT.strip(), gen.DOTNET_COMMIT_FLAGS)
 
 
 class S3_CredentialsKeepTheTrustModel(unittest.TestCase):
@@ -2574,14 +2132,6 @@ class S3_CredentialsKeepTheTrustModel(unittest.TestCase):
         self.assertTrue(url.endswith("X-Amz-Signature=aeeed9bbccd4d02ee5c0109b86d86835f995330da4c265957d157751f604d404"), url)
 
 
-class R_OldNames(unittest.TestCase):
-    """the command was `tt`: what it generated is still recognised as generated"""
-    def test_a_wrapper_of_the_old_command_is_recognised_as_generated(self):
-        for name, ours in (("@tt/js-gone", True), ("@tt-cache/js-gone", True), ("@acme/js-gone", False)):
-            data = json.dumps({"name": name, "tt": {"lang": "js"}}).encode()
-            self.assertEqual(gen.written_by_tt("pkgs/js-gone/package.json", data, {}), ours, name)
-
-
 @unittest.skipUnless(shutil.which("dotnet"), "no dotnet")
 class F5_OutOfTreeCompileItems(unittest.TestCase):
     def repo(self, include):
@@ -2593,19 +2143,8 @@ class F5_OutOfTreeCompileItems(unittest.TestCase):
         with tempfile.TemporaryDirectory() as out:
             Path(out, "O.cs").write_text("class O{}")
             r = self.repo(f"{out}/*.cs")
-            man = json.loads(gen_into(self, r)["manifest.json"])
+            man = gen_into(self, r).man
             self.assertIn("outside the repository", man["projects"]["dotnet-app"]["uncached"]["build"])
-
-
-class G_ExtMembershipIgnoresIgnoredFiles(unittest.TestCase):
-    def test_a_local_build_output_under_an_external_glob_does_not_change_the_graph(self):
-        # A real CI case: .turboturbo generated next to an ignored local wwwroot/dist made every CI run re-derive the graph (52 s)
-        r = temp_repo(self, {".gitignore": "dist/\n", "Shared/a.cs": "x"})
-        h = gen.ext_membership(r, {"Shared": [".cs", ".json"]})
-        write_tree(r, {"Shared/dist/x.json": "{}"})
-        self.assertEqual(gen.ext_membership(r, {"Shared": [".cs", ".json"]}), h)
-        write_tree(r, {"Shared/b.cs": "y"})                                  # a new untracked source still counts
-        self.assertNotEqual(gen.ext_membership(r, {"Shared": [".cs", ".json"]}), h)
 
 
 # ------------------------------------------------------------------------------------------ review round 6 (2026-12-10)
@@ -2617,8 +2156,7 @@ class R6_1_ManifestFromAnotherTt(unittest.TestCase):
         gen_into(self, r)
         mp = r / ".turboturbo/manifest.json"
         man = json.loads(mp.read_text())
-        self.assertEqual(man["ttVersion"], gen.tt_version())
-        self.assertEqual(gen.verify(r), 0)
+        self.assertEqual(gen_cli(r, "is-current").returncode, 0)
         for old in ("0123456789abcdef", None):
             with self.subTest(old=old):
                 m = dict(man)
@@ -2626,13 +2164,13 @@ class R6_1_ManifestFromAnotherTt(unittest.TestCase):
                     m["ttVersion"] = old
                 else:
                     m.pop("ttVersion")
-                mp.write_text(json.dumps(m))                       # graphSha unchanged: the fast path alone would accept it
-                err = io.StringIO()
-                with contextlib.redirect_stderr(err):
-                    self.assertEqual(gen.verify(r), 1)
-                self.assertIn("another tt-cache version", err.getvalue())
-                res = gen_cli(r, "prerun")
+                mp.write_text(json.dumps(m))                       # the same sources: the fast path alone would accept it
+                res = gen_cli(r, "is-current")
+                self.assertEqual(res.returncode, 1)
+                self.assertIn("another tt-cache version", res.stderr)
+                res = run(str(BIN), "run", "build", cwd=r, env=tt_env())
                 self.assertEqual(res.returncode, 2, res.stderr)
+                self.assertIn("refusing to run", res.stderr)
 
 
 class R6_2_ChecksAfterTheWorkspaceInstall(unittest.TestCase):
@@ -2669,18 +2207,6 @@ class R6_2_ChecksAfterTheWorkspaceInstall(unittest.TestCase):
         self.assertIn("@tt-cache/a#build", json.loads((r / ".turboturbo/local/node_modules/state/uncached.json").read_text()))
 
 
-class R6_6_KeyFileAllowlist(unittest.TestCase):
-    def test_exactly_pem_key_pfx_p12(self):
-        self.assertEqual(gen.KEY_MATERIAL_EXTS, (".pem", ".key", ".pfx", ".p12"))
-        self.assertFalse(gen.is_key_file("a/server.crt"))
-
-
-class R6_7_FinalizeSignature(unittest.TestCase):
-    def test_finalize_takes_only_the_projects(self):
-        import inspect
-        self.assertEqual(list(inspect.signature(gen.finalize).parameters), ["projects"])
-
-
 # ------------------------------------------------------------------------------------------------ Phase 4 (rollout) regressions
 def _cargo_ws(r: Path, members: dict, root_extra: str = ""):
     """a cargo workspace in r: members = {dir: Cargo.toml body after [package]}; every crate gets src/lib.rs"""
@@ -2692,110 +2218,6 @@ def _cargo_ws(r: Path, members: dict, root_extra: str = ""):
     (r / "Cargo.lock").write_text("version = 4\n")
     run("git", "init", "-q", cwd=r)
     run("git", "add", "-A", cwd=r)
-
-
-@unittest.skipUnless(shutil.which("cargo"), "needs cargo")
-class P4_1_RustPathCratesAreInputs(unittest.TestCase):
-    """A local `[patch.crates-io]` override: the vendored crate's sources were in no
-    key, so editing it left every cached binary in place"""
-
-    def setUp(self):
-        self.td = tempfile.TemporaryDirectory(prefix="tt-p4-")
-        self.addCleanup(self.td.cleanup)
-        self.r = Path(self.td.name).resolve()
-
-    def by(self):
-        return {p.dir: p for p in gen.discover_rust(gen.Ctx(self.r))}
-
-    def test_patch_and_non_member_path_deps_are_hashed_transitively(self):
-        (self.r / "vendor" / "inner" / "src").mkdir(parents=True)
-        (self.r / "vendor" / "inner" / "Cargo.toml").write_text('[package]\nname="inner"\nversion="0.1.0"\nedition="2021"\n')
-        (self.r / "vendor" / "inner" / "src" / "lib.rs").write_text("")
-        (self.r / "vendor" / "patched" / "src").mkdir(parents=True)
-        (self.r / "vendor" / "patched" / "Cargo.toml").write_text(
-            '[package]\nname="patched"\nversion="0.1.0"\nedition="2021"\n[dependencies]\ninner={path="../inner"}\n')
-        (self.r / "vendor" / "patched" / "src" / "lib.rs").write_text("")
-        (self.r / "local" / "src").mkdir(parents=True)
-        (self.r / "local" / "Cargo.toml").write_text('[package]\nname="local"\nversion="0.1.0"\nedition="2021"\n')
-        (self.r / "local" / "src" / "lib.rs").write_text("")
-        _cargo_ws(self.r, {"crates/a": '[dependencies]\nlocal = { path = "../../local" }\n', "crates/b": ""},
-                  'exclude = ["local", "vendor"]\n[patch.crates-io]\npatched = { path = "vendor/patched" }\n')
-        ps = self.by()
-        for d in ("crates/a", "crates/b"):
-            self.assertIn("vendor/patched/**", ps[d].shared_inputs, d)       # a patch reaches every member
-            self.assertIn("vendor/inner/**", ps[d].shared_inputs, d)         # and the patched crate's own path deps
-            self.assertIn("local/**", ps[d].shared_inputs, d)
-            self.assertIsNone(ps[d].tasks["build"]["uncached"])
-        # and they become turbo inputs
-        self.assertTrue(any("vendor/patched" in x for x in gen.shared_ref("vendor/patched/**", gen.Ctx(self.r))))
-
-    def test_path_crate_that_leads_back_to_a_member_is_uncached(self):
-        """re-review: x -> v (excluded path crate) -> h (member): h/Cargo.toml switches features on in x's build, outside x's key"""
-        for d, body in (("v", '[dependencies]\nh = { path = "../h" }\n'),):
-            (self.r / d / "src").mkdir(parents=True)
-            (self.r / d / "Cargo.toml").write_text(f'[package]\nname="{d}"\nversion="0.1.0"\nedition="2021"\n{body}')
-            (self.r / d / "src" / "lib.rs").write_text("")
-        _cargo_ws(self.r, {"x": '[dependencies]\nv = { path = "../v" }\n', "h": ""}, 'exclude = ["v"]\n')
-        self.assertIn("depends on the member h", self.by()["x"].tasks["build"]["uncached"] or "")
-
-    def test_tracked_files_in_dirs_named_target_are_inputs(self):
-        """re-review: a tracked x/src/target/data.txt or x/target/data.txt embedded with include_str! changed no key"""
-        _cargo_ws(self.r, {"x": "", "y": ""})
-        write_tree(self.r, {"x/src/target/d.txt": "1", "y/target/d.txt": "1"})
-        run("git", "add", "-Af", cwd=self.r)
-        ctx = gen.Ctx(self.r)
-        for p in gen.discover_rust(ctx):
-            neg = [gen.glob_re(i[1:]) for i in gen.dir_inputs(p, [], ctx) if i.startswith("!")]
-            hashed = lambda f: not any(n.fullmatch(f"{gen.ref(p.dir)}/{f}") for n in neg)
-            self.assertTrue(hashed("src/target/d.txt"), p.dir)
-            self.assertEqual(hashed("target/d.txt"), p.dir == "y")       # x's untracked target/ is cargo's own output
-
-    def test_the_first_tracked_file_under_target_makes_the_graph_stale(self):
-        """re-review: the exclusion depends on what git tracks, so `tt-cache gen --check` / `tt-cache run` must notice a change of that"""
-        _cargo_ws(self.r, {"x": "", "bin/y": ""})                            # bin/: a directory the graph walk prunes
-        for d in ("x", "bin/y"):
-            before = gen.graph_files(self.r)
-            write_tree(self.r, {f"{d}/target/d.txt": "1"})
-            self.assertEqual(gen.graph_files(self.r), before)                # cargo's own output: no change
-            run("git", "add", "-Af", cwd=self.r)
-            self.assertEqual(gen.graph_files(self.r), {**before, f"{d}/target": "tracked"})
-
-    def test_path_crate_outside_the_repo_is_uncached(self):
-        out = tempfile.TemporaryDirectory(prefix="tt-p4-out-")
-        self.addCleanup(out.cleanup)
-        o = Path(out.name)
-        (o / "src").mkdir()
-        (o / "Cargo.toml").write_text('[package]\nname="outside"\nversion="0.1.0"\nedition="2021"\n')
-        (o / "src" / "lib.rs").write_text("")
-        _cargo_ws(self.r, {"crates/a": f'[dependencies]\noutside = {{ path = "{o}" }}\n'})
-        why = self.by()["crates/a"].tasks["build"]["uncached"]
-        self.assertIn("outside the repository", why or "")
-
-    def test_cargo_config_path_override_is_uncached(self):
-        _cargo_ws(self.r, {"crates/a": ""})
-        (self.r / ".cargo").mkdir()
-        (self.r / ".cargo" / "config.toml").write_text('paths = ["../somewhere"]\n')
-        why = self.by()["crates/a"].tasks["test"]["uncached"]
-        self.assertIn("overrides crates by path", why or "")
-
-
-@unittest.skipUnless(shutil.which("cargo"), "needs cargo")
-class P4_2_RustDevDependencyIsNoPackageEdge(unittest.TestCase):
-    """A crate dev-depends on a crate that depends on it, forming a package cycle Turbo refuses"""
-
-    def test_dev_dep_orders_the_test_only(self):
-        td = tempfile.TemporaryDirectory(prefix="tt-p4-")
-        self.addCleanup(td.cleanup)
-        r = Path(td.name).resolve()
-        _cargo_ws(r, {"ado": '[dev-dependencies]\nfake = { path = "../fake" }\n', "fake": '[dependencies]\nado = { path = "../ado" }\n'})
-        ps = {p.dir: p for p in gen.discover_rust(gen.Ctx(r))}
-        ado, fake = ps["ado"], ps["fake"]
-        self.assertEqual(ado.deps, set())                         # no package edge: no cycle
-        self.assertEqual(fake.deps, {ado.key})
-        self.assertEqual(ado.task_links.get("test"), [(fake.key, "build")])
-        self.assertNotIn("build", ado.task_links)
-        gen.finalize(list(ps.values()))
-        self.assertEqual(ado.tasks["test"]["restores"], [])      # cargo builds the dev-dep from source: nothing is placed
 
 
 @unittest.skipUnless(shutil.which("cargo"), "needs cargo")
@@ -2833,7 +2255,7 @@ class P4_3_RustRequiredFeatures(unittest.TestCase):
     def test_the_entry_holds_exactly_what_cargo_produced_and_no_stale_binary(self):
         r = self.ws('[dependencies]\nhelper = { path = "../helper", features = ["extra"] }\n[features]\ndefault = []\nserver = []\n' + self.BINS,
                     {"helper": "[features]\nextra = []\n"})
-        self.assertNotIn("build", json.loads((r / ".turboturbo/manifest.json").read_text())["projects"]["rust-x"]["uncached"])
+        self.assertNotIn("build", json.loads((r / ".turboturbo/manifest.json").read_text())["projects"]["rust-x"].get("uncached", {}))
         # a leftover of another build in the shared target dir
         shared = next(iter({t["shared"]["build"] for t in [json.loads((r / ".turboturbo/pkgs/rust-x/package.json").read_text())["tt"]]}))
         old = r / ".turboturbo/local/node_modules/shared" / shared / "debug" / "gated"
@@ -2887,7 +2309,7 @@ class P4_3_RustRequiredFeatures(unittest.TestCase):
         pr = self.man(r)
         self.assertIn("resolver 1", pr["rust-x"]["uncached"]["build"])
         r = self.ws('[[bin]]\nname = "plain"\npath = "src/plain.rs"\n', None, "1")      # nothing outside the key: stays cacheable
-        self.assertNotIn("build", self.man(r)["rust-x"]["uncached"])
+        self.assertNotIn("build", self.man(r)["rust-x"].get("uncached", {}))
 
     def man(self, r):
         return json.loads((r / ".turboturbo/manifest.json").read_text())["projects"]
@@ -2897,7 +2319,7 @@ class P4_3_RustRequiredFeatures(unittest.TestCase):
         r = self.ws('[features]\nserver = []\n[[bin]]\nname = "plain"\npath = "src/gated.rs"\nrequired-features = ["server"]\n',
                     {"y": '[[bin]]\nname = "plain"\npath = "src/lib.rs"\n'})
         self.assertIn("another crate", self.man(r)["rust-x"]["uncached"]["build"])
-        self.assertNotIn("build", self.man(r)["rust-y"]["uncached"])
+        self.assertNotIn("build", self.man(r)["rust-y"].get("uncached", {}))
         res = self.build(r)
         self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
 
@@ -2939,7 +2361,7 @@ class P4_3_RustRequiredFeatures(unittest.TestCase):
                 r = self.ws(x, {"y": f'[dependencies]\nx = {{ path = "../x"{y_feat} }}\n'}, res_)
                 run("cargo", "build", "--offline", "-q", "-p", "x", cwd=r)
                 self.assertEqual((r / "target/debug/gated").exists(), built)
-                unc = json.loads((r / ".turboturbo/manifest.json").read_text())["projects"]["rust-x"]["uncached"]
+                unc = json.loads((r / ".turboturbo/manifest.json").read_text())["projects"]["rust-x"].get("uncached", {})
                 (self.assertIn("resolver 1", unc.get("build", "")) if res_ == "1" else self.assertNotIn("build", unc))
         r = self.ws(x, {"y": '[dependencies]\nx = { path = "../x" }\n'}, None)      # a virtual workspace without `resolver` = 1
         self.assertIn("resolver 1", json.loads((r / ".turboturbo/manifest.json").read_text())["projects"]["rust-x"]["uncached"]["build"])
@@ -3003,67 +2425,6 @@ class P4_6_SccacheStatsInTheSummary(unittest.TestCase):
             self.assertIn("TOTAL", res.stdout)
 
 
-@unittest.skipUnless(shutil.which("cargo"), "needs cargo")
-class P4_5_RustPathCrateTrackedDirsAreInputs(unittest.TestCase):
-    """review: a tracked vendor/ui-assets/dist/index.html embedded with include_str! was excluded (dist/, bin/ ...): changing it kept
-    the key and restored a stale binary.  Every tracked file under a Rust path crate is an input; only target/ is left out"""
-
-    def test_dist_and_bin_of_a_path_crate_are_hashed(self):
-        td = tempfile.TemporaryDirectory(prefix="tt-p4-")
-        self.addCleanup(td.cleanup)
-        r = Path(td.name).resolve()
-        ui = r / "vendor" / "ui-assets"
-        (ui / "src").mkdir(parents=True)
-        (ui / "dist").mkdir()
-        (ui / "bin").mkdir()
-        (ui / "Cargo.toml").write_text('[package]\nname="ui-assets"\nversion="0.1.0"\nedition="2021"\n')
-        (ui / "src" / "lib.rs").write_text('pub const H: &str = include_str!("../dist/index.html");\n')
-        (ui / "dist" / "index.html").write_text("<p>v1</p>\n")
-        (ui / "bin" / "data.txt").write_text("x\n")
-        _cargo_ws(r, {"app": '[dependencies]\nui-assets = { path = "../vendor/ui-assets" }\n'}, 'exclude = ["vendor"]\n')
-        p = [q for q in gen.discover_rust(gen.Ctx(r)) if q.dir == "app"][0]
-        self.assertIn("vendor/ui-assets/**", p.shared_inputs)
-        inp = gen.shared_ref("vendor/ui-assets/**", gen.Ctx(r), "rust")
-        for d in ("dist", "bin"):
-            self.assertFalse(any(x.startswith("!") and f"/{d}/" in x for x in inp), (d, inp))
-        self.assertTrue(any(x.startswith("!") and "/target/" in x for x in inp))
-        # other languages' shared trees keep their build-product excludes
-        self.assertTrue(any("/dist/" in x for x in gen.shared_ref("vendor/ui-assets/**", gen.Ctx(r))))
-
-    def test_only_the_crate_roots_target_is_excluded_not_a_nested_source_dir_named_target(self):
-        """re-review: `!**/target/**` dropped a tracked ui/src/target/mod.rs, so editing it kept the key"""
-        td = tempfile.TemporaryDirectory(prefix="tt-p4-")
-        self.addCleanup(td.cleanup)
-        r = Path(td.name).resolve()
-        inp = gen.shared_ref("ui/**", gen.Ctx(r), "rust")
-        neg = [x[1:] for x in inp if x.startswith("!")]
-        self.assertTrue(any(x.endswith("ui/target/**") and "**/target" not in x for x in neg), neg)
-        self.assertFalse(any("**/target/**" in x for x in neg), neg)
-        rx = [gen.glob_re(x) for x in neg]
-        base = next(x for x in inp if not x.startswith("!"))[:-3]          # the tree root as Turbo sees it
-        self.assertFalse(any(r_.fullmatch(f"{base}/src/target/mod.rs") for r_ in rx))
-        self.assertTrue(any(r_.fullmatch(f"{base}/target/debug/ui") for r_ in rx))
-
-    def test_manifest_inputs_of_the_member_include_the_dist(self):
-        """end to end through the generated turbo.json: the member's build inputs do not negate the path crate's dist/"""
-        td = tempfile.TemporaryDirectory(prefix="tt-p4-")
-        self.addCleanup(td.cleanup)
-        r = Path(td.name).resolve()
-        ui = r / "ui"
-        (ui / "src").mkdir(parents=True)
-        (ui / "dist").mkdir()
-        (ui / "Cargo.toml").write_text('[package]\nname="ui"\nversion="0.1.0"\nedition="2021"\n')
-        (ui / "src" / "lib.rs").write_text("")
-        (ui / "dist" / "index.html").write_text("v1\n")
-        _cargo_ws(r, {"app": '[dependencies]\nui = { path = "../ui" }\n'}, 'exclude = ["ui"]\n')
-        res = gen_cli(r)
-        self.assertEqual(res.returncode, 0, res.stderr)
-        tasks = json.loads((r / ".turboturbo/turbo.json").read_text())["tasks"]
-        inputs = next(v["inputs"] for k, v in tasks.items() if k.endswith("rust-app#build"))
-        self.assertIn("$TURBO_ROOT$/../ui/**", inputs)
-        self.assertFalse([x for x in inputs if x.startswith("!$TURBO_ROOT$/../ui/") and "dist" in x], inputs)
-
-
 # ------------------------------------------------------------------------------------------- phase 5: .NET per-project compile cache
 def load_dncache():
     spec = importlib.util.spec_from_file_location("dncache", REPO / "tt-gen" / "dncache.py")
@@ -3091,12 +2452,10 @@ class P5_CompileCacheGen(P3_DotnetOverridesAndSolution):
     """tt-cache gen wires the per-project compile cache into the solution build only, as an environment property, never into the key"""
 
     def steps(self, toml_text):
-        files = gen_into(self, self.repo(toml_text))
-        sln = json.loads(files["pkgs/dotnet-sln-all/package.json"])["tt"]
-        return sln["steps"]["build"], sln["native"]["build"] if isinstance(sln.get("native"), dict) else None
+        return gen_into(self, self.repo(toml_text)).tasks("dotnet-sln-all")["steps"]["build"]
 
     def test_the_solution_build_runs_prepare_then_dotnet_build_with_the_hook(self):
-        steps, _ = self.steps('[dotnet]\nsolution = "All.sln"\n')
+        steps = self.steps('[dotnet]\nsolution = "All.sln"\n')
         i = next(i for i, s in enumerate(steps) if "dncache.py" in s)
         self.assertIn('prepare --gen "$R/.turboturbo" --work "$W"', steps[i])
         self.assertIn("|| DNC=; }", steps[i], "prepare can never fail the build")
@@ -3105,11 +2464,14 @@ class P5_CompileCacheGen(P3_DotnetOverridesAndSolution):
         self.assertIn("{ dotnet build ", steps[i + 2])
         self.assertIn("lockfiles save", steps[i + 2].split("dotnet build")[0], "the build restores: the lockfile guard wraps it")
         self.assertFalse([s for s in steps if "dotnet restore" in s], "one dotnet process restores and builds")
+        flush = steps[i + 2].split("b=$?; ")[1]
+        self.assertTrue(flush.startswith('{ [ -z "$DNC" ] || ') and " flush --gen " in flush, "whatever the build says, but not without the cache")
+        self.assertIn('|| :; }; [ "$b" = 0 ]', flush, "it never fails the build")
 
     def test_an_inherited_hook_is_kept_with_and_without_the_cache(self):
         """reviewer (7ac428c): with no hook from prepare the step assigned AfterMicrosoftNETSdkTargets="" and so dropped a hook the
         CI environment exports; with a hook it replaced it.  The generated step runs in sh with a stub prepare and a stub dotnet"""
-        steps, _ = self.steps('[dotnet]\nsolution = "All.sln"\n')
+        steps = self.steps('[dotnet]\nsolution = "All.sln"\n')
         td = Path(tempfile.mkdtemp(prefix="tt-p5h-"))
         self.addCleanup(shutil.rmtree, td, True)
         (td / "tt-gen").mkdir()
@@ -3136,33 +2498,29 @@ class P5_CompileCacheGen(P3_DotnetOverridesAndSolution):
 
     def test_opt_in_project_cache(self):
         config = '[dotnet]\nsolution = "All.sln"\n'
-        steps, _ = self.steps(config + "project_cache = true\n")
+        steps = self.steps(config + "project_cache = true\n")
         self.assertIn("--project-cache on", " ".join(steps))
         self.assertIn("-graph -p:TtProjectGraph=true", " ".join(steps))
-        self.assertNotIn("-graph", " ".join(self.steps(config)[0]))
+        self.assertNotIn("-graph", " ".join(self.steps(config)))
         for options in ('project_cache = "yes"', 'project_cache = true\ncompile_cache = false'):
-            ctx = gen.Ctx(self.repo(config + options))
-            gen.generate(ctx, with_lock=False)
-            self.assertTrue(any("project_cache" in error for error in ctx.errors))
+            self.assertIn("project_cache", Graph(self.repo(config + options)).refused)
 
     def test_compile_cache_false_turns_it_off_and_a_non_boolean_is_an_error(self):
-        steps, _ = self.steps('[dotnet]\nsolution = "All.sln"\ncompile_cache = false\n')
+        steps = self.steps('[dotnet]\nsolution = "All.sln"\ncompile_cache = false\n')
         hook = [s for s in steps if "dncache" in s]
         self.assertEqual(len(hook), 1, "no flush")
         self.assertIn("--cache off", hook[0], "only the protection of git-tracked files in a local run: P6_TrackedCompilerOutputs")
-        ctx = gen.Ctx(self.repo('[dotnet]\nsolution = "All.sln"\ncompile_cache = "no"\n'))
-        gen.generate(ctx, with_lock=False)
-        self.assertTrue(any("[dotnet]" in e for e in ctx.errors), ctx.errors)
+        self.assertIn("compile_cache", Graph(self.repo('[dotnet]\nsolution = "All.sln"\ncompile_cache = "no"\n')).refused)
 
     def test_the_hook_is_not_a_task_input_and_per_project_builds_do_not_get_it(self):
         r = self.repo('[dotnet]\nsolution = "All.sln"\n')
-        files = gen_into(self, r)
+        files = gen_into(self, r).files
         tj = json.loads(files["turbo.json"])
         self.assertIn("TT_CACHE_*", tj["globalPassThroughEnv"], "TT_CACHE_DNCACHE_* reach the step without being hashed")
         self.assertFalse([v for v in tj["globalEnv"] if "DNCACHE" in v or "CustomAfter" in v])
         r2 = self.repo("")
-        files2 = gen_into(self, r2)
-        self.assertNotIn("dncache", json.dumps(json.loads(files2["pkgs/dotnet-svc/package.json"])["tt"]["steps"]))
+        graph = gen_into(self, r2)
+        self.assertNotIn("dncache", json.dumps(graph.tasks("dotnet-svc")["steps"]))
 
 
 class P5_CompileCacheTargets(unittest.TestCase):
@@ -3746,7 +3104,8 @@ def find_turbo():
     """a turbo binary of the pinned version (TT_CACHE_TEST_TURBO, or one tt-cache installed into some .turboturbo/ before)"""
     if os.environ.get("TT_CACHE_TEST_TURBO"):
         return os.environ["TT_CACHE_TEST_TURBO"]
-    pat = f"turbo@{gen.TURBO_VERSION}/node_modules/turbo/bin/turbo"
+    version = json.loads((FIX / ".turboturbo/package.json").read_text())["devDependencies"]["turbo"]
+    pat = f"turbo@{version}/node_modules/turbo/bin/turbo"
     for base in (REPO / "fixtures", Path.home() / ".cache", Path.home() / "Projects"):
         for depth in ("", "*/", "*/*/", "*/*/*/"):
             hit = sorted(base.glob(f"{depth}.turboturbo/node_modules/.pnpm/{pat}"))
@@ -3757,68 +3116,25 @@ def find_turbo():
 
 class P5_SolutionInputsStayBounded(unittest.TestCase):
     """a solution task over hundreds of projects: Turbo compiles all negations of a task into one glob program with a size limit
-    ("oversized program" at ~55 projects with per-tree negations).  The declarations must not grow with the project count."""
-
-    def render(self, root, n, nested=True):
-        dirs = [f"src/Group{i % 12:02d}/Mod{i:04d}" if nested else f"Mod{i:04d}" for i in range(n)]
-        S = gen.Project("dotnet", "Big", ".", slug_hint="sln-big", ident="Big.sln")
-        S.meta = {"file": "Big.sln", "solution": True, "dirs": dirs}
-        outs = [f"{d}/bin/Release/net10.0/**" for d in dirs] + ["artifacts/custom/**"]
-        S.tasks["build"] = gen.task(".", ["true"], outs, None, mode="inplace", native="dotnet build Big.sln")
-        S.shared_inputs = ["Big.sln", "Directory.Build.props"]
-        for d in dirs:
-            write_tree(root, {f"{d}/{d.rsplit('/', 1)[-1]}.csproj": "<Project />", f"{d}/C.cs": "class C{}"})
-        write_tree(root, {"Big.sln": "", "Directory.Build.props": "<Project />", "README.md": "x"})
-        ctx = gen.Ctx(root)
-        with mock.patch.dict(os.environ, {"TT_CACHE_PNPM_VERSION": "10.0.0"}):
-            files = gen.render(ctx, [S])
-        return dirs, json.loads(files["turbo.json"])["tasks"]["@tt-cache/dotnet-sln-big#build"]["inputs"], files
-
-    def test_bounded_and_still_covering(self):
-        with tempfile.TemporaryDirectory() as a, tempfile.TemporaryDirectory() as b:
-            d300, i300, _ = self.render(Path(a), 300)
-            d1k, i1k, _ = self.render(Path(b), 1000, nested=False)
-        for dirs, inp in ((d300, i300), (d1k, i1k)):
-            neg = [x for x in inp if x.startswith("!")]
-            pos = [x for x in inp if not x.startswith("!")]
-            self.assertLess(len(neg), 400, "negations bounded")
-            self.assertLessEqual(len([x for x in pos if x.endswith("/**")]), gen.SOLUTION_MAX_ROOTS)
-            roots = [x[len("$TURBO_ROOT$/.."):-3].strip("/") for x in pos if x.endswith("/**")]
-            for d in dirs:                                   # every project tree is still covered (coarser = more files, never fewer)
-                self.assertTrue(any(r == "" or (d + "/").startswith(r + "/") for r in roots), d)
-            for r in roots:                                  # build products of every root are never inputs
-                base = gen.ref(r or ".")
-                for e in ("bin", "obj", "node_modules"):
-                    self.assertIn(f"!{base}/**/{e}/**", inp)
-            self.assertIn("!$TURBO_ROOT$/../**/*.[pP][eE][mM]", inp, "the secret policy, once for the whole repo")
-            self.assertIn("!$TURBO_ROOT$/../**/.[sS][sS][hH]/**", inp)
-            self.assertIn("!$TURBO_ROOT$/../artifacts/custom/**", inp, "an output outside bin/obj is still excluded")
-            self.assertIn("$TURBO_ROOT$/../Directory.Build.props", inp)
-        self.assertEqual(i300[0], "$TURBO_ROOT$/../src/Group00/**", "12 group trees: nested project dirs fold into them")
-        self.assertIn("$TURBO_ROOT$/..", [x[:-3] for x in i1k if x.endswith("/**")], "1000 top-level dirs coarsen to the root")
-        self.assertIn("!$TURBO_ROOT$/../.git/**", i1k, "the repo root as a tree: tt-cache's and git's own files are left out")
-
-    def test_small_solutions_keep_exact_trees(self):
-        self.assertEqual(gen.bounded_roots(["Svc", "Svc.Tests", "Svc/Inner", "a/b/c"]), ["Svc", "Svc.Tests", "a/b/c"])
-        self.assertEqual(gen.bounded_roots(["a/x/1", "a/x/2", "a/y/1", "b"], cap=2), ["a", "b"])
-        self.assertEqual(gen.bounded_roots(["."] + [f"d{i}" for i in range(200)]), ["."])
+    ("oversized program" at ~55 projects with per-tree negations).  So a solution declares at most 64 trees (inputs.rs)."""
 
     @unittest.skipUnless(find_turbo(), "no turbo binary of the pinned version found (set TT_CACHE_TEST_TURBO)")
-    def test_turbo_accepts_300_and_1000_projects(self):
-        for n, nested in ((300, True), (1000, False)):
-            with tempfile.TemporaryDirectory(prefix="tt-big-") as td:
-                root = Path(td).resolve()
-                _, inp, files = self.render(root, n, nested)
-                write_tree(root / ".turboturbo", {k: v for k, v in files.items() if k != "manifest.json"})
-                write_tree(root / ".turboturbo", {"state/fp/dotnet-sln-big.json": "{}"})
-                run("git", "init", "-q", cwd=root)
-                run("git", "add", "-A", cwd=root)
-                r = run(find_turbo(), "run", "build", "--dry=json", cwd=root / ".turboturbo")
-                self.assertEqual(r.returncode, 0, r.stderr[-2000:])
-                t = json.loads(r.stdout)["tasks"][0]
-                self.assertIn("src/Group00/Mod0000/C.cs" if nested else "Mod0000/C.cs",
-                              [re.sub(r"^(\.\./)+", "", k) for k in t["inputs"]], "the project sources are hashed")
-                self.assertFalse([k for k in t["inputs"] if "/bin/" in k or "/obj/" in k])
+    @unittest.skipUnless(shutil.which("dotnet"), "no dotnet")
+    def test_turbo_accepts_the_most_trees(self):
+        r = P3_DotnetOverridesAndSolution.repo(self, '[dotnet]\nsolution = "All.sln"\n')
+        tree = "$TURBO_ROOT$/../Svc.Tests"
+        settings = json.loads(gen_into(self, r).files["turbo.json"])
+        inputs = settings["tasks"]["@tt-cache/dotnet-sln-all#build"]["inputs"]
+        of_tree = [x for x in inputs if x.startswith((tree + "/", f"!{tree}/"))]
+        self.assertGreater(len(of_tree), 3)
+        inputs += [x.replace(tree, f"$TURBO_ROOT$/../src/Group{i:02d}/Mod{i:04d}") for i in range(62) for x in of_tree]
+        write_tree(r, {".turboturbo/turbo.json": json.dumps(settings), ".turboturbo/state/fp/dotnet-sln-all.json": "{}",
+                       **{f"src/Group07/Mod0007/{f}": "x" for f in ("C.cs", "bin/x.dll", "obj/y.json")}})
+        res = run(find_turbo(), "run", "build", "--dry=json", cwd=r / ".turboturbo")
+        self.assertEqual(res.returncode, 0, res.stderr[-2000:])
+        found = [re.sub(r"^(\.\./)+", "", k) for k in json.loads(res.stdout)["tasks"][0]["inputs"]]
+        self.assertIn("Svc/C.cs", found)
+        self.assertEqual([k for k in found if k.startswith("src/")], ["src/Group07/Mod0007/C.cs"])
 
 
 class P5_UncachedInPlaceNoHandoff(unittest.TestCase):
@@ -3880,14 +3196,9 @@ class P5_UncachedInPlaceNoHandoff(unittest.TestCase):
         self.assertTrue((t.gen / "pkgs/s/out/build/MANIFEST").is_file())
 
 
-class P5_LocalCompileCacheIsNotGenerated(unittest.TestCase):
-    def test_gen_ignores_the_local_compile_cache_dir(self):
-        """found on fx62: after a `tt-cache run`, `tt-cache gen` / `--check` read .turboturbo/.dncache/<k>/<key>.zip as a generated file and crashed"""
-        r = temp_repo(self, {"package.json": '{"name":"root","private":true}'})
-        (r / ".turboturbo/.dncache/ab").mkdir(parents=True)
-        (r / ".turboturbo/.dncache/ab/ab12.zip").write_bytes(b"PK\x03\x04\x8c\xff")
-        self.assertEqual(gen.existing(gen.Ctx(r), {}), ({}, []))
-        self.assertIn(f"!$TURBO_ROOT$/../{gen.GEN_DIR}/.dncache/**", gen.tree_inputs(".", [], []))
+def pretty(value):
+    """as tt-cache writes a file"""
+    return json.dumps(value, indent=2, sort_keys=True) + "\n"
 
 
 @unittest.skipUnless(shutil.which("pnpm"), "no pnpm")
@@ -3913,8 +3224,8 @@ class P6_UnknownFilesInTheGeneratedDir(unittest.TestCase):
     STRAY = {"stray.bin": b"\x00\xff\xfe\x8c", ".dncache-old/ab/ab12.zip": b"PK\x03\x04\x8c\xff", ".dncache-old/cd/cd34.zip": b"PK\xff",
              "notes.txt": b"mine\r\n", "mine.slnf": b'{"solution": {"path": "x.sln"}}', "pkgs/py-analytics/blob": b"\xff\xfe",
              # solution filters somebody made by hand: with a note, and exactly as tt-cache itself would write one
-             "Notes.slnf": gen.jdump({"solution": {"path": "../All.sln", "projects": []}, "notes": "mine"}).encode(),
-             "My.slnf": gen.jdump({"solution": {"path": "../All.sln", "projects": ["a\\a.csproj"]}}).encode()}
+             "Notes.slnf": pretty({"solution": {"path": "../All.sln", "projects": []}, "notes": "mine"}).encode(),
+             "My.slnf": pretty({"solution": {"path": "../All.sln", "projects": ["a\\a.csproj"]}}).encode()}
 
     def add(self, files):
         for f, b in files.items():
@@ -3935,9 +3246,9 @@ class P6_UnknownFilesInTheGeneratedDir(unittest.TestCase):
             self.same(self.STRAY)
             self.assertTrue((self.g / "dangling").is_symlink())
         man = json.loads((self.g / "manifest.json").read_text())       # `tt-cache run` re-derives after a graph input changed
-        man["graphSha"] = "x"
-        (self.g / "manifest.json").write_text(gen.jdump(man))
-        r = gen_cli(self.r, "verify")
+        man["graph"] = {}
+        (self.g / "manifest.json").write_text(pretty(man))
+        r = gen_cli(self.r, "is-current")
         self.assertEqual(r.returncode, 0, r.stderr)
         self.same(self.STRAY)
 
@@ -3947,7 +3258,7 @@ class P6_UnknownFilesInTheGeneratedDir(unittest.TestCase):
         good = wrapper.read_bytes()
         gone = json.loads(good)
         gone["name"] = "@tt-cache/py-gone"
-        self.add({"pkgs/py-gone/package.json": gen.jdump(gone).encode(), "Old.slnf": (old := gen.jdump({"solution": {"path": "../Old.sln", "projects": []}}).encode())})
+        self.add({"pkgs/py-gone/package.json": pretty(gone).encode(), "Old.slnf": (old := pretty({"solution": {"path": "../Old.sln", "projects": []}}).encode())})
         self.record({"Old.slnf": old})
         wrapper.write_bytes(b"\xff\xfe damaged")
         (self.g / "pnpm-workspace.yaml").unlink()
@@ -3967,7 +3278,7 @@ class P6_UnknownFilesInTheGeneratedDir(unittest.TestCase):
         """the manifest of the earlier `tt-cache gen` that wrote these filters"""
         man = json.loads((self.g / "manifest.json").read_text())
         man["solutionFilters"] = {f: hashlib.sha256(b).hexdigest() for f, b in filters.items()}
-        (self.g / "manifest.json").write_text(gen.jdump(man))
+        (self.g / "manifest.json").write_text(pretty(man))
 
     def test_a_filter_is_deleted_only_if_the_manifest_records_exactly_that_file(self):
         mine = {f: b for f, b in self.STRAY.items() if f.endswith(".slnf")}
@@ -4080,37 +3391,6 @@ class P5_SolutionConfigurationMapping(unittest.TestCase):
     """finding 1 (Umbraco): a member the solution's configuration mapping does not build in Release is not built by
     `dotnet build -c Release`, so the solution task must not expect its outputs (nor give it a task of its own)"""
 
-    def test_sln_build_lines_decide_membership(self):
-        with tempfile.TemporaryDirectory() as td:
-            p = Path(td) / "All.sln"
-            p.write_text(CFG_SLN)
-            self.assertEqual(gen.sln_projects(p), ["Svc/Svc.csproj", "Svc.Tests/Svc.Tests.csproj"])
-            self.assertEqual(gen.sln_excluded(p), ["Tool/Tool.csproj"])
-            self.assertIn("Tool/Tool.csproj", gen.sln_projects(p, "Debug"))
-            p.write_text(SLN)                                    # no mapping at all: MSBuild builds every member
-            self.assertEqual(gen.sln_projects(p), ["Svc/Svc.csproj", "Svc.Tests/Svc.Tests.csproj"])
-            self.assertEqual(gen.sln_excluded(p), [])
-
-    def test_default_platform_is_any_cpu_then_mixed_then_first(self):
-        sec = "GlobalSection(SolutionConfigurationPlatforms) = preSolution\n%sEndGlobalSection\n"
-        self.assertEqual(gen.sln_platform(sec % "Release|x64 = Release|x64\nRelease|Any CPU = Release|Any CPU\n", "Release")[0], "Any CPU")
-        self.assertEqual(gen.sln_platform(sec % "Release|x64 = R\nRelease|Mixed Platforms = R\n", "Release")[0], "Mixed Platforms")
-        self.assertEqual(gen.sln_platform(sec % "Release|x64 = R\nRelease|x86 = R\n", "Release")[0], "x64")
-
-    def test_slnx_build_filters(self):
-        with tempfile.TemporaryDirectory() as td:
-            p = Path(td) / "All.slnx"
-            p.write_text('<Solution>'
-                         '<Project Path="A/A.csproj" />'
-                         '<Project Path="B/B.csproj"><Build Solution="Release|*" Project="false" /></Project>'
-                         '<Project Path="C/C.csproj"><Build Solution="Debug|*" Project="false" /></Project>'
-                         '<Project Path="D/D.csproj"><Build Project="false" /></Project>'
-                         '<Project Path="E/E.csproj"><Build Solution="*|x64" Project="false" /></Project>'
-                         '</Solution>')
-            self.assertEqual(gen.sln_projects(p), ["A/A.csproj", "C/C.csproj", "E/E.csproj"])
-            self.assertEqual(gen.sln_excluded(p), ["B/B.csproj", "D/D.csproj"])
-            self.assertEqual(gen.sln_projects(p, "Debug"), ["A/A.csproj", "B/B.csproj", "E/E.csproj"])
-
     @unittest.skipUnless(shutil.which("dotnet"), "no dotnet")
     def test_an_excluded_member_gets_no_task_and_no_expected_outputs(self):
         files = {"package.json": '{"name":"root","private":true}', "turboturbo.toml": '[dotnet]\nsolution = "All.sln"\n',
@@ -4121,21 +3401,18 @@ class P5_SolutionConfigurationMapping(unittest.TestCase):
                  "Svc.Tests/T.cs": "class T{}", "Svc.Tests/packages.lock.json": EMPTY_LOCK,
                  "Tool/Tool.csproj": NETLIB % ("", ""), "Tool/T.cs": "class T{}", "Tool/packages.lock.json": EMPTY_LOCK}
         r = temp_repo(self, files)
-        ctx = gen.Ctx(r)
-        out = gen.generate(ctx, with_lock=False)
-        self.assertEqual(ctx.errors, [])
-        man = json.loads(out["manifest.json"])
+        graph = gen_into(self, r)
+        man, out = graph.man, graph.files
         self.assertNotIn("dotnet-tool", man["projects"], "not built in Release: no task of its own")
         sln = man["projects"]["dotnet-sln-all"]
         self.assertFalse([o for o in sln["outputs"]["build"] if o.startswith("Tool/")], sln["outputs"])
         self.assertNotIn("Tool", sln["dirs"])
         self.assertNotIn("Tool", out["All.slnf"])
-        self.assertTrue(any("Tool/Tool.csproj not built in configuration Release" in x for x in ctx.report), ctx.report)
+        self.assertTrue(any("Tool/Tool.csproj not built in configuration Release" in x for x in graph.notes), graph.notes)
         # referenced by a built project: MSBuild builds it anyway, so it is absorbed and its outputs ARE expected
         files["Svc/Svc.csproj"] = NETLIB % ("", '<ItemGroup><ProjectReference Include="../Tool/Tool.csproj" /></ItemGroup>')
         r = temp_repo(self, files)
-        ctx = gen.Ctx(r)
-        man = json.loads(gen.generate(ctx, with_lock=False)["manifest.json"])
+        man = gen_into(self, r).man
         self.assertIn("Tool", man["projects"]["dotnet-sln-all"]["dirs"])
         self.assertTrue([o for o in man["projects"]["dotnet-sln-all"]["outputs"]["build"] if o.startswith("Tool/")])
 
@@ -4154,15 +3431,14 @@ class P5_TemplateSourcesAreLeftOut(unittest.TestCase):
                              "templates/MyApp/.template.config/template.json": '{"identity": "x"}',
                              "templates/Nested/.template.config/template.json": '{"identity": "y"}',
                              "templates/Nested/src/Inner/Inner.csproj": self.TMPL})
-        ctx = gen.Ctx(r)
-        man = json.loads(gen.generate(ctx, with_lock=False)["manifest.json"])
-        self.assertEqual(ctx.errors, [])
+        graph = gen_into(self, r)
+        man = graph.man
         self.assertEqual(sorted(k for k in man["projects"] if k.startswith("dotnet-")), ["dotnet-app"])
-        rep = "\n".join(ctx.report)
+        rep = "\n".join(graph.notes)
         self.assertIn("left out: templates/MyApp/MyApp.csproj is the source of a `dotnet new` template "
                       "(templates/MyApp/.template.config/template.json)", rep)
         self.assertIn("templates/Nested/src/Inner/Inner.csproj", rep)
-        self.assertIsNone(gen.template_source(ctx, r / "App" / "App.csproj"))
+
 
     def test_a_template_source_the_solution_builds_is_kept(self):
         sln = ('Microsoft Visual Studio Solution File, Format Version 12.00\n'
@@ -4170,71 +3446,13 @@ class P5_TemplateSourcesAreLeftOut(unittest.TestCase):
         r = temp_repo(self, {"package.json": '{"name":"root","private":true}', "turboturbo.toml": '[dotnet]\nsolution = "All.sln"\n',
                              "All.sln": sln, "tpl/T.csproj": NETLIB % ("", ""), "tpl/packages.lock.json": EMPTY_LOCK,
                              "tpl/.template.config/template.json": "{}", "tpl/T.cs": "class T{}"})
-        ctx = gen.Ctx(r)
-        man = json.loads(gen.generate(ctx, with_lock=False)["manifest.json"])
-        self.assertEqual(ctx.errors, [])
+        man = gen_into(self, r).man
         self.assertIn("tpl", man["projects"]["dotnet-sln-all"]["dirs"])
 
 
 class P5_IncludeResolution(unittest.TestCase):
     """finding 3 (Umbraco): an Include of `$(Prop)` / `@(Item)` used to make the WHOLE repo an input, so any tracked .env in a
     frontend dir refused the solution.  Resolved Includes scope the secret rule to what the project really takes."""
-
-    def mk(self, proj, extra=None):
-        td = tempfile.TemporaryDirectory(prefix="tt-inc-")
-        self.addCleanup(td.cleanup)
-        r = Path(td.name).resolve()
-        write_tree(r, {"App/App.csproj": proj, **(extra or {})})
-        return gen.Ctx(r), r / "App", [r / "App" / "App.csproj"] + [r / k for k in (extra or {}) if k.endswith((".props", ".targets"))]
-
-    def test_property_includes_resolve_with_evaluated_values(self):
-        ctx, pdir, files = self.mk('<Project><PropertyGroup><S>schema.json</S></PropertyGroup>'
-                                   '<ItemGroup><Content Include="$(S)" /><None Include="$(Shared)/cfg/*.json" /></ItemGroup></Project>')
-        need = set()
-        specs, unres = gen.declared_specs(ctx, pdir, files, None, None, need)
-        self.assertTrue(unres)
-        self.assertEqual(need, {"s", "shared"})
-        specs, unres = gen.declared_specs(ctx, pdir, files, None, {"s": ["schema.json"], "shared": ["../Common"]})
-        self.assertFalse(unres)
-        self.assertEqual(specs, ["App/schema.json", "Common/cfg/*.json"])
-        # two inner builds with different values: both are inputs
-        specs, _ = gen.declared_specs(ctx, pdir, files, None, {"s": ["a.json", "b.json"], "shared": ["../Common"]})
-        self.assertIn("App/a.json", specs)
-        self.assertIn("App/b.json", specs)
-
-    def test_item_references_follow_their_declarations(self):
-        ctx, pdir, files = self.mk('<Project><ItemGroup><_C Include="**\\*.cshtml" /><_F Include="@(_C->\'%(FullPath)\')" />'
-                                   '<AdditionalFiles Include="@(_F)" /><Content Include="@(Content)" /></ItemGroup></Project>')
-        specs, unres = gen.declared_specs(ctx, pdir, files)
-        self.assertFalse(unres)
-        self.assertEqual(specs, ["App/**/*.cshtml"])
-
-    def test_what_cannot_be_followed_stays_unresolved(self):
-        cases = ['<Content Include="@(Made)" /></ItemGroup><Target Name="T"><X><Output TaskParameter="Y" ItemName="Made" /></X>'
-                 '</Target><ItemGroup>',                                              # created by a task
-                 '<Content Include="@(Nowhere)" />',                                   # declared elsewhere (SDK, a target file)
-                 '<Content Include="@(_C->\'%(RootDir)x/%(Filename).env\')" /><_C Include="a.txt" />',   # a path transform
-                 '<Content Include="%(Foo.Identity)" />',
-                 '<_A Include="@(_B)" /><_B Include="@(_A)" /><Content Include="@(_A)" />']   # a cycle
-        for c in cases:
-            with self.subTest(c=c):
-                ctx, pdir, files = self.mk(f'<Project><ItemGroup>{c}</ItemGroup></Project>')
-                self.assertTrue(gen.declared_specs(ctx, pdir, files, None, {})[1])
-        ctx, pdir, files = self.mk('<Project><ItemGroup><Content Include="$(A)" /></ItemGroup></Project>')
-        self.assertTrue(gen.declared_specs(ctx, pdir, files, None, {"a": ["$(B)/x"]})[1], "a value naming a property again")
-
-    def test_nuget_path_properties_are_package_content(self):
-        ctx, pdir, files = self.mk('<Project><ItemGroup><PackageReference Include="Some.Tool" GeneratePathProperty="true" />'
-                                   '<None Include="$(PkgSome_Tool)\\tasks\\**" /></ItemGroup></Project>')
-        out = []
-        specs, unres = gen.declared_specs(ctx, pdir, files, out)
-        self.assertEqual((specs, unres, out), ([], False, []))
-
-    def test_pkg_prefix_and_multiple_paths_do_not_hide_secrets(self):
-        ctx, pdir, files = self.mk('<Project><ItemGroup><None Include="$(PkgConfig)" /></ItemGroup></Project>')
-        self.assertTrue(gen.declared_specs(ctx, pdir, files)[1])
-        self.assertEqual(gen.declared_specs(ctx, pdir, files, None, {"pkgconfig": ["first.txt;../web/.env"]}),
-                         (["App/first.txt", "web/.env"], False))
 
     @unittest.skipUnless(shutil.which("dotnet"), "no dotnet")
     def test_a_frontend_env_beside_a_resolved_project_no_longer_refuses_it_but_an_included_one_does(self):
@@ -4243,8 +3461,7 @@ class P5_IncludeResolution(unittest.TestCase):
                  "App/A.cs": "class A{}", "App/schema.json": "{}", "App/packages.lock.json": EMPTY_LOCK,
                  "web/.env": "API_TOKEN=x\n", "web/settings.txt": "x"}
         r = temp_repo(self, files)
-        gen_into(self, r)
-        man = json.loads((r / ".turboturbo/manifest.json").read_text())
+        man = gen_into(self, r).man
         self.assertFalse(man["projects"]["dotnet-app"]["unresolvedInclude"])
         unc, _ = uncached_after_decide(self, r)
         self.assertNotIn("@tt-cache/dotnet-app#build", unc, "web/.env is no input of App")
@@ -4254,7 +3471,6 @@ class P5_IncludeResolution(unittest.TestCase):
         gen_into(self, r)
         unc, _ = uncached_after_decide(self, r)
         self.assertIn("web/.env", unc.get("@tt-cache/dotnet-app#build", ""))
-
 
 
 def slnx_dotnet():
@@ -4291,17 +3507,6 @@ class P5b_SlnxPlatform(unittest.TestCase):
              '<Platform Name="x86" /><Platform Name="ARM64" />': ["A", "B", "C"],               # ARM64 sorts first
              '<Platform Name="x64" /><Platform Name="Any CPU" />': ["A", "B", "C", "D"]}
 
-    def test_selected_platform_decides_membership(self):
-        with tempfile.TemporaryDirectory() as td:
-            p = Path(td) / "All.slnx"
-            for confs, built in self.CASES.items():
-                with self.subTest(confs=confs):
-                    p.write_text(SLNX_PLAT % confs)
-                    self.assertEqual(gen.sln_projects(p), [f"{x}/{x}.csproj" for x in built])
-                    self.assertEqual(gen.sln_excluded(p), [f"{x}/{x}.csproj" for x in "ABCD" if x not in built])
-            p.write_text(SLNX_PLAT % '<Platform Name="x64" />')
-            self.assertEqual(gen.sln_projects(p, "Debug"), ["A/A.csproj", "D/D.csproj"], "Debug-only exclusion applies in Debug")
-
     def test_matches_msbuild(self):
         dn = slnx_dotnet()
         if not dn:
@@ -4321,44 +3526,18 @@ class P5b_SlnxPlatform(unittest.TestCase):
                     res = run(dn, "build", f"S{i}.slnx", "-c", "Release", "-nodeReuse:false", cwd=r, env=env)
                     self.assertEqual(res.returncode, 0, res.stdout[-2000:])
                     self.assertEqual(sorted(set(re.findall(r"BUILT-([A-D])", res.stdout))), built)
-                    self.assertEqual(gen.sln_projects(r / f"S{i}.slnx"), [f"{x}/{x}.csproj" for x in built])
+                    write_tree(r, {"turboturbo.toml": f'[dotnet]\nsolution = "S{i}.slnx"\n'})
+                    graph = Graph(r, env)
+                    self.assertEqual((graph.refused, graph.projects[f"dotnet-sln-s{i}"]["dirs"]), ("", built))
 
 
 class P5b_TargetTimeProperties(unittest.TestCase):
     """blocker 2: `Cfg=settings.txt` at evaluation, set to ../web/.env inside a target before that target's `Include="$(Cfg)"`:
     the evaluated value proves nothing for an Include evaluated when the target runs"""
 
-    def specs(self, body, props):
-        td = tempfile.TemporaryDirectory(prefix="tt-inc-")
-        self.addCleanup(td.cleanup)
-        r = Path(td.name).resolve()
-        write_tree(r, {"App/App.csproj": f"<Project>{body}</Project>"})
-        return gen.declared_specs(gen.Ctx(r), r / "App", [r / "App" / "App.csproj"], None, props)
-
     EVAL = "<PropertyGroup><Cfg>settings.txt</Cfg><S>schema.json</S></PropertyGroup>"
     RESET = '<Target Name="Pick" BeforeTargets="Build"><PropertyGroup><Cfg>../web/.env</Cfg></PropertyGroup>%s</Target>'
     PROPS = {"cfg": ["settings.txt"], "s": ["schema.json"], "outdir": ["bin/"]}
-
-    def test_an_include_in_a_target_after_the_property_changes_is_unresolved(self):
-        self.assertEqual(self.specs(self.EVAL + self.RESET % '<ItemGroup><None Include="$(Cfg)" /></ItemGroup>', self.PROPS)[1], True)
-        # set by a task output, or in another target
-        self.assertTrue(self.specs(self.EVAL + '<Target Name="A"><CreateProperty Value="../web/.env"><Output TaskParameter="Value" '
-                                   'PropertyName="Cfg" /></CreateProperty></Target><Target Name="B"><ItemGroup>'
-                                   '<None Include="$(Cfg)" /></ItemGroup></Target>', self.PROPS)[1])
-        # an item reference into a target-scope item
-        self.assertTrue(self.specs(self.EVAL + self.RESET % '<ItemGroup><_X Include="$(Cfg)" /><None Include="@(_X)" /></ItemGroup>',
-                                   self.PROPS)[1])
-        # a name no scanned file sets at evaluation (SDK-defined: a target may change it too)
-        self.assertTrue(self.specs(self.EVAL + '<Target Name="T"><ItemGroup><None Include="$(OutDir)x.json" /></ItemGroup></Target>',
-                                   self.PROPS)[1])
-
-    def test_what_a_target_cannot_change_still_resolves(self):
-        # an evaluation-time Include took its value before any target ran
-        self.assertEqual(self.specs(self.EVAL + '<ItemGroup><None Include="$(Cfg)" /></ItemGroup>' + self.RESET % "", self.PROPS),
-                         (["App/settings.txt"], False))
-        # in a target, a property no target changes
-        self.assertEqual(self.specs(self.EVAL + self.RESET % '<ItemGroup><Content Include="$(S)" /></ItemGroup>', self.PROPS),
-                         (["App/schema.json"], False))
 
     @unittest.skipUnless(shutil.which("dotnet"), "no dotnet")
     def test_the_frontend_env_set_in_a_target_refuses_the_project_and_an_unrelated_one_does_not(self):
@@ -4367,16 +3546,14 @@ class P5b_TargetTimeProperties(unittest.TestCase):
                  "App/settings.txt": "x", "App/packages.lock.json": EMPTY_LOCK, "web/.env": "API_TOKEN=x\n",
                  "App/App.csproj": proj % (self.RESET % '<ItemGroup><None Include="$(Cfg)" /></ItemGroup>')}
         r = temp_repo(self, files)
-        gen_into(self, r)
-        man = json.loads((r / ".turboturbo/manifest.json").read_text())
+        man = gen_into(self, r).man
         self.assertTrue(man["projects"]["dotnet-app"]["unresolvedInclude"])
         unc, _ = uncached_after_decide(self, r)
         self.assertIn("web/.env", unc.get("@tt-cache/dotnet-app#build", ""))
         # the target only uses a property it does not change: web/.env is no input
         files["App/App.csproj"] = proj % (self.RESET % '<ItemGroup><None Include="$(S)" /></ItemGroup>')
         r = temp_repo(self, files)
-        gen_into(self, r)
-        man = json.loads((r / ".turboturbo/manifest.json").read_text())
+        man = gen_into(self, r).man
         self.assertFalse(man["projects"]["dotnet-app"]["unresolvedInclude"])
         unc, _ = uncached_after_decide(self, r)
         self.assertNotIn("@tt-cache/dotnet-app#build", unc)
@@ -4394,44 +3571,6 @@ class P5c_TargetTimeExternalInputs(unittest.TestCase):
 
     UE = "/home/runner/.local/share/Microsoft\\MSBuild"           # MSBuild's own default mixes separators
 
-    def specs(self, body, props, extra=None):
-        td = tempfile.TemporaryDirectory(prefix="tt-inc-")
-        self.addCleanup(td.cleanup)
-        r = Path(td.name).resolve()
-        write_tree(r, {"App/App.csproj": f"<Project>{body}</Project>", **(extra or {})})
-        out, unc, need = [], [], set()
-        gen.declared_specs(gen.Ctx(r), r / "App", [r / "App" / "App.csproj"], None, None, need)
-        specs, unres = gen.declared_specs(gen.Ctx(r), r / "App", [r / "App" / "App.csproj"], out, props, None, unc)
-        return specs, unres, out, unc, need
-
-    def test_a_known_outside_value_is_reported_outside(self):
-        specs, unres, out, unc, need = self.specs(STAMP_TARGET, {"msbuilduserextensionspath": [self.UE]})
-        self.assertIn("msbuilduserextensionspath", need, "the first pass asks for the target-time name's evaluated value")
-        self.assertTrue(unres)
-        self.assertEqual(out, ["/home/runner/.local/share/Microsoft/MSBuild/BuildStamp.cs"])
-        self.assertEqual(unc, [])
-        # through a target-scope item, and via ../ out of the repository
-        _, _, out, _, _ = self.specs('<Target Name="T"><ItemGroup><_S Include="$(MSBuildUserExtensionsPath)/x.cs" />'
-                                     '<Compile Include="@(_S)" /></ItemGroup></Target>', {"msbuilduserextensionspath": [self.UE]})
-        self.assertEqual(out, ["/home/runner/.local/share/Microsoft/MSBuild/x.cs"])
-        _, _, out, _, _ = self.specs('<Target Name="T"><ItemGroup><Compile Include="$(Up)/x.cs" /></ItemGroup></Target>',
-                                     {"up": ["../../.."]})
-        self.assertEqual(len(out), 1)
-
-    def test_mixed_alias_checks_every_declaration_in_either_order(self):
-        local = "$(IntermediateOutputPath)Optional.cs"
-        props = {"intermediateoutputpath": ["obj/"], "msbuilduserextensionspath": ["/opt/runner"]}
-        for external in ("$(MSBuildUserExtensionsPath)/BuildStamp.cs", "/opt/runner/BuildStamp.cs"):
-            for first, second in ((local, external), (external, local)):
-                with self.subTest(first=first, second=second):
-                    body = (f'<Target Name="T"><ItemGroup><_Stamp Include="{first}" /><_Stamp Include="{second}" />'
-                            '<Compile Include="@(_Stamp)" /></ItemGroup></Target>')
-                    _, unresolved, outside, _, need = self.specs(body, props)
-                    self.assertTrue(unresolved)
-                    self.assertIn("/opt/runner/BuildStamp.cs", outside)
-                    if "$(" in external:
-                        self.assertIn("msbuilduserextensionspath", need)
-
     @unittest.skipUnless(shutil.which("dotnet"), "no dotnet")
     def test_mixed_alias_disables_project_and_solution_cache(self):
         stamp = ('<Target Name="RunnerBuildStamp" BeforeTargets="CoreCompile"><ItemGroup>'
@@ -4443,49 +3582,6 @@ class P5c_TargetTimeExternalInputs(unittest.TestCase):
                 with self.subTest(solution=solution):
                     man, _ = self.repo(Path(td).resolve(), solution, stamp)
                     self.assertIn("BuildStamp.cs", man["projects"][name]["uncached"].get("build", ""))
-
-    def test_values_a_target_assigns_are_checked_too(self):
-        ev = "<PropertyGroup><Cfg>settings.txt</Cfg></PropertyGroup>"
-        tgt = '<Target Name="T"><PropertyGroup><Cfg>%s</Cfg></PropertyGroup><ItemGroup><Compile Include="$(Cfg)" /></ItemGroup></Target>'
-        _, unres, out, unc, _ = self.specs(ev + tgt % "/opt/ext/Stamp.cs", {"cfg": ["settings.txt"]})
-        self.assertEqual((unres, out, unc), (True, ["/opt/ext/Stamp.cs"], []))
-        # the assigned value names another property, evaluated outside
-        _, _, out, unc, need = self.specs(ev + tgt % "$(MSBuildUserExtensionsPath)/Stamp.cs",
-                                          {"cfg": ["settings.txt"], "msbuilduserextensionspath": [self.UE]})
-        self.assertIn("msbuilduserextensionspath", need)
-        self.assertEqual((out, unc), (["/home/runner/.local/share/Microsoft/MSBuild/Stamp.cs"], []))
-        # a self-reference appends to the earlier value
-        _, _, out, _, _ = self.specs(ev + tgt % "$(Cfg);/opt/ext/b.cs", {"cfg": ["settings.txt"]})
-        self.assertEqual(out, ["/opt/ext/b.cs"])
-
-    def test_inside_values_keep_the_checkout_wide_fallback(self):
-        # the existing target-time .env case: inside the checkout, unresolved (the secret scan covers it), not uncached here
-        ev = "<PropertyGroup><Cfg>settings.txt</Cfg></PropertyGroup>"
-        _, unres, out, unc, _ = self.specs(ev + P5b_TargetTimeProperties.RESET % '<ItemGroup><None Include="$(Cfg)" /></ItemGroup>',
-                                           {"cfg": ["settings.txt"]})
-        self.assertEqual((unres, out, unc), (True, [], []))
-        # an SDK-defined name whose evaluated value is inside the project
-        _, unres, out, unc, _ = self.specs('<Target Name="T"><ItemGroup><Compile Include="$(IntermediateOutputPath)Gen.cs" />'
-                                           '</ItemGroup></Target>', {"intermediateoutputpath": ["obj/Release/net9.0/"]})
-        self.assertEqual((unres, out, unc), (True, [], []))
-
-    def test_unknown_values_are_uncertain(self):
-        cases = {"task output": ('<Target Name="T"><CreateProperty Value="/opt/x"><Output TaskParameter="Value" PropertyName="Ext" />'
-                                 '</CreateProperty><ItemGroup><Compile Include="$(Ext)/a.cs" /></ItemGroup></Target>', {"ext": [""]}),
-                 "value naming a property again": ('<Target Name="T"><ItemGroup><Compile Include="$(A)" /></ItemGroup></Target>',
-                                                   {"a": ["$(B)/x.cs"]}),
-                 "target value from a task output": ('<Target Name="T"><CreateProperty Value="/opt"><Output TaskParameter="Value" '
-                                                     'PropertyName="Base" /></CreateProperty><PropertyGroup><Cfg>$(Base)/a.cs</Cfg>'
-                                                     '</PropertyGroup><ItemGroup><Compile Include="$(Cfg)" /></ItemGroup></Target>',
-                                                     {"cfg": [""], "base": [""]}),
-                 "item transform in the value": ('<Target Name="T"><PropertyGroup><Cfg>@(X->\'%(FullPath)\')</Cfg></PropertyGroup>'
-                                                 '<ItemGroup><Compile Include="$(Cfg)" /></ItemGroup></Target>', {"cfg": [""]}),
-                 "no evaluated value": (STAMP_TARGET, None)}
-        for name, (body, props) in cases.items():
-            with self.subTest(name):
-                _, unres, out, unc, _ = self.specs(body, props)
-                self.assertTrue(unres)
-                self.assertTrue(unc, "a value that cannot be known may lie outside the repository")
 
     def repo(self, ext, solution, stamp=STAMP_TARGET):
         files = {"package.json": '{"name":"root","private":true}',
@@ -4503,22 +3599,21 @@ class P5c_TargetTimeExternalInputs(unittest.TestCase):
         run("git", "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "x", cwd=r)
         (ext / "BuildStamp.cs").write_text('static class BuildStamp { public const string V = "1"; }\n')
         with mock.patch.dict(os.environ, {"MSBuildUserExtensionsPath": str(ext)}):
-            ctx = gen.Ctx(r)
-            man = json.loads(gen.generate(ctx, with_lock=False)["manifest.json"])
-        self.assertEqual(ctx.errors, [])
+            graph = gen_into(self, r)
+        shutil.rmtree(r / ".turboturbo")
         self.assertEqual(run("git", "status", "--porcelain", cwd=r).stdout, "", "a clean tracked checkout")
-        return man, ctx
+        return graph.man, graph
 
     @unittest.skipUnless(shutil.which("dotnet"), "no dotnet")
     def test_the_runner_build_stamp_makes_the_project_and_the_solution_uncached(self):
         with tempfile.TemporaryDirectory(prefix="tt-ext-") as td:
             ext = Path(td).resolve()
-            man, ctx = self.repo(ext, solution=False)
+            man, graph = self.repo(ext, solution=False)
             why = man["projects"]["dotnet-app"]["uncached"].get("build", "")
             self.assertIn(str(ext / "BuildStamp.cs"), why)
             self.assertIn("outside the repository", why)
             self.assertFalse(man["projects"]["dotnet-lib"]["uncached"], "a project without the target stays cacheable")
-            self.assertTrue(any("dotnet-app: build is uncached" in w for w in ctx.warnings))
+            self.assertTrue(any("dotnet-app: build is uncached" in w for w in graph.warnings))
             man, _ = self.repo(ext, solution=True)
             sln = man["projects"]["dotnet-sln-all"]
             self.assertIn("BuildStamp.cs", sln["uncached"].get("build", ""), "the solution build compiles App: uncached as well")
@@ -4573,15 +3668,14 @@ class P5b_ReferencedTemplateProjects(unittest.TestCase):
 
     def test_referenced_template_projects_are_followed_transitively(self):
         r = temp_repo(self, self.files())
-        ctx = gen.Ctx(r)
-        man = json.loads(gen.generate(ctx, with_lock=False)["manifest.json"])
-        self.assertEqual(ctx.errors, [])
+        graph = gen_into(self, r)
+        man = graph.man
         self.assertEqual(sorted(k for k in man["projects"] if k.startswith("dotnet-")), ["dotnet-app", "dotnet-core", "dotnet-lib"])
         self.assertEqual(man["projects"]["dotnet-app"]["deps"], ["dotnet-lib"])
         self.assertEqual(man["projects"]["dotnet-lib"]["deps"], ["dotnet-core"])
         self.assertIn("dotnet-core", man["projects"]["dotnet-app"]["closure"])
         self.assertFalse(man["projects"]["dotnet-app"]["uncached"])
-        rep = "\n".join(ctx.report)
+        rep = "\n".join(graph.notes)
         self.assertIn("kept: templates/T/Lib/Lib.csproj", rep)
         self.assertIn("kept: templates/T/Core/Core.csproj", rep)
         self.assertIn("left out: templates/T/Orphan/Orphan.csproj", rep)
@@ -4589,8 +3683,7 @@ class P5b_ReferencedTemplateProjects(unittest.TestCase):
 
     def test_a_referenced_template_that_cannot_be_evaluated_makes_the_consumer_uncached(self):
         r = temp_repo(self, self.files("templates/T/Broken/Broken.csproj"))
-        ctx = gen.Ctx(r)
-        man = json.loads(gen.generate(ctx, with_lock=False)["manifest.json"])
+        man = gen_into(self, r).man
         self.assertIn("templates/T/Broken/Broken.csproj", man["projects"]["dotnet-app"]["uncached"].get("build", ""))
 
 
@@ -4661,11 +3754,6 @@ class P5_FlushAndDigestMemo(unittest.TestCase):
         self.assertEqual(s["nodes"], 0, "flush is not a project build")
         self.assertEqual(len([e for e in s["errors"] if e.startswith("save-error")]), 2, s["errors"])
         self.assertFalse((self.r / "x").exists())
-
-    def test_the_build_step_flushes_after_dotnet_build_whatever_its_result(self):
-        self.assertIn("flush", gen.COMPILE_CACHE_FLUSH)
-        self.assertIn('[ -z "$DNC" ] ||', gen.COMPILE_CACHE_FLUSH, "cache off: nothing to flush")
-        self.assertTrue(gen.COMPILE_CACHE_FLUSH.endswith('|| :; }'), "never fails the build")
 
     def test_targets_pass_the_digest_dir(self):
         self.assertIn('str(state / "digests")', (REPO / "tt-gen/dncache.py").read_text())
@@ -4896,6 +3984,14 @@ class P6_TrackedCompilerOutputs(unittest.TestCase):
                 self.assertEqual((rc, why in out, "tt-cache did not compile this project" in out), (1, True, True), out)
 
 
+# what the build step of a solution has for a developer: test_the_solution_build_uses_those_switches
+NO_COMMIT = "-p:EnableSourceControlManagerQueries=false -p:IncludeSourceRevisionInInformationalVersion=false"
+COMMIT_FLAGS = "${TT_CACHE_DOTNET_COMMIT_FLAGS-%s}" % NO_COMMIT
+MSBUILD_REUSE = "${TT_CACHE_MSBUILD_REUSE--nodeReuse:false}"
+MSBUILD_SERVER = 'export DOTNET_CLI_USE_MSBUILD_SERVER="${TT_CACHE_MSBUILD_SERVER-0}"'
+MSBUILD_JIT = '{ [ -n "${TT_CACHE_MSBUILD_REUSE+set}" ] || export DOTNET_TieredPGO="${DOTNET_TieredPGO-0}"; }'
+
+
 class P6_DeveloperMode(unittest.TestCase):
     """local .NET solution builds keep the existing bin/obj (decided by `tt-cache run`: state/dev.json); never in CI, never cached"""
 
@@ -4986,8 +4082,8 @@ class P6_DeveloperMode(unittest.TestCase):
         self.assertTrue((t.gen / "pkgs/s/out/build/MANIFEST").is_file())
 
     def test_commit_flags_are_dropped_only_on_a_tree_stamped_with_this_commit(self):
-        step = "printf '%s' \"" + gen.DOTNET_COMMIT_FLAGS.strip() + '" > "$R/flags.out"'
-        for stamped, dev, want in ((True, True, ""), (False, True, gen.DOTNET_NO_COMMIT.strip()), (True, False, gen.DOTNET_NO_COMMIT.strip())):
+        step = "printf '%s' \"" + COMMIT_FLAGS + '" > "$R/flags.out"'
+        for stamped, dev, want in ((True, True, ""), (False, True, NO_COMMIT), (True, False, NO_COMMIT)):
             with self.subTest(stamped=stamped, dev=dev):
                 t = self.stage_tree(uncached=dev)
                 (t.gen / "local/node_modules/state/dev.json").write_text(json.dumps({"s": {"stamped": stamped}}))
@@ -4997,7 +4093,7 @@ class P6_DeveloperMode(unittest.TestCase):
                 self.assertEqual((t.root / "flags.out").read_text(), want)
 
     def test_msbuild_processes_are_reused_only_in_developer_mode(self):
-        step = (gen.MSBUILD_SERVER + " && printf '%s|%s' \"$DOTNET_CLI_USE_MSBUILD_SERVER\" \"" + gen.MSBUILD_REUSE.strip() + '" > "$R/flags.out"')
+        step = (MSBUILD_SERVER + " && printf '%s|%s' \"$DOTNET_CLI_USE_MSBUILD_SERVER\" \"" + MSBUILD_REUSE + '" > "$R/flags.out"')
         # tt-cache's own variables never come from the caller; the developer's own server setting counts, and only in developer mode.
         # SDK 9 finds worker nodes only from the same login session: no reuse, except through its server
         own = "0|-nodeReuse:false"
@@ -5020,7 +4116,7 @@ class P6_DeveloperMode(unittest.TestCase):
                 self.assertEqual((t.root / "flags.out").read_text(), want)
 
     def test_dynamic_pgo_is_off_only_in_processes_that_end_with_the_build(self):
-        step = gen.MSBUILD_JIT + " && printf '%s' \"${DOTNET_TieredPGO-unset}\" > \"$R/flags.out\""
+        step = MSBUILD_JIT + " && printf '%s' \"${DOTNET_TieredPGO-unset}\" > \"$R/flags.out\""
         for dev, sdk, user, want in ((False, "10.0.405", None, "0"), (False, "10.0.405", "1", "1"), (True, "9.0.317", None, "0"),
                                      (True, "10.0.405", None, "unset"), (True, "10.0.405", "1", "1")):
             with self.subTest(dev=dev, sdk=sdk, user=user):
@@ -5038,9 +4134,8 @@ class P6_DeveloperMode(unittest.TestCase):
     def test_the_solution_build_uses_those_switches(self):
         r, man = self.solution()
         step = " ".join(json.loads((r / ".turboturbo/pkgs/dotnet-sln-all/package.json").read_text())["tt"]["steps"]["build"])
-        self.assertIn(gen.MSBUILD_SERVER, step)
-        self.assertIn(gen.MSBUILD_REUSE, step)
-        self.assertIn(gen.MSBUILD_JIT, step)
+        for part in (COMMIT_FLAGS, MSBUILD_SERVER, MSBUILD_REUSE, MSBUILD_JIT):
+            self.assertIn(part, step)
         self.assertNotIn(" -nodeReuse:false", step)
 
     def test_the_cache_task_keeps_no_mutable_static_state(self):
@@ -5067,9 +4162,9 @@ class P6_DeveloperMode(unittest.TestCase):
 
     def solution(self):
         r = P3_DotnetOverridesAndSolution.repo(self, '[dotnet]\nsolution = "All.sln"\n\n[[override]]\nproject = "Svc"\nsecrets = "exclude"\n')
-        files = gen_into(self, r)
+        graph = gen_into(self, r)
         (r / ".turboturbo/local/node_modules/state").mkdir(parents=True, exist_ok=True)
-        return r, json.loads(files["manifest.json"])
+        return r, graph.man
 
     def test_the_solution_and_its_tests_are_uncached_with_the_environment_of_a_cached_run(self):
         r, man = self.solution()

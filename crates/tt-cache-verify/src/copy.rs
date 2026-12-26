@@ -10,7 +10,7 @@ use std::{
 };
 
 use tokio::process::Command;
-use tt_cache_plan::{Decisions, Manifest, is_secret, join};
+use tt_cache_plan::{Decisions, Manifest, files::join, is_secret};
 use tt_cache_run::{Vars, within};
 
 /// Copies the files that Git knows. A secret is not copied, unless the user declared it: then the build needs it, and the key knows that it is there.
