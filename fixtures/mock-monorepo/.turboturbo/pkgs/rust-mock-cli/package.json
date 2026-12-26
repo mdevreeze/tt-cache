@@ -7,8 +7,8 @@
     "@tt-cache/rust-mock-core": "workspace:*"
   },
   "scripts": {
-    "build": "python3 -I \"${TT_CACHE_HOME:?run through bin/tt-cache}/tt-gen/stage.py\" --gen ../.. run rust-mock-cli build",
-    "test": "python3 -I \"${TT_CACHE_HOME:?run through bin/tt-cache}/tt-gen/stage.py\" --gen ../.. run rust-mock-cli test"
+    "build": "\"${TT_CACHE_HOME:?run through bin/tt-cache}/bin/tt-cache\" stage ../.. run rust-mock-cli build",
+    "test": "\"${TT_CACHE_HOME:?run through bin/tt-cache}/bin/tt-cache\" stage ../.. run rust-mock-cli test"
   },
   "tt": {
     "lang": "rust",
@@ -32,7 +32,7 @@
         "export CARGO_TARGET_DIR=\"$S\"",
         "printf 'build.rustflags = [\"--remap-path-prefix=%s=/tt\", \"--remap-path-prefix=%s=/cargo\"]\\n' \"$R\" \"${CARGO_HOME:-$HOME/.cargo}\" > \"$W/remap.toml\"",
         "cargo build -p mock-cli --locked --config \"$W/remap.toml\" --message-format=json-render-diagnostics > \"$W/cargo.json\" || { rc=$?; [ \"${RUSTC_WRAPPER:-}\" = sccache ] && ! timeout 5 sccache --show-stats >/dev/null 2>&1 || exit $rc; echo 'tt-cache: sccache unavailable, retrying without it' >&2; env -u RUSTC_WRAPPER cargo build -p mock-cli --locked --config \"$W/remap.toml\" --message-format=json-render-diagnostics > \"$W/cargo.json\"; }",
-        "python3 -I \"$TT_CACHE_HOME/tt-gen/stage.py\" --gen \"$R/.turboturbo\" cargo-bins \"$W\" \"$S\""
+        "\"$TT_CACHE_HOME/bin/tt-cache\" stage \"$R/.turboturbo\" programs \"$W\" \"$S\""
       ],
       "test": [
         "export CARGO_TARGET_DIR=\"$S\"",

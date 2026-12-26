@@ -38,7 +38,7 @@ from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
-import stage  # noqa: E402  (policy, ownership helpers)
+from gen import is_secret_file  # noqa: E402
 from layout import LOCAL  # noqa: E402
 
 TT = HERE.parent / "bin" / "tt-cache"
@@ -99,20 +99,24 @@ def copy_checkout(root: Path, dst: Path):
     config reads its localhost.key), the key covers them sanitized, and the copy is private (mkdtemp, 0700);
     symlinks are recreated as symlinks, never followed, and only when they stay inside the copy (an absolute or escaping link is
     skipped and reported: a build in the copy must never write back into the checkout)"""
-    stage.init(str(root / ".turboturbo"))
-    out = stage._git(["ls-files", "-z", "-c", "-o", "--exclude-standard"], 120)
-    tracked = set(filter(None, stage._git(["ls-files", "-z", "-c"], 120).split("\0")))
+    env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
+
+    def ls(*args):
+        r = subprocess.run(["git", "-C", str(root), "ls-files", "-z", "-c", *args], check=True, stdout=subprocess.PIPE, env=env)
+        return set(filter(None, os.fsdecode(r.stdout).split("\0")))
+
+    tracked = ls()
     try:
         man = json.loads((root / ".turboturbo" / "manifest.json").read_text("utf-8"))
         needed = {*man.get("secretFiles", []), *man.get("publicEnv", [])} & tracked
     except (OSError, ValueError):
         needed = set()
     n = 0
-    for rel in sorted(set(filter(None, out.split("\0")))):
+    for rel in sorted(ls("-o", "--exclude-standard")):
         src = root / rel
         if rel in needed and src.is_file() and not src.is_symlink():
             pass
-        elif stage.secret(rel) or (stage.content_rule(rel) and src.is_file() and stage._leaks_in(open(src, "rb"), stage.content_rule(rel))):
+        elif is_secret_file(rel, src if src.is_file() else None):
             continue
         if src.is_symlink():
             tgt = os.readlink(src)
@@ -125,7 +129,6 @@ def copy_checkout(root: Path, dst: Path):
         d.parent.mkdir(parents=True, exist_ok=True)
         shutil.copy2(src, d, follow_symlinks=False)
         n += 1
-    env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
     env.update(GIT_CONFIG_NOSYSTEM="1", GIT_CONFIG_GLOBAL="/dev/null")
     for cmd in (["init", "-q"], ["add", "-A"]):
         subprocess.run(["git", "-C", str(dst)] + cmd, check=True, capture_output=True, env=env)

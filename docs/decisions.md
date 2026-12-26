@@ -2,6 +2,15 @@
 
 One entry per decision, newest first. Each entry says what was decided, why, and what it changes. Superseded entries stay, marked as such.
 
+## 2026-12-26 · The staging code moves to Rust
+
+The last part of the fourth step of the Rust program (2026-12-23). The crate `tt-cache-stage` replaces `stage.py`: the generated tasks call the program, and
+`tt-cache run` checks the stored outputs and holds the lock in its own process. The upload of .NET entries uses the same secret scan. A version of the
+sources is in the program and in every key, so every task is built once more. What only served files of an older tt-cache is gone: the backups that were
+restored, the move of the old folders, entries without times in the list of tt-cache's own files, and the `TT_DEP_*` variables next to `TT_CACHE_DEP_*`.
+After an update, tt-cache can ask to move old outputs away once. Python is left in the generator, `tt-cache verify` and the hooks of the .NET cache,
+which move in the fifth step.
+
 ## 2026-12-26 · `tt-cache run` moves to Rust
 
 The second part of the fourth step of the Rust program (2026-12-23). `bin/tt-cache` only finds and starts the program, so every checkout has to build it
