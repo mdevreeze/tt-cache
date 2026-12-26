@@ -215,9 +215,9 @@ tt_args = "--filter='./pkgs/py-uvicorn'"
 edit = { file = "uvicorn/_subprocess.py", find = 'return spawn.Process(target=subprocess_started, kwargs=kwargs)', replace = 'return spawn.Process(None, subprocess_started, kwargs=kwargs)' }
 
 [[project]]
-name = "typer"
+name = "jinja"
 language = "python"
-repo = "fastapi/typer"
-commit = "317e29c5faaa9e6d0607706f5a5c663f9262e473"
-tt_args = "--filter='./pkgs/py-typer'"
-edit = { file = "typer/utils.py", find = 'return "`Option`"', replace = 'return "`" + "Option`"' }
+repo = "pallets/jinja"
+commit = "b09c8735acaa4c2672efd24a254c417c161c0ded"
+tt_args = "--filter='./pkgs/py-jinja2'"
+edit = { file = "src/jinja2/filters.py", find = 'return soft_str(s).upper()', replace = 'return str.upper(soft_str(s))' }
