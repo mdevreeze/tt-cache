@@ -8,7 +8,7 @@ Every script is **fail-soft**: unreachable storage, missing/expired/read-only SA
 | Turbo remote cache | the cache service, `tt-cache service start\|stop` (Rust, [crates/](../crates/)): a process of its own on a random loopback port | `turbo/<hash>` |
 | Rust compiles | sccache through the cache service, `tt-cache sccache start\|stop` (sccache pinned **0.21.0**; `install-sccache.sh` = sha256-verified download) | `sccache/` |
 | pnpm / uv / nuget stores | `tt-cache store restore\|save\|bench <tool> <lockfile...>` (Rust, [crates/](../crates/)) | `<tool>/<key>.tar.zst` |
-| .NET compile outputs (solution mode, per project/TFM) | reads through the cache service, `tt-cache dotnet save` (CI writer upload); MSBuild side: `tt-gen/dncache.py` + `tt-dotnet/TtCompileCache.cs` | `dotnet/<key>.zip` |
+| .NET compile outputs (solution mode, per project/TFM) | reads through the cache service, `tt-cache dotnet save` (CI writer upload); MSBuild side: `crates/tt-cache-dotnet` + `tt-dotnet/TtCompileCache.cs` | `dotnet/<key>.zip` |
 
 The lifecycle rule (`infra/azure/setup.sh`) matches `prefixMatch: cache/`, i.e. every blob in the container: all prefixes above expire
 after 14 days. Details of the .NET compile cache: [docs/reference.md](../docs/reference.md#net-solution-builds).

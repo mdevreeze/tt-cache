@@ -18,10 +18,9 @@ image=tt-package-consumer:el8
 "$engine" build -q -t "$image" - >/dev/null <<EOF
 FROM $CONSUMER_BASE
 RUN dnf -y -q module enable nodejs:22 \\
- && dnf -y -q install dotnet-sdk-10.0 python3.12 git-core nodejs npm \\
- && ln -s /usr/bin/python3.12 /usr/local/bin/python3 \\
+ && dnf -y -q install dotnet-sdk-10.0 git-core nodejs npm \\
  && npm install -g --silent pnpm@$PNPM_VERSION \\
- && dnf clean all && useradd -m agent
+ && dnf clean all && rm -f /usr/bin/python3 && useradd -m agent
 USER agent
 EOF
 

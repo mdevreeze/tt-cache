@@ -90,7 +90,7 @@ pub(crate) fn snapshot(request: &[u8]) -> Result<(), i32> {
         _ => return Err(BAD_REQUEST),
     };
     let members = members(&mut r)?;
-    // `manifest.json` of a pending directory: what `dncache.py flush` reads.  serde_json writes an object's names in order
+    // `manifest.json` of a pending directory: what `tt-cache dotnet save-local` reads.  serde_json writes an object's names in order
     let files: BTreeMap<&str, Option<bool>> = members.iter().map(|m| (m.name, m.source.map(|_| true))).collect();
     let manifest = json!({"files": files, "key": key, "names": names(&members), "node": node, "spool": spool});
     let manifest = serde_json::to_vec(&manifest).map_err(|_| BAD_REQUEST)?;
@@ -122,7 +122,7 @@ fn io(_: impl std::fmt::Debug) -> i32 {
     IO
 }
 
-/// the zip of `dncache.py flush`: deflated members in the order given, then the stored manifest, all dated 1980-01-01.  Each
+/// the zip of `tt-cache dotnet save-local`: deflated members in the order given, then the stored manifest, all dated 1980-01-01.  Each
 /// source is read once, in chunks: its digest is of exactly the bytes that went in
 pub(crate) fn write_entry(request: &[u8]) -> Result<(), i32> {
     let mut r = Reader::new(request)?;

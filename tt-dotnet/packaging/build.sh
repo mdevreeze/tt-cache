@@ -14,13 +14,13 @@ export PATH=$CARGO_HOME/bin:$PATH RUSTUP_TOOLCHAIN=$RUST_VERSION
 # no build path of this container in the library
 export RUSTFLAGS="--remap-path-prefix=$CARGO_HOME=/cargo --remap-path-prefix=/src=/tt"
 
-# native-build runs cargo with --locked and writes the stamp: tt-cache alone decides what the ABI and the source identity are
-cargo fetch --quiet --locked --manifest-path /src/tt-dotnet/native/Cargo.toml
-"$py" -B -I /src/tt-gen/dncache.py native-build --out /tmp/native
-lib=/tmp/native/libtt_dncache_native.so
 cargo fetch --quiet --locked --manifest-path /src/crates/Cargo.toml
 cargo build --release --locked --offline --manifest-path /src/crates/Cargo.toml --target-dir /tmp/program
 program=/tmp/program/release/tt-cache
+# the program builds the library with --locked and writes the stamp: it alone decides what the ABI and the source identity are
+cargo fetch --quiet --locked --manifest-path /src/tt-dotnet/native/Cargo.toml
+TT_CACHE_HOME=/src "$program" dotnet build-library /tmp/native
+lib=/tmp/native/libtt_dncache_native.so
 
 # every version counts, the weak ones too: with a weak statx@GLIBC_2.28 the library fails an immediate-binding load on glibc 2.27
 glibc=$(objdump -T "$lib" "$program" | grep -oE 'GLIBC_[0-9]+(\.[0-9]+)+' | sed 's/GLIBC_//' | sort -uV | tail -n 1)
@@ -44,14 +44,7 @@ cp "$lib" /tmp/native/tt-dncache-native.json "$bundle/"
 "$py" -B -I /notices.py "$root" /src/tt-dotnet/native/Cargo.toml /src/crates/tt-cache/Cargo.toml
 
 # the check tt-cache itself makes before it loads the library, from the packaged files
-"$py" -B -I - "$root" "$bundle" <<'PY'
-import sys
-from pathlib import Path
-sys.path.insert(0, sys.argv[1] + "/tt-gen")
-import dncache
-why, _ = dncache.native_check(Path(sys.argv[2]))
-sys.exit(f"build.sh: the packaged library is not usable: {why}" if why else 0)
-PY
+"$root/bin/tt-cache" dotnet check-library "$bundle"
 
 GLIBC=$glibc "$py" -B -I - "$bundle/tt-dncache-native.json" > "$root/PACKAGE.json" <<'PY'
 import json, os, sys

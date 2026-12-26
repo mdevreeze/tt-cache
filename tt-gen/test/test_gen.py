@@ -27,6 +27,8 @@ from pathlib import Path
 HERE = Path(__file__).resolve().parent
 REPO = HERE.parent.parent
 FIX = REPO / "fixtures" / "mock-monorepo"
+sys.path.insert(0, str(REPO / "tt-dotnet/test"))
+import compile_cache  # noqa: E402
 
 
 def run(*cmd, cwd=None, env=None, input=None):
@@ -2426,13 +2428,6 @@ class P4_6_SccacheStatsInTheSummary(unittest.TestCase):
 
 
 # ------------------------------------------------------------------------------------------- phase 5: .NET per-project compile cache
-def load_dncache():
-    spec = importlib.util.spec_from_file_location("dncache", REPO / "tt-gen" / "dncache.py")
-    m = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(m)
-    return m
-
-
 def installed_sdks() -> list[Path]:
     """the SDKs on PATH and those mise installed (the e2e uses SDK 9, 10 and 11 through mise), each once"""
     out = run("dotnet", "--list-sdks").stdout if shutil.which("dotnet") else ""
@@ -2456,8 +2451,8 @@ class P5_CompileCacheGen(P3_DotnetOverridesAndSolution):
 
     def test_the_solution_build_runs_prepare_then_dotnet_build_with_the_hook(self):
         steps = self.steps('[dotnet]\nsolution = "All.sln"\n')
-        i = next(i for i, s in enumerate(steps) if "dncache.py" in s)
-        self.assertIn('prepare --gen "$R/.turboturbo" --work "$W"', steps[i])
+        i = next(i for i, s in enumerate(steps) if " dotnet prepare " in s)
+        self.assertIn('dotnet prepare "$R" "$W"', steps[i])
         self.assertIn("|| DNC=; }", steps[i], "prepare can never fail the build")
         self.assertIn('export CustomBeforeMicrosoftCommonTargets="${DNC%.targets}.before.targets" '
                       'AfterMicrosoftNETSdkTargets="$DNC${AfterMicrosoftNETSdkTargets:+;', steps[i + 1])
@@ -2465,7 +2460,7 @@ class P5_CompileCacheGen(P3_DotnetOverridesAndSolution):
         self.assertIn("lockfiles save", steps[i + 2].split("dotnet build")[0], "the build restores: the lockfile guard wraps it")
         self.assertFalse([s for s in steps if "dotnet restore" in s], "one dotnet process restores and builds")
         flush = steps[i + 2].split("b=$?; ")[1]
-        self.assertTrue(flush.startswith('{ [ -z "$DNC" ] || ') and " flush --gen " in flush, "whatever the build says, but not without the cache")
+        self.assertTrue(flush.startswith('{ [ -z "$DNC" ] || ') and " dotnet save-local " in flush, "whatever the build says, but not without the cache")
         self.assertIn('|| :; }; [ "$b" = 0 ]', flush, "it never fails the build")
 
     def test_an_inherited_hook_is_kept_with_and_without_the_cache(self):
@@ -2474,12 +2469,10 @@ class P5_CompileCacheGen(P3_DotnetOverridesAndSolution):
         steps = self.steps('[dotnet]\nsolution = "All.sln"\n')
         td = Path(tempfile.mkdtemp(prefix="tt-p5h-"))
         self.addCleanup(shutil.rmtree, td, True)
-        (td / "tt-gen").mkdir()
         (td / "bin").mkdir()
-        (td / "tt-gen/dncache.py").write_text("import os, sys\nif sys.argv[1] == 'prepare': print(os.environ.get('FAKE_HOOK', ''))\n")
         (td / "bin/dotnet").write_text('#!/bin/sh\nprintf "%s|%s" "${AfterMicrosoftNETSdkTargets-unset}" '
                                        '"${CustomBeforeMicrosoftCommonTargets-unset}" > "$OUT"\n')
-        (td / "bin/tt-cache").write_text("#!/bin/sh\n")                 # the lockfile guard
+        (td / "bin/tt-cache").write_text('#!/bin/sh\n[ "$2" != prepare ] || echo "$FAKE_HOOK"\n')
         for f in ("dotnet", "tt-cache"):
             (td / "bin" / f).chmod(0o755)
         for inherited, hook, want in [("/ci/ci.targets", "", "/ci/ci.targets|/ci/ci.targets"),
@@ -2499,7 +2492,7 @@ class P5_CompileCacheGen(P3_DotnetOverridesAndSolution):
     def test_opt_in_project_cache(self):
         config = '[dotnet]\nsolution = "All.sln"\n'
         steps = self.steps(config + "project_cache = true\n")
-        self.assertIn("--project-cache on", " ".join(steps))
+        self.assertIn(" --projects", " ".join(steps))
         self.assertIn("-graph -p:TtProjectGraph=true", " ".join(steps))
         self.assertNotIn("-graph", " ".join(self.steps(config)))
         for options in ('project_cache = "yes"', 'project_cache = true\ncompile_cache = false'):
@@ -2507,9 +2500,9 @@ class P5_CompileCacheGen(P3_DotnetOverridesAndSolution):
 
     def test_compile_cache_false_turns_it_off_and_a_non_boolean_is_an_error(self):
         steps = self.steps('[dotnet]\nsolution = "All.sln"\ncompile_cache = false\n')
-        hook = [s for s in steps if "dncache" in s]
+        hook = [s for s in steps if "bin/tt-cache\" dotnet " in s]
         self.assertEqual(len(hook), 1, "no flush")
-        self.assertIn("--cache off", hook[0], "only the protection of git-tracked files in a local run: P6_TrackedCompilerOutputs")
+        self.assertIn(" --no-cache", hook[0], "only the protection of git-tracked files in a local run: P6_TrackedCompilerOutputs")
         self.assertIn("compile_cache", Graph(self.repo('[dotnet]\nsolution = "All.sln"\ncompile_cache = "no"\n')).refused)
 
     def test_the_hook_is_not_a_task_input_and_per_project_builds_do_not_get_it(self):
@@ -2520,24 +2513,26 @@ class P5_CompileCacheGen(P3_DotnetOverridesAndSolution):
         self.assertFalse([v for v in tj["globalEnv"] if "DNCACHE" in v or "CustomAfter" in v])
         r2 = self.repo("")
         graph = gen_into(self, r2)
-        self.assertNotIn("dncache", json.dumps(graph.tasks("dotnet-svc")["steps"]))
+        self.assertNotIn("dotnet prepare", json.dumps(graph.tasks("dotnet-svc")["steps"]))
 
 
 class P5_CompileCacheTargets(unittest.TestCase):
-    """the hook hands the task EVERY Csc parameter of the SDK in use; one tt-cache does not know turns the cache off, with the reason"""
+    """the hook hands the task EVERY Csc parameter of the SDK in use; one tt-cache does not know turns the cache off, with the reason.
+    (what the files say for a CoreCompile of our own: hooks.rs)"""
 
-    def setUp(self):
-        self.dn = load_dncache()
-
-    @unittest.skipUnless(installed_sdks(), "no dotnet SDK")
-    def test_every_installed_sdks_csc_parameters_are_known(self):
-        for sdk in installed_sdks():
-            core = sdk / "Roslyn" / "Microsoft.CSharp.Core.targets"
-            if core.is_file():
-                with self.subTest(sdk=sdk.name):
-                    names = {n for n, _ in self.dn.csc_params(core)}
-                    self.assertFalse(names - self.dn.KNOWN, f"{sdk.name}: new Csc parameters")
-                    self.assertTrue({"Sources", "References", "Analyzers", "AdditionalFiles", "OutputAssembly"} <= names)
+    def compile_file(self, sdk):
+        """tt-cache's copy of this SDK's CoreCompile"""
+        td = tempfile.TemporaryDirectory(prefix="tt-p5t-")
+        self.addCleanup(td.cleanup)
+        root = Path(td.name)
+        compile_cache.work(root, "sln-a").mkdir(parents=True)
+        (root / "global.json").write_text(json.dumps({"sdk": {"version": sdk.name, "rollForward": "disable"}}))
+        env = {k: v for k, v in os.environ.items() if not k.startswith(("TT_", "Custom"))}
+        r = run(*compile_cache.prepare(root, "sln-a"), cwd=root,
+                env=dict(env, DOTNET_ROOT=str(sdk.parent.parent), PATH=f"{sdk.parent.parent}:{env['PATH']}", XDG_CACHE_HOME=str(root / "xdg")))
+        self.assertIn(f"on ({sdk.name};", r.stderr)
+        (file,) = compile_cache.state(root).glob("compile-cache.corecompile.*.targets")
+        return file.read_text()
 
     @unittest.skipUnless(installed_sdks(), "no dotnet SDK")
     def test_every_installed_sdks_core_compile_is_copied_exactly_with_the_cache_steps_around_csc(self):
@@ -2547,7 +2542,9 @@ class P5_CompileCacheTargets(unittest.TestCase):
             if core.is_file():
                 with self.subTest(sdk=sdk.name):
                     orig = next(t for t in ET.parse(core).getroot().iter() if t.tag.endswith("Target") and t.get("Name") == "CoreCompile")
-                    mine = ET.fromstring(self.dn.render_compile(self.dn.csc_params(core), core)).find("Target")
+                    text = self.compile_file(sdk)
+                    self.assertIn("<_TtWhy></_TtWhy>", text, f"{sdk.name}: new Csc parameters")
+                    mine = ET.fromstring(text).find("Target")
                     self.assertEqual(dict(orig.attrib), dict(mine.attrib), "Inputs, Outputs, DependsOnTargets, Returns as the SDK's")
                     kids = [c for c in orig if isinstance(c.tag, str)]
                     tt = [c for c in mine if c.tag.startswith("TtCompileCache.") or any(x.tag.startswith("_Tt") for x in c)]
@@ -2569,70 +2566,6 @@ class P5_CompileCacheTargets(unittest.TestCase):
                     self.assertEqual(names[i - 2], "TtCompileCache.Protect", "before anything is written, also on a hit")
                     self.assertTrue(all(n in ("PropertyGroup", "ItemGroup") for n in names[:i - 2]), "after CoreCompile's own steps")
 
-    BODY = """<Project xmlns="http://schemas.microsoft.com/developer/msbuild/2003">
-  <Target Name="CoreCompile" Inputs="@(Compile)" Outputs="@(IntermediateAssembly)" DependsOnTargets="$(CoreCompileDependsOn)">
-    <PropertyGroup><NoWarn>$(NoWarn);1701</NoWarn></PropertyGroup>
-    <Csc Condition="'%(_CoreCompileResourceInputs.WithCulture)' != 'true'" Sources="@(Compile)" DisabledWarnings="$(NoWarn)" />
-    <ItemGroup><_CoreCompileResourceInputs Remove="@(_CoreCompileResourceInputs)" /></ItemGroup>
-    <CallTarget Targets="$(TargetsTriggeredByCompilation)" />
-  </Target>
-</Project>
-"""
-
-    def render(self, params, body=BODY):
-        td = tempfile.TemporaryDirectory(prefix="tt-p5t-")
-        self.addCleanup(td.cleanup)
-        core = Path(td.name) / "Microsoft.CSharp.Core.targets"
-        core.write_text(body)
-        return self.dn.render_compile(params, core)
-
-    def test_items_args_and_outputs(self):
-        t = self.render([("Sources", "@(Compile)"), ("Resources", "@(_CoreCompileResourceInputs);@(CompiledLicenseFile)"),
-                         ("OutputAssembly", "@(IntermediateAssembly)"), ("PdbFile", "$(PdbFile)"), ("DefineConstants", "$(DefineConstants)"),
-                         ("SharedCompilationId", "$(SharedCompilationId)"), ("ErrorLog", "$(ErrorLog)"),
-                         ("DisabledWarnings", "$(NoWarn)")])
-        self.assertIn('<_TtItem Include="@(Compile)" TtParam="Sources" />', t)
-        self.assertIn('<_TtItem Include="@(_CoreCompileResourceInputs)" TtParam="Resources" />', t,
-                      "taken before CoreCompile removes them: in the key")
-        self.assertIn('<_TtOut Include="@(IntermediateAssembly)" TtParam="OutputAssembly" />', t)
-        self.assertIn('<_TtOut Include="$(PdbFile)" TtParam="PdbFile"', t)
-        self.assertIn('<_TtOut Include="@(_DebugSymbolsIntermediatePath)"', t)
-        self.assertIn('<_TtArg Include="DefineConstants" Value="$(DefineConstants)" TtOutput="false" />', t)
-        self.assertIn('<_TtArg Include="DisabledWarnings" Value="$(NoWarn)" TtOutput="false" />', t)
-        self.assertIn('<_TtArg Include="ErrorLog" Value="$(ErrorLog)" TtOutput="true" />', t, "written by csc: never content-hashed")
-        self.assertNotIn("SharedCompilationId", t, "differs per session, no effect on the output")
-        self.assertNotIn("TtLate", t)
-        self.assertIn("<_TtWhy></_TtWhy>", t)
-        for why in ("Deterministic is not true", "ErrorLog is set", "EmitCompilerGeneratedFiles", "TtCompileCache=false",
-                    "targets run inside CoreCompile after Csc", "CustomAdditionalCompileOutputs"):
-            self.assertIn(why, t)
-        ET = __import__("xml.etree.ElementTree", fromlist=["x"])
-        root = ET.fromstring(t)
-        self.assertEqual([x.get("Name") for x in root.iter("Target")], ["CoreCompile", "_TtCompileUpToDate"], "no repair or verify target")
-        cc = root.find("Target")
-        self.assertEqual(cc.get("Inputs"), "@(Compile)")
-        self.assertEqual([c.tag for c in cc], ["PropertyGroup", "PropertyGroup", "ItemGroup", "ItemGroup", "TtCompileCache.Protect",
-                                               "TtCompileCache.Restore", "Csc",
-                                               "TtCompileCache.Save", "ItemGroup", "CallTarget"])
-        self.assertEqual(cc.find("Csc").get("Condition"), "('%(_CoreCompileResourceInputs.WithCulture)' != 'true') and '$(_TtHit)' != 'true'")
-        self.assertEqual(root.find("PropertyGroup/_TtCoreCompile").text, "true")
-        self.assertTrue(cc.find("TtCompileCache.Restore").get("SdkTask").endswith("/Microsoft.Build.Tasks.CodeAnalysis.dll"),
-                        "the lookup checks that <Csc> is the SDK's own task")
-        self.assertEqual(cc.find("TtCompileCache.Restore").get("Hook"), "$(_TtDncHook);$(_TtDncCompile)",
-                         "tt's files name this agent's dirs and the SDK's path: left out of the key")
-        self.assertEqual(cc.find("TtCompileCache.Restore").get("KeepPaths"), "true", "a Csc without PathMap: every key keeps the real paths")
-
-    def test_the_path_map_goes_to_csc_only_and_a_project_can_refuse_it(self):
-        body = self.BODY.replace('DisabledWarnings=', 'PathMap="$(PathMap)" DisabledWarnings=')
-        t = self.render([("Sources", "@(Compile)"), ("PathMap", "$(PathMap)")], body)
-        cc = __import__("xml.etree.ElementTree", fromlist=["x"]).fromstring(t).find("Target")
-        self.assertEqual(cc.find("Csc").get("PathMap"), "$(_TtPathMap)")
-        self.assertEqual(cc.find("PropertyGroup/_TtPathMap").text, "$(PathMap)", "unless the lookup decides otherwise")
-        self.assertNotIn("<PathMap>", t, "other targets keep seeing the project's own value")
-        lookup = cc.find("TtCompileCache.Restore")
-        self.assertIn("$(TtPathMap)", lookup.get("KeepPaths"))
-        self.assertIn(("PathMap", "_TtPathMap"), [(o.get("TaskParameter"), o.get("PropertyName")) for o in lookup])
-
     @unittest.skipUnless(installed_sdks(), "no dotnet SDK")
     def test_no_framework_assembly_takes_a_caller_path(self):
         """the task does not look into the SDK's reference assemblies for [CallerFilePath] parameters: only the attribute's own
@@ -2646,48 +2579,9 @@ class P5_CompileCacheTargets(unittest.TestCase):
                 with self.subTest(pack=str(pack)):
                     self.assertEqual([f.name for f in pack.glob("ref/*/*.dll") if b"CallerFilePathAttribute" in f.read_bytes()], [])
 
-    def test_the_early_hook_imports_it_only_where_the_sdks_target_is_certain_and_the_rest_is_reported(self):
-        td = tempfile.TemporaryDirectory(prefix="tt-p5t-")
-        self.addCleanup(td.cleanup)
-        core = Path(td.name) / "Microsoft.CSharp.Core.targets"
-        t = self.dn.render_hook(core, Path("/x/T.dll"), {"_TtDncLocal": "/l"})
-        ET = __import__("xml.etree.ElementTree", fromlist=["x"])
-        root = ET.fromstring(t)
-        self.assertEqual(root.find("PropertyGroup/_TtDncHook").text, "$(_TtDncHook);$(MSBuildThisFileFullPath)")
-        self.assertIsNone(root.find("Import"), "the late hook only reports: it would replace a CoreCompile the project imported")
-        for inherited in ("", "/ci/a&b.targets"):
-            early = ET.fromstring(self.dn.render_before(core, t, Path("/s/cc.targets"), inherited))
-            imp, own = early.findall("Import")
-            self.assertEqual(imp.get("Project"), "/s/cc.targets")
-            for want in ("'$(Language)' == 'C#'", "'$(TtCompileCache)' != 'false'", f"== '{core}'", "Microsoft.CSharp.CurrentVersion.targets'",
-                         "!Exists('$(CSharpDesignTimeTargetsPath)')", "!Exists('$(MSBuildProjectFullPath).user')"):
-                self.assertIn(want, imp.get("Condition"))
-            self.assertEqual(own.get("Project"), "$(CustomBeforeMicrosoftCommonTargets)", "the CI's own file after tt-cache's, as without tt-cache")
-            value = early.find("PropertyGroup/CustomBeforeMicrosoftCommonTargets").text
-            self.assertEqual(value, inherited or r"$(MSBuildExtensionsPath)\v$(MSBuildToolsVersion)\Custom.Before.Microsoft.Common.targets")
-        tg = {x.get("Name"): x for x in root.iter("Target")}
-        self.assertEqual(set(tg), {"_TtCompileNotCached", "_TtCompileReplaced", "_TtProtectTracked", "_TtCoverletSources"})
-        self.assertEqual(tg["_TtCompileNotCached"].get("BeforeTargets"), "CoreCompile")
-        self.assertIn("'$(_TtCoreCompile)' != 'true'", tg["_TtCompileNotCached"].get("Condition"))
-        self.assertEqual(tg["_TtCompileReplaced"].get("AfterTargets"), "CoreCompile")
-        self.assertIn("'$(_TtInside)' != 'true'", tg["_TtCompileReplaced"].get("Condition"))
-        for why in ("language $(Language)", "not the SDK's", "redefined by the project or an import", "cannot be established",
-                    "the project sets CustomBeforeMicrosoftCommonTargets"):
-            self.assertIn(why, t)
-        self.assertNotIn("TargetsTriggeredByCompilation", t, "nothing is added to it any more")
-
-    def test_an_unknown_parameter_makes_every_project_uncached_with_the_reason(self):
-        t = self.render([("Sources", "@(Compile)"), ("NewOutputThing", "$(X)")])
-        self.assertIn("<_TtWhy>SDK passes unknown Csc parameter(s) NewOutputThing</_TtWhy>", t)
-
-    def test_a_core_compile_tt_cannot_copy_turns_the_cache_off(self):
-        with self.assertRaises(ValueError):
-            self.render([("Sources", "@(Compile)")], self.BODY.replace("<CallTarget", "<Exec Command='x' /><CallTarget"))
-
 
 class P5_CompileCachePrepare(unittest.TestCase):
     def setUp(self):
-        self.dn = load_dncache()
         td = tempfile.TemporaryDirectory(prefix="tt-p5-")
         self.addCleanup(td.cleanup)
         self.gen = Path(td.name) / ".turboturbo"
@@ -2696,9 +2590,7 @@ class P5_CompileCachePrepare(unittest.TestCase):
     def prepare(self, **env):
         e = {k: v for k, v in os.environ.items() if not k.startswith("TT_")}
         e.update(env)
-        return subprocess.run([sys.executable, "-I", str(REPO / "tt-gen/dncache.py"), "prepare", "--gen", str(self.gen),
-                               "--work", str(self.gen / "local/node_modules/pkgs/sln-a/work/build")], capture_output=True, text=True, env=e,
-                              cwd=self.gen.parent)
+        return run(*compile_cache.prepare(self.gen.parent, "sln-a"), env=e, cwd=self.gen.parent)
 
     def test_off_without_a_cache(self):
         for env in ({"TT_CACHE_DNCACHE": "0"}, {"TT_CACHE_DNCACHE": "0", "TT_CACHE_OFF": "1"}):
@@ -2718,7 +2610,10 @@ class P5_CompileCachePrepare(unittest.TestCase):
         self.assertIn("<_TtDncMapOnly>false</_TtDncMapOnly>", Path(self.prepare().stdout.strip()).read_text())
 
     def test_never_fails(self):
-        r = self.prepare(PATH="/nonexistent")
+        with tempfile.TemporaryDirectory(prefix="tt-p5-") as td:
+            for tool in ("bash", "readlink", "dirname", "env"):          # what bin/tt-cache needs
+                os.symlink(shutil.which(tool), Path(td) / tool)
+            r = self.prepare(PATH=td)
         self.assertEqual((r.returncode, r.stdout.strip()), (0, ""))
         self.assertIn("off", r.stderr)
 
@@ -2773,207 +2668,12 @@ def sdk10():
 
 
 class P5_NativeCompileCache(unittest.TestCase):
-    """the optional native library (tt-dotnet/native): how a run finds it, and that it does what the managed code does"""
+    """the optional native library (tt-dotnet/native) does what the managed code does (how a run finds it: native.rs)"""
 
     def setUp(self):
-        self.dn = load_dncache()
         td = tempfile.TemporaryDirectory(prefix="tt-p5n-")
         self.addCleanup(td.cleanup)
         self.r = Path(td.name)
-
-    def artifact(self, name="artifact", **stamp):
-        d = self.r / name
-        d.mkdir()
-        lib = b"not really a library"
-        (d / self.dn.NATIVE_LIB).write_bytes(lib)
-        (d / self.dn.NATIVE_STAMP).write_text(json.dumps({"abi": self.dn.NATIVE_ABI, "source": self.dn.native_source(),
-                                                          "target": f"{os.uname().machine}-linux",
-                                                          "sha256": hashlib.sha256(lib).hexdigest(), **stamp}))
-        return d
-
-    def found(self, **env):
-        clean = {k: v for k, v in os.environ.items() if not k.startswith("TT_CACHE_DNCACHE")}
-        with mock.patch.dict(os.environ, {**clean, "XDG_CACHE_HOME": str(self.r / "xdg"), **env}, clear=True), \
-                mock.patch("sys.stderr", new_callable=io.StringIO) as err:
-            return self.dn.native_lib(), err.getvalue()
-
-    def test_only_a_library_stamped_for_these_sources_is_loaded(self):
-        d = self.artifact()
-        digest = hashlib.sha256((d / self.dn.NATIVE_LIB).read_bytes()).hexdigest()
-        self.assertEqual(self.found(TT_CACHE_DNCACHE_NATIVE_DIR=str(d)), ((d / self.dn.NATIVE_LIB, digest), ""))
-        self.assertEqual(self.found(TT_CACHE_DNCACHE_NATIVE_DIR=str(d), TT_CACHE_DNCACHE_NATIVE="0"), (None, ""))
-        for name, stamp, why in (("old", {"source": "0" * 64}, "its source"), ("abi", {"abi": 0}, "its abi"),
-                                 ("arch", {"target": "riscv64-linux"}, "its target"), ("sum", {"sha256": "0" * 64}, "does not match")):
-            lib, said = self.found(TT_CACHE_DNCACHE_NATIVE_DIR=str(self.artifact(name, **stamp)))
-            self.assertIsNone(lib, name)
-            self.assertIn(why, said, name)
-        (d / self.dn.NATIVE_STAMP).unlink()                           # an unchecked binary
-        self.assertIsNone(self.found(TT_CACHE_DNCACHE_NATIVE_DIR=str(d))[0])
-
-    def test_selects_bundled_artifact_before_user_cache(self):
-        arch = os.uname().machine
-        bundled = self.artifact(f"{arch}-linux")
-        explicit = self.artifact("explicit")
-        cache = self.r / "xdg" / "turboturbo" / "dnnative" / f"{self.dn.native_source()[:24]}-{arch}"
-        cache.parent.mkdir(parents=True)
-        shutil.copytree(bundled, cache)
-        with mock.patch.object(self.dn, "NATIVE_BUNDLED", self.r):
-            self.assertEqual(self.found()[0][0], bundled / self.dn.NATIVE_LIB)
-            self.assertEqual(self.found(TT_CACHE_DNCACHE_NATIVE_DIR=str(explicit))[0][0], explicit / self.dn.NATIVE_LIB)
-            self.assertEqual(self.found(TT_CACHE_DNCACHE_NATIVE="0")[0], None)
-            (bundled / self.dn.NATIVE_LIB).write_bytes(b"damaged")
-            found, said = self.found()
-            self.assertEqual(found[0], cache / self.dn.NATIVE_LIB)
-            self.assertIn("bundled native code not used", said)
-
-    def test_only_the_bytes_that_were_checked_are_copied(self):
-        """an artifact replaced between the check and the copy (a routine update) is not what the build loads"""
-        d = self.artifact()
-        (lib, digest), _ = self.found(TT_CACHE_DNCACHE_NATIVE_DIR=str(d))
-        state = self.r / "state"
-        state.mkdir()
-        lib.write_bytes(b"another build of the library")
-        self.assertIsNone(self.dn.run_copy(lib, state, digest))
-        self.assertEqual(list(state.iterdir()), [], "nothing left behind")
-        lib.write_bytes(b"not really a library")
-        copy = self.dn.run_copy(lib, state, digest)
-        self.assertEqual(hashlib.sha256(copy.read_bytes()).hexdigest(), digest)
-        lib.write_bytes(b"another build of the library")
-        self.assertEqual(self.dn.run_copy(lib, state, digest), copy, "the copy that matches is still good")
-        copy.write_bytes(b"damaged")
-        self.assertIsNone(self.dn.run_copy(lib, state, digest))
-        lib.unlink()
-        with self.assertRaises(FileNotFoundError):
-            self.dn.run_copy(lib, state, digest)
-        self.assertEqual(list(state.iterdir()), [copy], "no temporary file survives a failed read")
-
-    @unittest.skipUnless(sdk10(), "no .NET 10 SDK")
-    def test_prepare_leaves_a_library_that_changed_after_its_check_to_managed_code(self):
-        d = self.artifact()
-        check = self.dn.native_check
-
-        def replaced_after(path):
-            result = check(path)
-            (d / self.dn.NATIVE_LIB).write_bytes(b"installed while prepare ran")
-            return result
-
-        clean = {k: v for k, v in os.environ.items() if not k.startswith("TT_")}
-        gen_dir = self.r / ".turboturbo"
-        gen_dir.mkdir()
-        sdk = sdk10()
-        with mock.patch.dict(os.environ, {**clean, "XDG_CACHE_HOME": str(self.r / "xdg"), "TT_CACHE_DNCACHE_NATIVE_DIR": str(d),
-                                          "DOTNET_ROOT": str(sdk.parent.parent)}, clear=True), \
-                mock.patch.object(self.dn, "sdk_dir", return_value=sdk), mock.patch.object(self.dn, "protects", return_value=False), \
-                mock.patch.object(self.dn, "native_check", replaced_after), mock.patch.object(self.dn, "run", self.on_sdk(sdk)), \
-                mock.patch("sys.stderr", new_callable=io.StringIO) as err:
-            hook = self.dn.prepare(gen_dir, "sln-all", str(self.r))
-        self.assertTrue(hook, err.getvalue())
-        self.assertIn("<_TtDncNative></_TtDncNative>", Path(hook).read_text())
-        self.assertIn("changed after it was checked", err.getvalue())
-        self.assertNotIn("native code)", err.getvalue())
-        self.assertEqual(list((gen_dir / "local/node_modules/state/dncache").glob("libtt*")), [])
-
-    def on_sdk(self, sdk):
-        """dn.run, with `dotnet` as this SDK's own"""
-        run_ = self.dn.run
-        return lambda cmd, **kw: run_([str(sdk.parent.parent / "dotnet"), *cmd[1:]] if cmd[0] == "dotnet" else cmd, **kw)
-
-    def test_nothing_is_built_unless_asked_for_and_a_failed_build_is_only_a_message(self):
-        with mock.patch.object(self.dn, "native_build", side_effect=AssertionError("built")):
-            self.assertEqual(self.found(), (None, ""))
-        with mock.patch.object(self.dn.shutil, "which", return_value=None):
-            lib, said = self.found(TT_CACHE_DNCACHE_NATIVE="build")
-        self.assertIsNone(lib)
-        self.assertIn("no cargo", said)
-
-    def test_the_sources_identity_covers_the_crate(self):
-        copy = self.r / "native"
-        shutil.copytree(self.dn.NATIVE, copy, ignore=shutil.ignore_patterns("target"))
-        with mock.patch.object(self.dn, "NATIVE", copy):
-            before = self.dn.native_source()
-            self.assertEqual(before, load_dncache().native_source())
-            for f in ("src/hash.rs", "Cargo.lock"):
-                (copy / f).write_text((copy / f).read_text() + "\n")
-                self.assertNotEqual(self.dn.native_source(), before, f)
-                before = self.dn.native_source()
-
-    def test_a_native_problem_is_listed_and_is_no_project_build(self):
-        ev = self.r / ".turboturbo/local/node_modules/state/dncache/events"
-        ev.mkdir(parents=True)
-        (ev / "1.log").write_text("native\tnative-error\tcannot load: BadImageFormatException\np\thit\tlocal\n")
-        s = self.dn.stats(self.r / ".turboturbo")
-        self.assertEqual((s["nodes"], s["hits"], s["errors"]), (1, 1, ["native-error cannot load: BadImageFormatException"]))
-
-    def pending(self, gen_dir, key, files, spool=True, gone=()):
-        """what Save leaves for flush.  files: member -> bytes or None; `gone`: listed as present but missing"""
-        d = gen_dir / "local/node_modules/state/dncache/pending" / key
-        d.mkdir(parents=True)
-        for n, data in files.items():
-            if data is not None and n not in gone:
-                (d / n).write_bytes(data)
-        (d / "manifest.json").write_text(json.dumps({"key": key, "node": "node é", "spool": spool,
-                                                     "names": {n: f"{n} é.dll" for n, v in files.items() if v is not None},
-                                                     "files": {n: None if v is None else True for n, v in files.items()}}))
-
-    def flushed(self, name, files, gone=(), **env):
-        """flush of one pending dir per key in its own tree -> (that tree, errors, {key: entry}, {key: writer}, flush.log)"""
-        gen_dir = self.r / name / ".turboturbo"
-        for key, members in files.items():
-            self.pending(gen_dir, key, members, gone=gone)
-        clean = {k: v for k, v in os.environ.items() if not k.startswith("TT_CACHE_DNCACHE")}
-        with mock.patch.dict(os.environ, {**clean, "XDG_CACHE_HOME": str(self.r / "xdg"), **env}, clear=True), \
-                mock.patch("sys.stderr", new_callable=io.StringIO):
-            errs = self.dn.flush(gen_dir)
-        entries = {p.stem: p for p in (gen_dir / ".dncache").rglob("*.zip")}
-        def lines(n):
-            p = gen_dir / "local/node_modules/state/dncache/events" / n
-            return p.read_text().splitlines() if p.is_file() else []
-        self.assertFalse((gen_dir / "local/node_modules/state/dncache/pending").exists())
-        self.assertEqual([p.name for p in (gen_dir / ".dncache").rglob("*") if p.is_file() and p.suffix != ".zip"], [], "temporary files")
-        spool = gen_dir / "local/node_modules/state/dncache/spool"
-        self.assertEqual(sorted(p.name for p in spool.iterdir()) if spool.is_dir() else [], sorted(entries), "only complete entries are queued")
-        return gen_dir, errs, entries, {ln.split("\t")[2]: ln.split("\t")[3] for ln in lines("saved.log")}, lines("flush.log")
-
-    @staticmethod
-    def content(entry):
-        with zipfile.ZipFile(entry) as z:
-            return (entry.stat().st_mode & 0o777, [(i.filename, i.date_time, i.compress_type, z.read(i)) for i in z.infolist()
-                                                   if i.filename != "manifest.json"], json.loads(z.read("manifest.json")))
-
-    @unittest.skipUnless(shutil.which("cargo"), "needs cargo")
-    def test_flush_writes_the_same_entries_natively_and_falls_back_when_it_cannot(self):
-        lib_dir = self.r / "lib"
-        self.assertIsNone(self.dn.native_build(lib_dir))
-        files = {"a" * 64: {"0-OutputAssembly": os.urandom(300_000), "1-OutputRefAssembly": b"ref" * 50_000, "2-DocumentationFile": None,
-                            "3-PdbFile": b""}, "b" * 64: {f"{n}-OutputAssembly": bytes([n]) * 1000 for n in range(12)}}
-        native = {"TT_CACHE_DNCACHE_NATIVE_DIR": str(lib_dir)}
-
-        _, errs, managed, by, log = self.flushed("managed", files, TT_CACHE_DNCACHE_NATIVE="0")
-        self.assertEqual((errs, set(by.values()), log), ([], {"managed"}, []))
-        _, errs, made, by, log = self.flushed("native", files, **native)
-        self.assertEqual((errs, by, log), ([], dict.fromkeys(files, "native"), []))
-        for key in files:
-            self.assertEqual(self.content(made[key]), self.content(managed[key]), key[0])
-        _, _, again, _, _ = self.flushed("again", files, **native)
-        self.assertEqual({k: p.read_bytes() for k, p in again.items()}, {k: p.read_bytes() for k, p in made.items()})
-
-        # an incomplete snapshot: no entry from either writer, nothing queued for upload, the whole one is still written
-        for name, env in (("gone-managed", {"TT_CACHE_DNCACHE_NATIVE": "0"}), ("gone-native", native)):
-            _, errs, got, _, _ = self.flushed(name, {"c" * 64: files["a" * 64], "d" * 64: {"0-X": b"x"}},
-                                              gone=("1-OutputRefAssembly",), **env)
-            self.assertEqual((errs, list(got)), ([f"save-error {'c' * 16} FileNotFoundError"], ["d" * 64]), name)
-
-        # a library that does not load, and one whose writer fails: the managed writer does it, and it is reported
-        broken = self.artifact("broken")
-        _, errs, got, by, log = self.flushed("broken", files, TT_CACHE_DNCACHE_NATIVE_DIR=str(broken))
-        self.assertEqual((errs, set(by.values()), log), ([], {"managed"}, ["flush\tnative-error\tcannot load: OSError"]))
-        self.assertEqual(self.content(got["a" * 64]), self.content(managed["a" * 64]))
-        for name, failing in (("status", lambda *a: 3), ("raises", mock.Mock(side_effect=ValueError))):
-            with mock.patch.object(self.dn, "entry_writer", return_value=(failing, "")):
-                _, errs, got, by, log = self.flushed(name, files, **native)
-            self.assertEqual((errs, set(by.values()), len(log)), ([], {"managed"}, 2), name)
-            self.assertTrue(all(ln.startswith("flush\tnative-error\tflush ") for ln in log), log)
-            self.assertEqual(self.content(got["b" * 64]), self.content(managed["b" * 64]))
 
     def marked(self, sdk, refs):
         """libraries with what PathPlan looks for in a reference or an analyzer: [CallerFilePath], a generator, stack frame paths"""
@@ -3001,17 +2701,17 @@ class P5_NativeCompileCache(unittest.TestCase):
 
     @unittest.skipUnless(sdk10() and shutil.which("cargo"), "needs cargo and a .NET 10 SDK")
     def test_native_and_managed_code_agree(self):
-        """digests, framing, failures, snapshots, entry writing and verification, with entries of both writers, good and damaged; the
+        """digests, framing, failures, snapshots, entry writing and verification, with entries of every writer, good and damaged; the
         facts PathPlan takes from files and assemblies, and what it decides with them"""
         lib_dir = self.r / "native"
-        self.assertIsNone(self.dn.native_build(lib_dir))
+        self.assertIsNone(compile_cache.build_library(lib_dir))
         sdk = sdk10()
-        refs = self.dn.ref_pack(sdk) + [sdk / "Microsoft.Build.Framework.dll", sdk / "Microsoft.Build.Utilities.Core.dll"]
+        refs = compile_cache.references(sdk) + [sdk / "Microsoft.Build.Framework.dll", sdk / "Microsoft.Build.Utilities.Core.dll"]
         out = self.r / "bin"
         out.mkdir()
         r = subprocess.run([str(sdk.parent.parent / "dotnet"), "exec", str(sdk / "Roslyn/bincore/csc.dll"), "-nologo", "-noconfig",
                             "-target:exe", "-optimize+", "-langversion:latest", "-nullable:enable", "-nostdlib+",
-                            f"-out:{out / 'NativeHarness.dll'}", *(f"-r:{x}" for x in refs), *map(str, self.dn.SOURCES),
+                            f"-out:{out / 'NativeHarness.dll'}", *(f"-r:{x}" for x in refs), *map(str, compile_cache.SOURCES),
                             str(REPO / "tt-dotnet/test/NativeHarness.cs")], capture_output=True, text=True, timeout=300)
         self.assertEqual(r.returncode, 0, r.stdout[-3000:])
         major = sdk.name.split(".")[0]
@@ -3033,8 +2733,8 @@ class P5_NativeCompileCache(unittest.TestCase):
             (d / "manifest.json").write_text(json.dumps({"key": key, "node": "p", "spool": False, "names": {},
                                                          "files": {n: None if v is None else True for n, v in files.items()}}))
             entries.append(gen_dir / ".dncache" / key[:2] / f"{key}.zip")
-        with mock.patch.dict(os.environ, {"TT_CACHE_DNCACHE_DIR": str(gen_dir / ".dncache")}):
-            self.assertEqual(self.dn.flush(gen_dir), [])
+        run(*compile_cache.save_local(self.r, "sln-a"), env=dict(os.environ, TT_CACHE_DNCACHE_DIR=str(gen_dir / ".dncache")))
+        self.assertTrue(all(entry.is_file() for entry in entries))
         work = self.r / "work"
         work.mkdir()
         refused = []
@@ -3044,11 +2744,11 @@ class P5_NativeCompileCache(unittest.TestCase):
             refused.append(self.r / f"lib{name}.so")
             subprocess.run(["rustc", "--edition", "2021", "--crate-type", "cdylib", "-o", str(refused[-1]), str(self.r / f"{name}.rs")],
                            check=True, capture_output=True, timeout=120)
-        r = subprocess.run([str(sdk.parent.parent / "dotnet"), str(out / "NativeHarness.dll"), str(lib_dir / self.dn.NATIVE_LIB), str(work),
+        r = subprocess.run([str(sdk.parent.parent / "dotnet"), str(out / "NativeHarness.dll"), str(lib_dir / compile_cache.LIBRARY), str(work),
                             *map(str, entries)], capture_output=True, text=True, timeout=600,
                            env=dict(os.environ, DOTNET_ROOT=str(sdk.parent.parent), TT_CACHE_HARNESS_REFUSED=";".join(map(str, refused)),
                                     TT_CACHE_HARNESS_ASSEMBLIES=";".join(map(str, self.marked(sdk, refs))),
-                                    TT_CACHE_HARNESS_REFS=str(self.dn.ref_pack(sdk)[0].parent)))
+                                    TT_CACHE_HARNESS_REFS=str(compile_cache.references(sdk)[0].parent)))
         self.assertEqual(r.returncode, 0, r.stdout[-3000:] + r.stderr[-3000:])
         self.assertEqual(r.stdout.count("refused and unloaded"), 2, r.stdout)
         self.assertTrue(r.stdout.rstrip().endswith("\nok"), r.stdout)
@@ -3056,7 +2756,6 @@ class P5_NativeCompileCache(unittest.TestCase):
 
 class P5_CompileCacheStatsAndScan(unittest.TestCase):
     def setUp(self):
-        self.dn = load_dncache()
         td = tempfile.TemporaryDirectory(prefix="tt-p5-")
         self.addCleanup(td.cleanup)
         self.r = Path(td.name)
@@ -3075,7 +2774,7 @@ class P5_CompileCacheStatsAndScan(unittest.TestCase):
                     ("f|x|", "remote-error", "http 503"), ("f|x|", "path-bound", "Razor files"), ("f|x|", "miss", "z"), ("f|x|", "compiled"), pid=2)
         (self.gen / "local/node_modules/state/dncache/spool").mkdir()
         (self.gen / "local/node_modules/state/dncache/spool" / ("a" * 64)).write_text("c\n")
-        s = self.dn.stats(self.gen)
+        s = compile_cache.counts(self.r)
         self.assertEqual({k: s[k] for k in ("nodes", "hits", "remote_hits", "misses", "uncached", "compiles", "saved", "queued")},
                          {"nodes": 6, "hits": 2, "remote_hits": 1, "misses": 2, "uncached": 2, "compiles": 3, "saved": 1, "queued": 1})
         self.assertEqual(s["reasons"], {"language F#": 2})
@@ -3687,77 +3386,11 @@ class P5b_ReferencedTemplateProjects(unittest.TestCase):
         self.assertIn("templates/T/Broken/Broken.csproj", man["projects"]["dotnet-app"]["uncached"].get("build", ""))
 
 
-class P5_FlushAndDigestMemo(unittest.TestCase):
-    """the compile-cache entries are written after the build, in parallel (dncache.py flush), from the snapshots the C# Save task
-    leaves in state/dncache/pending; digest sharing is scoped to the current build"""
-
-    def setUp(self):
-        self.dn = load_dncache()
-        td = tempfile.TemporaryDirectory(prefix="tt-p5f-")
-        self.addCleanup(td.cleanup)
-        self.r = Path(td.name)
-        self.gen = self.r / ".turboturbo"
-
-    def pending(self, key, files):
-        d = self.gen / "local/node_modules/state/dncache/pending" / key
-        d.mkdir(parents=True)
-        for n, data in files.items():
-            if data is not None:
-                (d / n).write_bytes(data)
-        (d / "manifest.json").write_text(json.dumps({"key": key, "node": "project", "spool": True,
-                                                     "files": {n: (None if v is None else True) for n, v in files.items()},
-                                                     "names": {n: f"{n}.dll" for n, v in files.items() if v is not None}}))
-        return d
-
-    def test_flush_writes_verifiable_entries_and_repairs_corruption(self):
-        import zipfile
-        local = self.gen / ".dncache"
-        k1, k2 = "a" * 64, "b" * 64
-        self.pending(k1, {"0-OutputAssembly": b"dll", "1-OutputRefAssembly": b"ref", "2-DocumentationFile": None})
-        (self.gen / "local/node_modules/state/dncache/pending" / ("c" * 64)).mkdir()                 # incomplete (no manifest): ignored
-        self.pending(k2, {"0-OutputAssembly": b"x"})
-        (local / k2[:2]).mkdir(parents=True)
-        (local / k2[:2] / f"{k2}.zip").write_bytes(b"existing")
-        self.assertEqual(self.dn.flush(self.gen), [])
-        with zipfile.ZipFile(local / k1[:2] / f"{k1}.zip") as z:
-            m = json.loads(z.read("manifest.json"))
-            self.assertEqual(m["key"], k1)
-            self.assertEqual(m["files"], {"0-OutputAssembly": hashlib.sha256(b"dll").hexdigest(),
-                                          "1-OutputRefAssembly": hashlib.sha256(b"ref").hexdigest(), "2-DocumentationFile": None})
-            self.assertEqual(z.read("0-OutputAssembly"), b"dll")
-        with zipfile.ZipFile(local / k2[:2] / f"{k2}.zip") as z:
-            self.assertEqual(z.read("0-OutputAssembly"), b"x")
-        self.assertEqual(self.dn.stats(self.gen)["saved"], 2)
-        self.assertEqual(self.dn.stats(self.gen)["queued"], 2)
-        self.assertFalse((self.gen / "local/node_modules/state/dncache/pending").exists(), "snapshots are removed")
-
-    def test_local_only_entry_is_counted_without_an_upload(self):
-        key = "a" * 64
-        d = self.pending(key, {"0-OutputAssembly": b"data"})
-        m = d / "manifest.json"
-        m.write_text(json.dumps({**json.loads(m.read_text()), "spool": False, "local": str(self.r / "untrusted")}))
-        self.assertEqual(self.dn.flush(self.gen), [])
-        self.assertFalse((self.r / "untrusted").exists())
-        self.assertTrue((self.gen / ".dncache" / "aa" / f"{key}.zip").is_file())
-        self.assertEqual(self.dn.stats(self.gen)["queued"], 0)
-        self.assertEqual(self.dn.stats(self.gen)["saved"], 1)
-        write_tree(self.r, {".turboturbo/.turbo/runs/1.json": json.dumps({"tasks": []})})
-        self.assertIn("1 new entry (local only)", run("bash", str(REPO / "bin/tt-cache"), "summary", cwd=self.r).stdout)
-
-    def test_a_bad_snapshot_is_a_save_error_not_a_failure(self):
-        d = self.pending("d" * 64, {"0-OutputAssembly": b"dll"})
-        (d / "0-OutputAssembly").unlink()
-        self.pending("e" * 64, {"../x": b"dll"})
-        errs = self.dn.flush(self.gen)
-        self.assertEqual(len(errs), 2, errs)
-        s = self.dn.stats(self.gen)
-        self.assertEqual(s["nodes"], 0, "flush is not a project build")
-        self.assertEqual(len([e for e in s["errors"] if e.startswith("save-error")]), 2, s["errors"])
-        self.assertFalse((self.r / "x").exists())
+class P5_DigestMemo(unittest.TestCase):
+    """digest sharing is scoped to the current build (the entries after the build: entries.rs)"""
 
     def test_targets_pass_the_digest_dir(self):
-        self.assertIn('str(state / "digests")', (REPO / "tt-gen/dncache.py").read_text())
-        self.assertIn('DigestDir="$(_TtDncDigests)"', (REPO / "tt-gen/dncache.py").read_text())
+        self.assertIn('DigestDir="$(_TtDncDigests)"', (REPO / "crates/tt-cache-dotnet/src/targets/compile.targets").read_text())
         cs = (REPO / "tt-dotnet/TtCompileCache.cs").read_text()
         self.assertIn("path => InRepo(path) ? null : Known(path)", cs, "only files outside the repo are memoised")
         self.assertRegex(cs, r"if \(InRepo\(path\)\)\s+return program\.File\(path\);", "only files outside the repo are memoised")
@@ -3781,8 +3414,9 @@ class P6_TrackedCompilerOutputs(unittest.TestCase):
     """a local `tt-cache run` never lets the compiler write a git-tracked file, with the cache on or off (the builds: dncache_e2e.py
     dev-tracked-*).  CI's checkout is disposable: unchanged"""
 
+    OUTSIDE_MAX = 20_000                                  # MOST_OUTSIDE in generated.rs
+
     def setUp(self):
-        self.dn = load_dncache()
         t = Tree({})
         self.addCleanup(t.close)
         self.t = t
@@ -3793,8 +3427,7 @@ class P6_TrackedCompilerOutputs(unittest.TestCase):
 
     def prepare(self, *a, **env):
         e = {k: v for k, v in os.environ.items() if not k.startswith(("TT_", "Custom"))}
-        r = run(sys.executable, "-I", str(REPO / "tt-gen/dncache.py"), "prepare", "--gen", str(self.t.gen), "--work",
-                str(self.t.gen / "local/node_modules/pkgs/sln-a/work/build"), *a, cwd=self.t.root, env=dict(e, **env))
+        r = run(*compile_cache.prepare(self.t.root, "sln-a", *a), cwd=self.t.root, env=dict(e, **env))
         self.assertEqual(r.returncode, 0, r.stderr)
         return r.stdout.strip()
 
@@ -3808,16 +3441,28 @@ class P6_TrackedCompilerOutputs(unittest.TestCase):
         r = run(*g, "submodule", "add", "-q", str(sub), "ext", cwd=self.t.root)
         self.assertEqual(r.returncode, 0, r.stderr)
         root = self.t.root.resolve()
-        top, got = self.dn.tracked_files(self.t.gen)
+        def tracked(checkout):
+            """(the repository, its files) in the hook of a protected run"""
+            compile_cache.work(checkout, "sln-a").mkdir(parents=True, exist_ok=True)
+            state = compile_cache.state(checkout).parent
+            state.mkdir(exist_ok=True)
+            (state / "protect-tracked").write_text("")
+            with tempfile.TemporaryDirectory(prefix="tt-p6-") as td:      # without an SDK: the plain check, whose command names both
+                for tool in ("bash", "readlink", "dirname", "env", "git"):
+                    os.symlink(shutil.which(tool), Path(td) / tool)
+                hook = Path(run(*compile_cache.prepare(checkout, "sln-a"), cwd=checkout, env=dict(os.environ, PATH=td)).stdout.strip())
+            _, _, _, lst, _, top, _ = re.search(r'Command="([^"]*) &quot;', hook.read_text()).group(1).split("%27")
+            return top, Path(lst).read_text().split("\0")
+        top, got = tracked(self.t.root)
         self.assertEqual(top, str(root))
         self.assertLessEqual({f"{root}/docs/api;1.xml", f"{root}/ext/Doc.xml"}, set(got))
         self.assertNotIn(f"{root}/other.xml", got)
         (root / "below/.turboturbo").mkdir(parents=True)
-        self.assertIn(f"{root}/docs/api;1.xml", self.dn.tracked_files(root / "below/.turboturbo")[1], "tt's root is below the git root")
+        self.assertIn(f"{root}/docs/api;1.xml", tracked(root / "below")[1], "tt's root is below the git root")
 
     @unittest.skipUnless(shutil.which("dotnet"), "no dotnet")
     def test_with_the_cache_off_there_is_a_hook_only_in_a_protected_run(self):
-        off = [((), {"TT_CACHE_DNCACHE": "0"}), ((), {"TT_CACHE_OFF": "1"}), (("--cache", "off"), {})]
+        off = [((), {"TT_CACHE_DNCACHE": "0"}), ((), {"TT_CACHE_OFF": "1"}), (("--no-cache",), {})]
         for a, env in off:
             t = self.prepare(*a, **env)
             if "TT_CACHE_OFF" in env:                              # the PathMap of a cached run, no check
@@ -3836,9 +3481,10 @@ class P6_TrackedCompilerOutputs(unittest.TestCase):
     def test_without_the_sdk_the_plain_check_is_used_and_it_refuses_when_git_fails(self):
         (self.t.gen / "local/node_modules/state/protect-tracked").write_text("")
         with tempfile.TemporaryDirectory(prefix="tt-p6-") as td:
-            os.symlink(shutil.which("git"), Path(td) / "git")
+            for tool in ("bash", "readlink", "dirname", "env", "git"):
+                os.symlink(shutil.which(tool), Path(td) / tool)
             hook = Path(self.prepare(PATH=td))
-            self.assertIn("dncache.py guard --tracked ", hook.read_text())
+            self.assertIn(" dotnet guard ", hook.read_text())
             before = hook.with_suffix(".before.targets").read_text()
             self.assertNotIn("protect-tracked.corecompile", before, "no SDK: no copy of its CoreCompile")
             (Path(td) / "git").unlink()
@@ -3861,12 +3507,13 @@ class P6_TrackedCompilerOutputs(unittest.TestCase):
             self.assertLess(f.stat().st_mtime, 10 ** 9, "never makes CoreCompile out of date")
 
     def guard(self, *outputs):
-        """`dncache.py guard` on a Csc call's output files -> (exit code, what it prints)"""
+        """`tt-cache dotnet guard` on a Csc call's output files -> (exit code, what it prints)"""
         r = self.t.root.resolve()
         lst = r / "writes"
         lst.write_text("".join(f"{p}|{v}\n" for p, v in outputs))
-        tracked = self.dn.write_tracked(self.t.gen, [f"{r}/docs/api;1.xml", f"{r}/src/Gen/T/a.cs", f"{r}/src/x.cs"])
-        res = run(sys.executable, "-I", str(REPO / "tt-gen/dncache.py"), "guard", "--tracked", str(tracked), "--top", str(r), "--list", str(lst))
+        tracked = self.t.gen / "tracked"
+        tracked.write_text("\0".join([f"{r}/docs/api;1.xml", f"{r}/src/Gen/T/a.cs", f"{r}/src/x.cs"]))
+        res = run(str(PROGRAM), "dotnet", "guard", str(tracked), str(r), str(lst))
         self.assertEqual(res.stderr, "")
         self.assertFalse(lst.exists(), "the list is removed")
         return res.returncode, res.stdout
@@ -3921,14 +3568,14 @@ class P6_TrackedCompilerOutputs(unittest.TestCase):
         (outside / "T").mkdir()
         (r / "fresh").mkdir()
         (r / "fresh/Gen").symlink_to(outside)
-        for i in range(self.dn.OUTSIDE_MAX - 1):                           # (T itself is an entry too)
+        for i in range(self.OUTSIDE_MAX - 1):                           # (T itself is an entry too)
             (outside / f"T/{i}").touch()
         gen_out = ("GeneratedFilesOutputPath", f"{r}/fresh")
         self.assertEqual(self.guard(gen_out), (0, ""))
         (outside / "T/one-more").touch()
         rc, out = self.guard(gen_out)
         self.assertEqual(rc, 1)
-        for text in ("cannot tell", str(outside), f"more than {self.dn.OUTSIDE_MAX} entries", "such as obj/"):
+        for text in ("cannot tell", str(outside), f"more than {self.OUTSIDE_MAX} entries", "such as obj/"):
             self.assertIn(text, out)
         (outside / "T/one-more").unlink()
         if os.geteuid() != 0:
@@ -4197,8 +3844,7 @@ class P6_DeveloperMode(unittest.TestCase):
 
         def prepare():
             e = {k: v for k, v in os.environ.items() if not k.startswith("TT_")}
-            r = run(sys.executable, "-I", str(REPO / "tt-gen/dncache.py"), "prepare", "--gen", str(t.gen), "--work",
-                    str(t.gen / "local/node_modules/pkgs/sln-a/work/build"), cwd=t.root, env=dict(e, XDG_CACHE_HOME=str(t.top / "xdg")))
+            r = run(*compile_cache.prepare(t.root, "sln-a"), cwd=t.root, env=dict(e, XDG_CACHE_HOME=str(t.top / "xdg")))
             hook = Path(r.stdout.strip())
             return hook, hook.read_text()
         hook, txt = prepare()
@@ -4414,14 +4060,12 @@ class P7_DocIncludeRuns(unittest.TestCase):
 
     def generator_repo(self, solution, files, props, items, copy="a.gen"):
         """repo() whose Lib has GENERATOR as an analyzer, and `copy` as what it copies into the compile"""
-        sys.path.insert(0, str(REPO / "tt-gen"))
-        import dncache
         self.repo(solution, files, props, f'<ItemGroup><Analyzer Include="../Copy.dll" /><AdditionalFiles Include="{copy}" /></ItemGroup>' + items)
         ver = run("dotnet", "--version", cwd=self.r).stdout.strip()
         sdk = next(Path(m.group(2)) / ver for m in re.finditer(r"^(\S+) \[(.+)\]$", run("dotnet", "--list-sdks", cwd=self.r).stdout, re.M) if m.group(1) == ver)
         (self.r / "Copy.txt").write_text(self.GENERATOR)
         c = run("dotnet", "exec", str(sdk / "Roslyn/bincore/csc.dll"), "-nologo", "-noconfig", "-nostdlib+", "-target:library", "-deterministic", "-nowarn:CS1701,CS1702",
-                "-langversion:latest", "-out:Copy.dll", *(f"-r:{x}" for x in dncache.ref_pack(sdk)), f"-r:{sdk / 'Roslyn/bincore/Microsoft.CodeAnalysis.dll'}", "Copy.txt", cwd=self.r)
+                "-langversion:latest", "-out:Copy.dll", *(f"-r:{x}" for x in compile_cache.references(sdk)), f"-r:{sdk / 'Roslyn/bincore/Microsoft.CodeAnalysis.dll'}", "Copy.txt", cwd=self.r)
         self.assertEqual(c.returncode, 0, c.stdout)
 
     def modes(self, solution, make, check):
@@ -4486,12 +4130,10 @@ class P7_DocIncludeRuns(unittest.TestCase):
                           '<ItemGroup><Reference Include="Own"><HintPath>../tools/Own.dll</HintPath></Reference></ItemGroup>')
                 ver = run("dotnet", "--version", cwd=self.r).stdout.strip()
                 sdk = next(Path(m.group(2)) / ver for m in re.finditer(r"^(\S+) \[(.+)\]$", run("dotnet", "--list-sdks", cwd=self.r).stdout, re.M) if m.group(1) == ver)
-                sys.path.insert(0, str(REPO / "tt-gen"))
-                import dncache
                 (self.r / "tools").mkdir()
                 (self.r / "tools/Own.txt").write_text("/// <summary>own</summary>\npublic static class Own { public const int V = 1; }\n")
                 c = run("dotnet", "exec", str(sdk / "Roslyn/bincore/csc.dll"), "-nologo", "-noconfig", "-nostdlib+", "-target:library", "-deterministic",
-                        "-out:tools/Own.dll", "-doc:tools/Own.xml", *(f"-r:{x}" for x in dncache.ref_pack(sdk)), "tools/Own.txt", cwd=self.r)
+                        "-out:tools/Own.dll", "-doc:tools/Own.xml", *(f"-r:{x}" for x in compile_cache.references(sdk)), "tools/Own.txt", cwd=self.r)
                 self.assertEqual(c.returncode, 0, c.stdout)
                 (self.r / ".gitignore").write_text("bin/\nobj/\n.turboturbo/\n")
                 git_commit(self.r)

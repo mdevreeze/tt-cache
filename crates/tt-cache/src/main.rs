@@ -3,6 +3,7 @@
 //! A cache that cannot be used is a warning, never a failed build: the commands for one cache succeed unless they were called the wrong way.
 
 mod access;
+mod compile_cache;
 mod dotnet;
 mod env;
 mod job;
@@ -168,6 +169,14 @@ async fn main() -> ExitCode {
             shell::print(&sizes.changes);
         }
         ["store", action, ..] if store::run(action, &args[2..]).await => {}
+        ["dotnet", "guard", tracked, top, writes] => return compile_cache::check(tracked.as_ref(), top.as_ref(), writes.as_ref()),
+        ["dotnet", "prepare" | "save-local" | "counts" | "build-library" | "check-library", ..] => {
+            return with_checkout(async |home, _| {
+                let args: Vec<_> = args[1..].iter().map(String::as_str).collect();
+                compile_cache::run(home, &args).await.unwrap_or_else(|| Err(USAGE.to_owned()))
+            })
+            .await;
+        }
         ["dotnet", "save", run, entries] => dotnet::save(&Env::read(), run.as_ref(), entries.as_ref()).await,
         ["sccache", "start"] => shell::print(&sccache::start(&Env::read()).await),
         ["sccache", "stop"] => sccache::stop(&Env::read()).await,

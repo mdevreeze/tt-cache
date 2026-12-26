@@ -9,7 +9,7 @@ use std::{
 
 use serde_json::Value;
 
-/// `.turboturbo` of a checkout: the generated files, and what the runs leave there. `tt-gen/layout.py` has the same places.
+/// `.turboturbo` of a checkout: the generated files, and what the runs leave there.
 pub struct Folder {
     checkout: PathBuf,
     path: PathBuf,
@@ -42,7 +42,9 @@ impl Folder {
         &self.path
     }
 
-    /// Not committed, and in no cache key.
+    /// Not committed, and in no cache key. Prettier, ESLint, TypeScript and most other tools skip a folder that is called `node_modules`, and few of them read
+    /// our `.gitignore`. It stays in the checkout: a sandbox can write there, and `git clean` removes it.
+    /// `.turboturbo/state` has only what Turborepo hashes, because that leaves out every `node_modules`.
     pub fn local(&self) -> PathBuf {
         self.path.join("local/node_modules")
     }

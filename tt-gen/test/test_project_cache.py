@@ -8,7 +8,8 @@ import tempfile
 import unittest
 import zipfile
 
-TOOL = Path(__file__).resolve().parents[1] / "dncache.py"
+sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "tt-dotnet/test"))
+import compile_cache  # noqa: E402
 
 
 @unittest.skipUnless(sys.platform == "linux" and shutil.which("dotnet"), "needs Linux and SDK 10")
@@ -48,8 +49,7 @@ class ProjectCache(unittest.TestCase):
                 if not keep_state:
                     shutil.rmtree(gen / "local/node_modules/state", ignore_errors=True)
                 run("dotnet", "restore", "All.slnx", "-p:NuGetAudit=false", "-nr:false")
-                hook = run(sys.executable, "-I", TOOL, "prepare", "--gen", gen, "--work", work,
-                           "--project-cache", "on").splitlines()[-1]
+                hook = run(*compile_cache.prepare(root, "sln-all", "--projects")).splitlines()[-1]
                 self.assertTrue(hook.endswith(".targets"), hook)
                 if remove_native:
                     library, = (gen / "local/node_modules/state").rglob("*.so")

@@ -30,7 +30,7 @@ one), and `TT_CACHE_DNCACHE_NATIVE=0` turns native code off.
 | `libexec/tt-cache` | The Rust program, which `bin/tt-cache` starts |
 | `bin/`, `tt-gen/`, `tt-cache/`, `tt-dotnet/*.cs` | tt-cache itself, without tests |
 | `tt-dotnet/native/` | The library's sources. Required: tt-cache hashes them to check the library's stamp |
-| `tt-dotnet/prebuilt/x86_64-linux/` | `libtt_dncache_native.so` and its stamp, as `dncache.py native-build` wrote them |
+| `tt-dotnet/prebuilt/x86_64-linux/` | `libtt_dncache_native.so` and its stamp, as `tt-cache dotnet build-library` wrote them |
 | `PACKAGE.json` | Commit, stamp, glibc floor, Rust version and build image |
 | `LICENSE`, `THIRD-PARTY-NOTICES.txt`, `THIRD-PARTY-LICENSES/` | tt-cache's license, and the [notices](#third-party-notices) of what the library and the program contain |
 
@@ -39,7 +39,7 @@ The library and the sources only work together. Replace the whole install when y
 ## Consumer prerequisites
 
 - Linux x86_64 with glibc 2.28 or later (RHEL/AlmaLinux 8 and newer).
-- `bash`, `git`, and `python3` 3.11 or later. EL8's own `python3` is 3.6: put 3.11+ first on `PATH` under that name.
+- `bash` and `git`.
 - The .NET SDK the repository builds with. The package smoke uses only .NET 10.
 - Node and pnpm. The package does not contain Turborepo: as before, `tt-cache run` installs it into `.turboturbo/` with pnpm on
   first use, so an agent needs its npm registry or a warm pnpm store.
@@ -48,7 +48,7 @@ The library and the sources only work together. Replace the whole install when y
 
 | Target | State |
 | --- | --- |
-| AlmaLinux 8.10, glibc 2.28, .NET SDK 10.0.116, Python 3.12, no cargo or rustc | `smoke.sh`: tt-cache finds its Rust program and the bundled library by itself; it writes entries and restores them; `TT_CACHE_DNCACHE_NATIVE_DIR` replaces it; managed code reads the entries too |
+| AlmaLinux 8.10, glibc 2.28, .NET SDK 10.0.116, no Python, cargo or rustc | `smoke.sh`: tt-cache finds its Rust program and the bundled library by itself; it writes entries and restores them; `TT_CACHE_DNCACHE_NATIVE_DIR` replaces it; managed code reads the entries too |
 | glibc 2.27 (Ubuntu 18.04) and 2.17 (CentOS 7) | Unsupported. A forced immediate-binding load fails on `statx@GLIBC_2.28` |
 | Other glibc distributions from 2.28 on | Expected to work, not tested |
 | aarch64 | Unsupported: `package.sh` refuses to build there; no artifact and no test |

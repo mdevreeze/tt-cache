@@ -2,6 +2,14 @@
 
 One entry per decision, newest first. Each entry says what was decided, why, and what it changes. Superseded entries stay, marked as such.
 
+## 2026-12-26 · The hooks of the .NET compile cache move to Rust
+
+The last of five parts of the fifth step of the Rust program (2026-12-23). The crate `tt-cache-dotnet` replaces `dncache.py`: it writes the MSBuild files that add
+the cache to a solution build, compiles the MSBuild task, protects tracked files when that fails, and writes the entries after the build. The MSBuild files say
+the same as before for SDK 9, 10 and 11. The program now always writes the entries after a build itself, so the native library is only for the MSBuild task.
+A build with tt-cache needs no Python any more. All entries of the compile cache are made once more, because the code that decides what goes into a key is a part
+of every key. The commands are `tt-cache dotnet prepare` and `save-local` for the generated step, and `build-library` for the native library.
+
 ## 2026-12-26 · The generator moves to Rust
 
 The fourth of five parts of the fifth step of the Rust program (2026-12-23). The crate `tt-cache-generate` replaces `gen.py`. Before the switch, both made the

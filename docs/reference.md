@@ -97,12 +97,12 @@ Shared entries show `/_/src/File.cs` in stack traces and pdbs, so a debugger nee
 
 ### Native library
 
-Hashing and entry I/O run in Rust when a library built from the same sources is present, else in C# or Python with the same results.
+Hashing and entry I/O run in Rust when a library built from the same sources is present, else in C# with the same results.
 The [install package](../tt-dotnet/packaging/README.md) contains one.
 
 | Setting | Effect |
 | --- | --- |
-| `python3 tt-gen/dncache.py native-build --out <dir>` | builds a library with its stamp |
+| `tt-cache dotnet build-library <dir>` | builds a library with its stamp |
 | `TT_CACHE_DNCACHE_NATIVE_DIR=<dir>` | uses that library |
 | `TT_CACHE_DNCACHE_NATIVE=build` | builds one into the user cache if there is none (cargo 1.89 or later) |
 | `TT_CACHE_DNCACHE_NATIVE=0` | no native code |

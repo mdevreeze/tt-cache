@@ -1,0 +1,1 @@
+    <Error Condition="{{compiling}}" Code="TT1001" Text="tt-cache cannot list the files git tracks, so it cannot tell whether the compiler would overwrite one: not compiled" />

@@ -1,0 +1,7 @@
+<Project>
+  <PropertyGroup>
+    <CustomBeforeMicrosoftCommonTargets>{{inherited}}</CustomBeforeMicrosoftCommonTargets>
+  </PropertyGroup>
+{{load}}
+  <Import Project="$(CustomBeforeMicrosoftCommonTargets)" Condition="Exists('$(CustomBeforeMicrosoftCommonTargets)')" />
+</Project>

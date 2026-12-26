@@ -4,6 +4,8 @@ use std::{
     path::Path,
 };
 
+use serde_json::{Value, json};
+
 use super::{first, ranked};
 use crate::folder::files;
 
@@ -108,6 +110,28 @@ pub fn lines(folder: &Path) -> Vec<String> {
         lines.push(format!("    problems ({}, the builds compiled instead): {}", events.problems.len(), first(different, 4, "; ", " ...")));
     }
     lines
+}
+
+/// The same numbers for a program, such as our tests.
+pub fn counts(folder: &Path) -> Value {
+    let events = Events::read(&folder.join("events"));
+    let sum = |of: fn(&Project) -> usize| events.projects.values().map(of).sum::<usize>();
+    let bound = tally(events.projects.values().filter_map(|p| p.path_bound.as_deref()));
+    json!({
+        "nodes": events.projects.len(),
+        "hits": events.results("hit").count(),
+        "remote_hits": events.results("hit").filter(|from| *from == "remote").count(),
+        "misses": events.results("miss").count(),
+        "uncached": events.results("uncached").count(),
+        "uptodate": events.results("uptodate").count(),
+        "compiles": sum(|p| p.compiled),
+        "saved": sum(|p| p.saved),
+        "reasons": tally(events.results("uncached").map(without_message)),
+        "path_bound": bound.values().sum::<usize>(),
+        "path_reasons": bound,
+        "errors": events.problems,
+        "queued": fs::read_dir(folder.join("spool")).map_or(0, Iterator::count),
+    })
 }
 
 /// `cache error: IOException: <a message with paths>` is one reason, not one per path.
