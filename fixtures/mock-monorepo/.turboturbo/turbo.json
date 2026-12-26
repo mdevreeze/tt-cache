@@ -119,6 +119,7 @@
         "$TURBO_ROOT$/../dotnet/Directory.Build.props",
         "package.json",
         "$TURBO_ROOT$/state/fp/dotnet-app.json",
+        "$TURBO_ROOT$/state/installed/dotnet-app.json",
         "$TURBO_ROOT$/state/docs/dotnet-app.json"
       ],
       "outputs": [
@@ -183,6 +184,7 @@
         "$TURBO_ROOT$/../dotnet/Directory.Build.props",
         "package.json",
         "$TURBO_ROOT$/state/fp/dotnet-lib.json",
+        "$TURBO_ROOT$/state/installed/dotnet-lib.json",
         "$TURBO_ROOT$/state/docs/dotnet-lib.json"
       ],
       "outputs": [
@@ -248,6 +250,7 @@
         "$TURBO_ROOT$/../package.json",
         "package.json",
         "$TURBO_ROOT$/state/fp/js-mock-ui-lib.json",
+        "$TURBO_ROOT$/state/installed/js-mock-ui-lib.json",
         "$TURBO_ROOT$/state/locks/js-mock-ui-lib.slice"
       ],
       "outputs": [
@@ -302,6 +305,7 @@
         "$TURBO_ROOT$/../package.json",
         "package.json",
         "$TURBO_ROOT$/state/fp/js-mock-ui-lib.json",
+        "$TURBO_ROOT$/state/installed/js-mock-ui-lib.json",
         "$TURBO_ROOT$/state/locks/js-mock-ui-lib.slice"
       ],
       "outputs": [
@@ -355,6 +359,7 @@
         "$TURBO_ROOT$/../package.json",
         "package.json",
         "$TURBO_ROOT$/state/fp/js-mock-utils.json",
+        "$TURBO_ROOT$/state/installed/js-mock-utils.json",
         "$TURBO_ROOT$/state/locks/js-mock-utils.slice"
       ],
       "outputs": [
@@ -409,6 +414,7 @@
         "$TURBO_ROOT$/../package.json",
         "package.json",
         "$TURBO_ROOT$/state/fp/js-mock-utils.json",
+        "$TURBO_ROOT$/state/installed/js-mock-utils.json",
         "$TURBO_ROOT$/state/locks/js-mock-utils.slice"
       ],
       "outputs": [
@@ -462,6 +468,7 @@
         "$TURBO_ROOT$/../package.json",
         "package.json",
         "$TURBO_ROOT$/state/fp/js-mock-web.json",
+        "$TURBO_ROOT$/state/installed/js-mock-web.json",
         "$TURBO_ROOT$/state/locks/js-mock-web.slice"
       ],
       "outputs": [
@@ -517,6 +524,7 @@
         "$TURBO_ROOT$/../package.json",
         "package.json",
         "$TURBO_ROOT$/state/fp/js-mock-web.json",
+        "$TURBO_ROOT$/state/installed/js-mock-web.json",
         "$TURBO_ROOT$/state/locks/js-mock-web.slice"
       ],
       "outputs": [
@@ -571,6 +579,7 @@
         "$TURBO_ROOT$/../package.json",
         "package.json",
         "$TURBO_ROOT$/state/fp/js-mock-web.json",
+        "$TURBO_ROOT$/state/installed/js-mock-web.json",
         "$TURBO_ROOT$/state/locks/js-mock-web.slice"
       ],
       "outputs": [
@@ -627,7 +636,8 @@
         "!$TURBO_ROOT$/../py/analytics/schema/report.schema.json",
         "$TURBO_ROOT$/../py/analytics/uv.lock",
         "package.json",
-        "$TURBO_ROOT$/state/fp/py-analytics.json"
+        "$TURBO_ROOT$/state/fp/py-analytics.json",
+        "$TURBO_ROOT$/state/installed/py-analytics.json"
       ],
       "outputs": [
         "out/build/**"
@@ -693,7 +703,8 @@
         "!$TURBO_ROOT$/../py/analytics/schema/report.schema.json",
         "$TURBO_ROOT$/../py/analytics/uv.lock",
         "package.json",
-        "$TURBO_ROOT$/state/fp/py-analytics.json"
+        "$TURBO_ROOT$/state/fp/py-analytics.json",
+        "$TURBO_ROOT$/state/installed/py-analytics.json"
       ],
       "outputs": [
         "out/test/**"
@@ -752,7 +763,8 @@
         "$TURBO_ROOT$/../rust/Cargo.lock",
         "$TURBO_ROOT$/../rust/Cargo.toml",
         "package.json",
-        "$TURBO_ROOT$/state/fp/rust-mock-cli.json"
+        "$TURBO_ROOT$/state/fp/rust-mock-cli.json",
+        "$TURBO_ROOT$/state/installed/rust-mock-cli.json"
       ],
       "outputs": [
         "out/build/**"
@@ -817,7 +829,8 @@
         "$TURBO_ROOT$/../rust/Cargo.lock",
         "$TURBO_ROOT$/../rust/Cargo.toml",
         "package.json",
-        "$TURBO_ROOT$/state/fp/rust-mock-cli.json"
+        "$TURBO_ROOT$/state/fp/rust-mock-cli.json",
+        "$TURBO_ROOT$/state/installed/rust-mock-cli.json"
       ],
       "outputs": [
         "out/test/**"
@@ -880,7 +893,8 @@
         "$TURBO_ROOT$/../rust/Cargo.lock",
         "$TURBO_ROOT$/../rust/Cargo.toml",
         "package.json",
-        "$TURBO_ROOT$/state/fp/rust-mock-core.json"
+        "$TURBO_ROOT$/state/fp/rust-mock-core.json",
+        "$TURBO_ROOT$/state/installed/rust-mock-core.json"
       ],
       "outputs": [
         "out/build/**"
@@ -944,7 +958,8 @@
         "$TURBO_ROOT$/../rust/Cargo.lock",
         "$TURBO_ROOT$/../rust/Cargo.toml",
         "package.json",
-        "$TURBO_ROOT$/state/fp/rust-mock-core.json"
+        "$TURBO_ROOT$/state/fp/rust-mock-core.json",
+        "$TURBO_ROOT$/state/installed/rust-mock-core.json"
       ],
       "outputs": [
         "out/test/**"

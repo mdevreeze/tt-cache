@@ -15,6 +15,10 @@ What tt-cache promises, the settings that need explaining, and what it does not 
 - **Secrets are not cached.** [policy.json](../tt-gen/policy.json) applies to inputs, outputs and archive members. A task that breaks it runs uncached.
 - **Tasks run in the real project folder.** Products go to a tool-owned folder where the tool has an option for it (Cargo, MSBuild, uv);
   otherwise the task writes its declared outputs in place.
+- **A JavaScript build that writes more than its declared outputs is not cached**, because a hit would leave files out. tt-cache takes the outputs from
+  `package.json` (entries and `files`) and the `outDir` of TypeScript. The message names the files; list them with `outputs` (below).
+- **Only a clean checkout writes to the shared cache.** Files that the repository's own install scripts make are allowed: their content is in the key of the
+  project that they are in, or of every project. So is the folder of Git's hooks, which is in no key.
 - **One run at a time per checkout.** `gen`, `run` and `verify` wait for each other.
 
 Reads that no key covers, unless you declare them:
@@ -29,6 +33,8 @@ Reads that no key covers, unless you declare them:
 `[[link]]` is shown in the [mock monorepo](../fixtures/mock-monorepo/turboturbo.toml). The rest:
 
 ```toml
+exclude = ["examples", "fuzz"]   # folders whose projects are not part of the build
+
 [dotnet]
 solution = "All.slnx"        # build the solution as one task, with a compile cache per project
 compile_cache = true         # the default
@@ -42,9 +48,13 @@ reason = "PYTHONPATH for VS Code"
 project = "src/rust/grpc_util"
 secrets = "exclude"
 reason = "self-signed localhost test certificate"
+
+[[override]]                 # what a JavaScript build writes, relative to the package, instead of what tt-cache finds
+project = "packages/app"
+outputs = [".next/**", "public/sw.js"]
 ```
 
-The content of a `public_env` file goes into every project's key. tt-cache refuses the entry if the file looks like it holds a credential, but
+The content of a `public_env` file goes into every project's key, and an archive in the outputs may hold a copy of it. tt-cache refuses the entry if the file looks like it holds a credential, but
 that check can miss one: read the file first.
 
 ## .NET solution builds

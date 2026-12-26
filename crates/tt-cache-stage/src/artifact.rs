@@ -72,8 +72,15 @@ fn mode_of(is_program: bool) -> u32 {
     if is_program { 0o755 } else { 0o644 }
 }
 
-fn leaks(checkout: &Checkout, root: Option<RootMarks>) -> Leaks {
-    Leaks { policy: Policy::get(), limits: checkout.settings.limits, root }
+fn leaks(checkout: &Checkout, marks: Option<RootMarks>) -> Result<Leaks> {
+    let (root, mut public) = (checkout.open_root()?, Vec::new());
+    for path in tt_cache_run::json(&checkout.folder.path().join("manifest.json"))["publicEnv"].as_array().into_iter().flatten() {
+        if let Ok(mut file) = open_output(&root, path.as_str().unwrap_or_default()) {
+            let (digest, size) = hash::copy(&mut file, &mut std::io::sink())?;
+            public.push((size, digest));
+        }
+    }
+    Ok(Leaks { policy: Policy::get(), limits: checkout.settings.limits, public, root: marks })
 }
 
 /// The size and the checksum of the secret files that the user lets this task read.
@@ -127,7 +134,7 @@ impl Capture<'_> {
     fn store_in(&self, dir: &Dir) -> Result<()> {
         let (name, root) = (&self.task.name, self.produced.root);
         let files = self.produced.files(self.project, name)?;
-        if files.is_empty() && self.project.must_have_outputs(name) {
+        if files.is_empty() && self.project.must_have_outputs(name) && !(self.is_handoff && self.project.is_read_in_place(name)) {
             let why = "the declared outputs hold nothing this task produced".to_owned();
             return Err(if self.is_handoff { Error::Refused(why) } else { Error::Fatal(why) });
         }
@@ -167,7 +174,7 @@ impl Capture<'_> {
                 folders.insert(folder, to.below_or_new(folder, folder_mode)?);
             }
         }
-        let leaks = leaks(self.checkout, Some(RootMarks::of(&self.checkout.root_text())));
+        let leaks = leaks(self.checkout, Some(RootMarks::of(&self.checkout.root_text())))?;
         let naming = Mutex::new(BTreeSet::new());
         let copied = parallel::each(&copies, |file| {
             self.signals.check()?;
@@ -246,7 +253,8 @@ impl<'a> Artifact<'a> {
         }
         let project = checkout.project(&task.project)?;
         let globs = project.outputs(&task.name);
-        if manifest.files.is_empty() && project.must_have_outputs(&task.name) {
+        let can_miss = manifest.handoff && project.is_read_in_place(&task.name);
+        if manifest.files.is_empty() && project.must_have_outputs(&task.name) && !can_miss {
             stop!(Invalid, "{task}: empty manifest but outputs are declared");
         }
         let has_sources = manifest.files.values().any(|stored| stored.from.is_some());
@@ -273,12 +281,12 @@ impl<'a> Artifact<'a> {
             }
             entries.insert(path, entry);
         }
-        for glob in globs.iter().filter(|glob| !project.is_optional(&task.name, glob)) {
+        for glob in globs.iter().filter(|glob| !can_miss && !project.is_optional(&task.name, glob)) {
             if !entries.keys().any(|path| glob.matches(path)) {
                 stop!(Invalid, "{task}: declared output '{}' is not represented in the manifest (partial artifact)", glob.text);
             }
         }
-        let leaks = leaks(checkout, None);
+        let leaks = leaks(checkout, None)?;
         let stored: Vec<_> = entries.iter().filter(|(_, entry)| entry.from.is_none()).collect();
         parallel::each(&stored, |(path, entry)| {
             let mut file = self.file(path)?;

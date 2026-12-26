@@ -150,6 +150,12 @@ impl Project {
         self.optional.get(task).is_some_and(|optional| optional.contains(&glob.text))
     }
 
+    /// Whether a copy for the other tasks of this run can miss declared outputs. The tasks that read a JavaScript package also find what it wrote elsewhere,
+    /// because they read its real folder.
+    pub fn is_read_in_place(&self, task: &str) -> bool {
+        self.lang == "js" && self.is_in_place(task)
+    }
+
     /// Whether a correct build has at least one output.
     pub fn must_have_outputs(&self, task: &str) -> bool {
         self.outputs(task).iter().any(|glob| !self.is_optional(task, glob))

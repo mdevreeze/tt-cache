@@ -116,7 +116,8 @@ impl Produced<'_> {
         let mut found = BTreeMap::new();
         for glob in project.outputs(task) {
             let files = matching(self.root, glob)?;
-            if files.is_empty() && !project.is_optional(task, glob) {
+            let can_miss = project.is_optional(task, glob) || self.follow_links && project.is_read_in_place(task);
+            if files.is_empty() && !can_miss {
                 stop!(Fatal, "declared output '{}' matched no files (the task did not produce what it declares)", glob.text);
             }
             for (path, meta) in files {

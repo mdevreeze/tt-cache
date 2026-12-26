@@ -108,7 +108,7 @@ def toml(path: Path):
 
 def jsonc(path: Path):
     try:
-        t = path.read_text("utf-8")
+        t = path.read_text("utf-8-sig")
     except OSError:
         return None
     t = re.sub(r'("(?:\\.|[^"\\\n])*")|//[^\n]*|/\*.*?\*/', lambda m: m.group(1) or "", t, flags=re.S)   # strings are kept
@@ -210,10 +210,12 @@ class Ctx:
         self.report: list[str] = []      # "not derivable from metadata" evidence
         self.suggest: list[str] = []     # heuristic findings: printed, never wired
         self.tracked: set[str] | None = None
+        self.visible: set[str] | None = None   # with the files that git does not ignore
         self.public_env: list[str] = []        # tracked .env files that [[public_env]] makes ordinary inputs
         self.secret_files: list[str] = []      # every file a secrets = "exclude" override takes out of the cache
         self.extra_files: dict[str, str] = {}   # generated files beyond the wrappers (a solution filter)
         self._cfg: dict | None = None
+        self._excluded: list[str] | None = None
 
     def rel(self, p) -> str | None:
         try:
@@ -227,10 +229,15 @@ class Ctx:
 
     def walk(self, names: set[str] | None = None, suffixes: tuple[str, ...] = ()):
         for dp, dns, fns in os.walk(self.root):
-            dns[:] = sorted(d for d in dns if d not in SKIP_DIRS and not d.startswith("."))
+            rel = os.path.relpath(dp, self.root).replace(os.sep, "/")
+            dns[:] = sorted(d for d in dns if d not in SKIP_DIRS and not d.startswith(".") and not self.is_excluded(rjoin(rel, d)))
             for f in sorted(fns):
                 if (names and f in names) or (suffixes and f.endswith(suffixes)):
                     yield Path(dp) / f
+
+    def is_excluded(self, rel: str) -> bool:
+        """in a folder that `exclude` in turboturbo.toml names: its projects are not part of the build"""
+        return any(rel == d or rel.startswith(d + "/") for d in excluded_dirs(self))
 
     def is_tracked(self, rel: str) -> bool:
         if self.tracked is None:
@@ -720,7 +727,7 @@ def apply_links(ctx: Ctx, projects: list[Project]):
 
 
 # ------------------------------------------------------------------------------------------- turboturbo.toml: config
-CONFIG_KEYS = {"link", "override", "dotnet", "public_env"}
+CONFIG_KEYS = {"link", "override", "dotnet", "public_env", "exclude"}
 
 
 def load_config(ctx: Ctx) -> dict:
@@ -741,6 +748,31 @@ def load_config(ctx: Ctx) -> dict:
     return cfg
 
 
+def excluded_dirs(ctx: Ctx) -> list[str]:
+    """exclude = ["fuzz", "examples/old"]: folders whose projects tt-cache leaves alone, such as samples and test data"""
+    if ctx._excluded is None:
+        v = load_config(ctx).get("exclude", [])
+        dirs = [rjoin(d) for d in v if isinstance(d, str)] if isinstance(v, list) else []
+        bad = not isinstance(v, list) or len(dirs) != len(v) or any(d in ("", "..") or d.startswith(("/", "../")) or any(c in d for c in "*?") for d in dirs)
+        missing = [] if bad else [d for d in dirs if not (ctx.root / d).is_dir()]
+        if bad:
+            ctx.errors.append('turboturbo.toml: exclude must be a list of folders in the repository, such as ["examples"]')
+        elif missing:
+            ctx.errors.append(f"turboturbo.toml: exclude names no folder: {', '.join(missing)}")
+        ctx._excluded = [] if bad else dirs
+    return ctx._excluded
+
+
+def drop_excluded(ctx: Ctx, projects: list[Project]) -> list[Project]:
+    """the members of a workspace too, which its own tool lists"""
+    out = {p.key: p for p in projects if ctx.is_excluded(p.dir)}
+    for p in projects:
+        used = sorted(out[k].dir for k in p.deps if k in out)
+        if used and p.key not in out:
+            ctx.errors.append(f"turboturbo.toml: exclude has {', '.join(used)}, but {p.dir} depends on it")
+    return [p for p in projects if p.key not in out]
+
+
 # ------------------------------------------------------------------------------------------- overrides
 # [[override]] project = "<dir or project file>", one of:
 #   secrets = "exclude"   tracked PURE KEY FILES in the project tree (.pem .key .pfx .p12) are taken out of the cache instead
@@ -748,6 +780,7 @@ def load_config(ctx: Ctx) -> dict:
 #                         stored in a cached output (a byte-identical copy in the outputs is recorded as "from source" and
 #                         re-copied from the checkout on a hit), redacted in logs.  Any other tracked file holding a secret (JSON
 #                         settings, .env ...) makes the project and its consumers uncached: tt-cache does not split secrets from settings.
+#   outputs = ["build/**"]   what the build script of a JavaScript package writes, relative to the package, instead of what tt-cache finds
 OVERRIDE_KINDS = {"secrets": "exclude"}
 OVERRIDE_RISK = {
     "secrets": "a build that bakes the key into another output (a compiled resource, a bundle) is still refused at capture; a "
@@ -765,10 +798,13 @@ def load_overrides(ctx: Ctx) -> list[dict]:
             ctx.errors.append(f"{where}: unlocked = \"cache\" was removed: a .NET project is cacheable only with a tracked "
                               f"packages.lock.json (add RestorePackagesWithLockFile=true and commit the lockfile)")
             continue
-        extra = set(o) - {"project", "reason", *OVERRIDE_KINDS}
+        extra = set(o) - {"project", "reason", "outputs", *OVERRIDE_KINDS}
         kinds = [k for k in OVERRIDE_KINDS if k in o]
-        if extra or "project" not in o or not kinds:
-            ctx.errors.append(f"{where}: unknown keys {sorted(extra)} / needs `project` and one of {sorted(OVERRIDE_KINDS)}")
+        if "outputs" in o and not (isinstance(o["outputs"], list) and o["outputs"] and all(isinstance(g, str) and g for g in o["outputs"])):
+            ctx.errors.append(f"{where}: outputs must be a list of globs, such as [\"build/**\"]")
+            continue
+        if extra or "project" not in o or not (kinds or "outputs" in o):
+            ctx.errors.append(f"{where}: unknown keys {sorted(extra)} / needs `project` and one of {sorted([*OVERRIDE_KINDS, 'outputs'])}")
             continue
         bad = [k for k in kinds if o[k] != OVERRIDE_KINDS[k]]
         if bad:
@@ -799,6 +835,12 @@ def apply_overrides(ctx: Ctx, projects: list[Project]):
             known = sorted(x.meta.get("file") or x.dir for x in projects)
             ctx.errors.append(f"turboturbo.toml override: {o['project']!r} names no (unique) project; known: {', '.join(known)}")
             continue
+        if "outputs" in o:
+            if p.lang != "js":
+                ctx.errors.append(f"turboturbo.toml override: outputs is for JavaScript packages, and {o['project']!r} is {p.lang}")
+                continue
+            for v in (p.tasks[t] for t in ("build", "bundle") if t in p.tasks):
+                v["outputs"], v["optional"] = [rjoin(p.dir, g) for g in o["outputs"]], []
         for kind in (k for k in OVERRIDE_KINDS if k in o):
             found = tracked_secret_files(ctx, p.dir)
             files = [f for f in found if is_key_file(f)]
@@ -840,6 +882,7 @@ def env_credential(path: Path) -> str | None:
 
 def load_public_env(ctx: Ctx) -> list[str]:
     res = []
+    ctx.is_tracked("")
     for i, o in enumerate(load_config(ctx).get("public_env", [])):
         where = f"turboturbo.toml public_env #{i + 1}"
         if not isinstance(o, dict) or set(o) != {"file", "reason"} or not all(isinstance(v, str) and v.strip() for v in o.values()):
@@ -855,6 +898,12 @@ def load_public_env(ctx: Ctx) -> list[str]:
         else:
             res.append(rel)
             ctx.report.append(f"PUBLIC ENV: {rel} is an input of every project ({o['reason'].strip()})")
+    for f in sorted(ctx.tracked or ()):                          # a sample without a credential: say how it can be an input
+        if f not in res and ENV_FILE.fullmatch(f.rsplit("/", 1)[-1]) and is_secret(f) and not ctx.is_excluded(f) \
+                and not (ctx.root / f).is_symlink() and env_credential(ctx.root / f) is None \
+                and not any(d.lower() in SECRET_DIRS for d in f.split("/")[:-1]):
+            ctx.suggest.append(f"{f} is tracked, and projects that may read it run uncached. If it holds no secret, add to turboturbo.toml: "
+                               f'[[public_env]] file = "{f}", reason = "..."')
     return sorted(set(res))
 
 
@@ -2095,7 +2144,7 @@ def parse_workspace_globs(ctx: Ctx) -> list[str]:
                         return []
                     in_pk = False
     elif (ctx.root / "package.json").is_file():
-        ws = json.loads((ctx.root / "package.json").read_text("utf-8")).get("workspaces") or []
+        ws = json.loads((ctx.root / "package.json").read_text("utf-8-sig")).get("workspaces") or []
         globs = ws.get("packages", []) if isinstance(ws, dict) else ws
         for g in globs:
             if _bad_pattern(g):
@@ -2196,6 +2245,64 @@ def script_outdir(script: str) -> str | None:
     return "".join(shlex.split(m.group(1))) if m else None
 
 
+def package_entries(pj: dict) -> list[str]:
+    """every path that package.json says a consumer gets: what a build has to make unless it is a source file"""
+    def leaves(v) -> list[str]:
+        if isinstance(v, str):
+            return [v]
+        return [x for c in (v.values() if isinstance(v, dict) else v if isinstance(v, list) else ()) for x in leaves(c)]
+    res = []
+    for src in (pj, pj.get("publishConfig")):                  # pnpm puts these fields of publishConfig in the published package
+        if isinstance(src, dict):
+            for k in ("main", "module", "browser", "types", "typings", "exports", "bin", "unpkg", "jsdelivr", "react-native", "typesVersions"):
+                res += leaves(src.get(k))
+    # what is published, which can be more. A name like LICENSE is no folder
+    return res + [f for f in leaves(pj.get("files")) if not re.fullmatch(r"[^a-z]+", f)]
+
+
+def entry_outputs(ctx: Ctx, d: str, pj: dict) -> list[str]:
+    """the output globs that the entries of a package in `d` point into, the one of `main` first: per entry the highest folder in which
+    the user has no file, or the file itself"""
+    if ctx.visible is None:
+        ctx.visible = git_visible(ctx.root) or set()
+    folders = {"/".join(f.split("/")[:n]) for f in ctx.visible for n in range(1, f.count("/") + 1)}
+    res = []
+    for e in package_entries(pj):
+        parts = rjoin(e).split("/")
+        if parts[0] in ("", ".", "..") or "node_modules" in parts or os.path.isabs(e):
+            continue
+        fixed = next((n for n, x in enumerate(parts) if any(c in x for c in "*?[]{}!")), len(parts))
+        # `"main": "dist"` names a folder
+        dirs = fixed if fixed < len(parts) or "." not in parts[-1] else fixed - 1
+        out = next((f"{rjoin(d, *parts[:n])}/**" for n in range(1, dirs + 1) if rjoin(d, *parts[:n]) not in folders
+                    and rjoin(d, *parts[:n]) not in ctx.visible), None)
+        if out is None and fixed == len(parts) and rjoin(d, *parts) not in folders and rjoin(d, *parts) not in ctx.visible:
+            out = rjoin(d, *parts)
+        if out and not is_secret(glob_prefix(out) + "/x") and not is_secret(out):
+            res.append(out)
+    return without_nested(res)
+
+
+def without_nested(globs: list[str]) -> list[str]:
+    return [g for g in dict.fromkeys(globs) if not any(h != g and h.endswith("/**") and g.startswith(h[:-2]) for h in globs)]
+
+
+TSC = re.compile(r"(?<![\w-])(vue-)?tsc(?![\w-])")
+
+
+def script_text(scripts: dict, name: str) -> str:
+    """a package script and the scripts of the same package that it names"""
+    seen, todo, text = set(), [name], ""
+    while todo:
+        n = todo.pop()
+        if n in seen or not isinstance(scripts.get(n), str):
+            continue
+        seen.add(n)
+        text += scripts[n] + "\n"
+        todo += [w for w in re.findall(r"[\w:.-]+", scripts[n]) if w in scripts]
+    return text
+
+
 def discover_js(ctx: Ctx) -> list[Project]:
     dirs = pnpm_projects(ctx) if (ctx.root / "pnpm-workspace.yaml").is_file() else None
     if dirs is None:
@@ -2211,7 +2318,7 @@ def discover_js(ctx: Ctx) -> list[Project]:
     rootfiles = [f for f in ("pnpm-workspace.yaml", "package.json", "tsconfig.base.json", "tsconfig.json", ".nvmrc",
                              ".node-version") if (ctx.root / f).is_file()]
     for d in dirs:
-        pj = json.loads((d / "package.json").read_text("utf-8"))
+        pj = json.loads((d / "package.json").read_text("utf-8-sig"))
         name = pj.get("name") or d.name
         p = Project("js", name, ctx.rel(d), slug_hint=name.replace("@", "").replace("/", "-"))
         p.meta = {"pj": pj, "name": name}
@@ -2219,33 +2326,33 @@ def discover_js(ctx: Ctx) -> list[Project]:
         co, ts_out = ts_effective(d / "tsconfig.json") if (d / "tsconfig.json").is_file() else ({}, None)
         scripts = pj.get("scripts", {})
         refuse = None
-        # the compiler writes where the EFFECTIVE config says (extends chain applied, or an --outDir in the script), not where tt-cache
-        # would like: an outDir outside the project or holding tracked (owned) files is refused before anything runs
+        # What a build writes: where the entries of package.json are, and the outDir of the EFFECTIVE tsconfig (extends chain applied, or
+        # an --outDir in the script) when a script runs tsc or no entry says more. A bundler does not write to that outDir.  An outDir
+        # outside the project or holding tracked (owned) files is refused before anything runs.  The staging code finds what is still missing.
         flag = next((o for t in ("build", "bundle") if t in scripts for o in [script_outdir(scripts[t])] if o), None)
         if flag:
             ts_out = (d / flag).resolve()
-        outdir = None
-        if ts_out is not None and not co.get("noEmit"):
+        found = entry_outputs(ctx, p.dir, pj)
+        if ts_out is not None and not co.get("noEmit") and (
+                flag or not found or any(TSC.search(script_text(scripts, t)) for t in ("build", "bundle"))):
             r = os.path.relpath(ts_out, d.resolve()).replace(os.sep, "/")
             if r == "." or r == ".." or r.startswith("../") or os.path.isabs(r):
                 refuse = (f"the effective tsconfig outDir ({ctx.rel(ts_out) or ts_out}) is not a dedicated directory inside "
                           f"{p.dir}: tt-cache will not run a build that writes there in place")
                 ctx.warnings.append(f"{p.slug}: {refuse}")
-            outdir = r
-        elif pj.get("main") and "/" in pj["main"]:
-            outdir = os.path.dirname(pj["main"])
-        outdir = rjoin(outdir) if outdir and not os.path.isabs(outdir) else ""
-        if not outdir or outdir == ".." or outdir.startswith("../"):
-            outdir = "dist"
-        rel_out = rjoin(p.dir, outdir)                        # './dist' of the root project is 'dist', never './dist'
-        if not refuse and ctx.tracked_under(rel_out):
-            refuse = (f"output dir {rel_out} (tsconfig outDir / package.json main) contains git-tracked files: tt-cache will not run a "
+            else:
+                found.append(f"{rjoin(p.dir, r)}/**")
+        found = without_nested(found) or [f"{rjoin(p.dir, 'dist')}/**"]      # './dist' of the root project is 'dist', never './dist'
+        owned = next((g for g in found if ctx.tracked_under(glob_prefix(g))), None)
+        if not refuse and owned:
+            refuse = (f"output dir {glob_prefix(owned)} (tsconfig outDir / package.json) contains git-tracked files: tt-cache will not run a "
                       f"build that writes there in place (point outDir at a dedicated, ignored directory)")
             ctx.warnings.append(f"{p.slug}: {refuse}")
         for t in ("build", "bundle", "test", "lint"):
             if t in scripts and not NPM_PLACEHOLDER.match(scripts[t]):
-                emits = t in ("build", "bundle") and "--noEmit" not in scripts[t]
-                outs = [f"{rel_out}/**"] if emits else []
+                parts = [x for x in re.split(r"&&|\|\||[;|&\n]", scripts[t]) if x.strip()]
+                checks = [x for x in parts if "--noEmit" in x]
+                outs = found if t in ("build", "bundle") and len(checks) < len(parts) else []
                 run = f"pnpm run {t}"
                 # js reads its workspace dependencies at their real paths (node_modules links): the native script runs in place
                 steps = ["echo 'tt-cache: no pnpm-lock.yaml: tt-cache never creates one in your checkout' >&2", "false"] if lockless else [run]
@@ -2253,6 +2360,8 @@ def discover_js(ctx: Ctx) -> list[Project]:
                 if refuse and t in ("build", "bundle"):
                     steps, outs, why = [f"echo {shlex.quote('tt-cache: refused: ' + refuse)} >&2", "false"], [], refuse
                 p.tasks[t] = task(p.dir, steps, outs, why, mode="inplace", native=run)
+                # only the first is sure: a package can name an entry that another script makes, and `tsc --noEmit && ...` may make nothing
+                p.tasks[t]["optional"] = outs if checks else outs[1:]
         projects.append(p)
     names = {p.meta["name"]: p for p in projects}
     for p in projects:
@@ -2509,7 +2618,7 @@ def render(ctx: Ctx, projects: list[Project]) -> dict[str, str]:
     by_key = {p.key: p for p in projects}
     root_pj = {}
     if (ctx.root / "package.json").is_file():
-        root_pj = json.loads((ctx.root / "package.json").read_text("utf-8"))
+        root_pj = json.loads((ctx.root / "package.json").read_text("utf-8-sig"))
     pm = root_pj.get("packageManager")
     if pm and not str(pm).startswith("pnpm@"):         # the generated root is a pnpm workspace whatever the repo's JS uses (yarn, npm)
         ctx.report.append(f"root packageManager is {pm}: the generated root (turbo only) uses pnpm")
@@ -2559,7 +2668,7 @@ def render(ctx: Ctx, projects: list[Project]) -> dict[str, str]:
                 inputs += shared_ref(s, ctx, p.lang)
             # the key covers the wrapper (commands, outputs, restores) and the per-task toolchain state, which also carries the
             # version (sha256) of the staging code that lives in the tt-cache install
-            inputs += ["package.json", f"$TURBO_ROOT$/state/fp/{p.slug}.json"]
+            inputs += ["package.json", f"$TURBO_ROOT$/state/fp/{p.slug}.json", f"$TURBO_ROOT$/state/installed/{p.slug}.json"]
             if p.lang == "js":
                 inputs.append(f"$TURBO_ROOT$/state/locks/{p.slug}.slice")
             if p.lang == "dotnet":
@@ -2814,6 +2923,7 @@ def pnpm_lock(ctx: Ctx, files: dict[str, str], seed: bool = True) -> str | None:
 # ----------------------------------------------------------------------------------------------- driver
 def generate(ctx: Ctx, with_lock: bool = True) -> dict[str, str]:
     projects = discover_js(ctx) + discover_rust(ctx) + discover_dotnet(ctx) + discover_python(ctx)
+    projects = drop_excluded(ctx, projects)
     uniq_slugs(projects)
     ctx.public_env = load_public_env(ctx)
     apply_overrides(ctx, projects)

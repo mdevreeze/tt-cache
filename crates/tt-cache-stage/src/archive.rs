@@ -313,10 +313,10 @@ impl Look<'_> {
             data.take(size.saturating_add(1)).read_to_end(&mut all)?;
             if all.len() as u64 > size { Err(Bad::TooBig("a member is larger than it declares".to_owned())) } else { Ok(all) }
         };
-        if self.leaks.policy.is_secret(name) {
+        let small = if size < SMALL { Some(read_all(data)?) } else { None };
+        if self.leaks.policy.is_secret(name) && !small.as_deref().map_or(Ok(false), |small| self.leaks.is_public(small))? {
             return leak(format!("{output} packs {place}, which matches the secret name policy"));
         }
-        let small = if size < SMALL { Some(read_all(data)?) } else { None };
         let kind = kind_of(name, small.as_deref().unwrap_or_default());
         let rule = self.leaks.policy.content_rule(name);
         let has_secret = || leak(format!("{output} packs {place}, which matches the secret name or content policy"));
