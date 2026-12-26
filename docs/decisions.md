@@ -2,6 +2,13 @@
 
 One entry per decision, newest first. Each entry says what was decided, why, and what it changes. Superseded entries stay, marked as such.
 
+## 2026-12-26 · `tt-cache verify` moves to Rust
+
+The third of five parts of the fifth step of the Rust program (2026-12-23). The crate `tt-cache-verify` replaces `verify.py`, with the same checks and
+messages. The copy now also has the files of submodules. A seed picks other tasks than before. The variables `TT_CACHE_VERIFY_SAMPLE`,
+`TT_CACHE_VERIFY_DIR` and `TT_CACHE_VERIFY_SAME_PATH` are gone: use `--sample` and `TMPDIR`. A check in which every task ran uncached is an error,
+not a pass.
+
 ## 2026-12-26 · The checksums of tools and lockfiles move to Rust
 
 The second of five parts of the fifth step of the Rust program (2026-12-23). `tt-cache-plan` now asks the toolchains for their versions, finds the part of

@@ -1591,39 +1591,6 @@ class R7_Fixes(unittest.TestCase):
         self.assertEqual(b.returncode, 0)
         self.assertEqual(log.read_text().split(), ["fg-start", "fg-term", "bg-end", "next"])
 
-    # 8. verify.py:101
-    def test_8_verify_sample_zero_is_an_error_and_hits_are_told_apart_from_misses(self):
-        r = run(sys.executable, "-I", str(REPO / "tt-gen/verify.py"), "--sample", "0")
-        self.assertEqual(r.returncode, 2, r.stderr)
-        self.assertIn("--sample must be at least 1", r.stderr)
-        vspec = importlib.util.spec_from_file_location("verify_r7", REPO / "tt-gen" / "verify.py")
-        vm = importlib.util.module_from_spec(vspec)
-        vspec.loader.exec_module(vm)
-        with tempfile.TemporaryDirectory() as d:
-            runs = Path(d) / ".turbo/runs"
-            runs.mkdir(parents=True)
-            (runs / "1.json").write_text(json.dumps({"tasks": [{"taskId": "@tt-cache/a#build", "cache": {"status": "HIT"}},
-                                                               {"taskId": "@tt-cache/b#build", "cache": {"status": "MISS"}}]}))
-            self.assertEqual(vm.hits(Path(d)), {("a", "build")})
-        self.assertIn("baseline was a cache MISS", (REPO / "tt-gen/verify.py").read_text())
-
-    # 9. optional hardening
-    def test_9_verify_copy_skips_escaping_symlinks(self):
-        t = self.tree(CFG)
-        os.symlink("/etc", t.root / "abs")
-        os.symlink("../../outside", t.root / "a_esc")
-        (t.root / "sub").mkdir()
-        os.symlink("../owned.txt", t.root / "sub/in")
-        vspec = importlib.util.spec_from_file_location("verify_r7b", REPO / "tt-gen" / "verify.py")
-        vm = importlib.util.module_from_spec(vspec)
-        vspec.loader.exec_module(vm)
-        with tempfile.TemporaryDirectory() as d:
-            vm.copy_checkout(t.root, Path(d))
-            self.assertFalse(os.path.lexists(Path(d) / "abs"))
-            self.assertFalse(os.path.lexists(Path(d) / "a_esc"))
-            self.assertTrue((Path(d) / "sub/in").is_symlink())
-
-
 def fixture_repo(case, prefix="tt-r8-"):
     """the fixture as a committed git checkout (tracked files only, like bench.py) and a clean env for bin/tt-cache"""
     td = tempfile.TemporaryDirectory(prefix=prefix)
@@ -2360,155 +2327,6 @@ class F4_SolutionIsAGraphInput(unittest.TestCase):
         (r / "All.sln").write_text(sln + 'Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "Extra", "Extra\\Extra.csproj", '
                                          '"{55555555-5555-5555-5555-555555555555}"\nEndProject\n')
         self.assertEqual(gen.verify(r), 1, "the solution build would miss Extra: refuse before any cache lookup")
-
-
-VMOD = importlib.util.spec_from_file_location("verify_mod", REPO / "tt-gen" / "verify.py")
-verify_mod = importlib.util.module_from_spec(VMOD)
-VMOD.loader.exec_module(verify_mod)
-
-
-class F5_VerifySamePathAndInputs(unittest.TestCase):
-    def test_the_copy_holds_the_tracked_files_an_exclude_override_names(self):
-        r = temp_repo(self, {"p/localhost.key": "KEY", "p/vite.config.ts": "x", ".turboturbo/manifest.json":
-                             json.dumps({"secretFiles": ["p/localhost.key", "p/untracked.key"], "projects": {}})})
-        (r / "p/untracked.key").write_text("U")
-        (r / "p/other.pem").write_text("P")
-        run("git", "add", "p/other.pem", cwd=r)
-        with tempfile.TemporaryDirectory() as td:
-            verify_mod.copy_checkout(r, Path(td) / "c")
-            self.assertEqual((Path(td) / "c/p/localhost.key").read_text(), "KEY")
-            self.assertFalse((Path(td) / "c/p/untracked.key").exists(), "only tracked files")
-            self.assertFalse((Path(td) / "c/p/other.pem").exists(), "other secret files are still never copied")
-
-    def test_filters_and_path_keyed_tasks_shape_the_sample(self):
-        with tempfile.TemporaryDirectory() as td:
-            g = Path(td)
-            (g / "manifest.json").write_text(json.dumps({"projects": {
-                "sln": {"package": "@tt-cache/sln", "tasks": ["build"], "outputs": {"build": ["x/**"]}, "pathKeyed": True},
-                "a": {"package": "@tt-cache/a", "tasks": ["build"], "outputs": {"build": ["a/**"]}},
-                "b": {"package": "@tt-cache/b", "tasks": ["build"], "outputs": {"build": ["b/**"]}}}}))
-            self.assertEqual([c[0] for c in verify_mod.candidates(g, set(), {"@tt-cache/b"})], ["a", "sln"])
-            self.assertEqual([c[0] for c in verify_mod.candidates(g, set(), set())], ["a", "b", "sln"], "path-keyed: still sampled")
-        self.assertEqual(verify_mod.main(["--root", "/nonexistent", "--bogus"]), 2)
-
-    def test_a_failed_bind_over_the_checkout_is_a_setup_error_not_a_scratch_rebuild_or_a_pass(self):
-        # review #5 / redesign: without the bind a sampled path-keyed task cannot be rebuilt: exit 2, never a silent pass
-        r = temp_repo(self, {".turboturbo/manifest.json": json.dumps({"projects": {
-            "sln": {"package": "@tt-cache/sln", "tasks": ["build"], "outputs": {"build": ["x/**"]}, "pathKeyed": True}}})})
-        calls, runs = [], []
-        def prefix(copy, root):
-            calls.append((copy, root))
-            return None                                           # the bind over the real checkout fails
-        def tt_run(root, *a, **kw):
-            runs.append(root)
-            return subprocess.CompletedProcess([], 0, "", "")
-        with mock.patch.object(verify_mod, "same_path_prefix", prefix), mock.patch.object(verify_mod, "tt_run", tt_run), \
-                mock.patch.object(verify_mod, "copy_checkout", lambda root, dst: 0), \
-                mock.patch.object(verify_mod, "can_same_path", lambda: True):
-            self.assertEqual(verify_mod.main(["--root", str(r), "--seed", "1"]), 2)
-        self.assertTrue(calls and all(root == r.resolve() for _, root in calls), "the probe binds over the real checkout")
-        self.assertEqual(len(runs), 1, "only the checkout run; no rebuild at the scratch path")
-
-    @unittest.skipUnless(getattr(verify_mod, "can_same_path", lambda: True)(), "no unprivileged user+mount namespaces here")
-    def test_the_rebuild_runs_at_the_checkout_path_and_never_sees_the_checkout(self):
-        with tempfile.TemporaryDirectory() as td:
-            root, copy = Path(td, "repo"), Path(td, "scratch", "repo")
-            root.mkdir()
-            copy.mkdir(parents=True)
-            (root / "who").write_text("checkout")
-            (copy / "who").write_text("copy")
-            pre = verify_mod.same_path_prefix(copy, root)
-            r = subprocess.run(pre + ["sh", "-c", 'pwd; cat who; echo built > out'], cwd=root, capture_output=True, text=True)
-            self.assertEqual(r.stdout.split(), [str(root), "copy"], r.stderr)
-            self.assertEqual((copy / "out").read_text(), "built\n")
-            self.assertFalse((root / "out").exists(), "nothing reaches the real checkout")
-
-
-class V1_VerifyKnownNoise(unittest.TestCase):
-    """round 5: reviewed known non-reproducible outputs (policy.json verify_noise) and tasks uncached at run time"""
-    APK = "src/App/bin/Release/net10.0-android/com.x.app-Signed.apk"
-    DLL = "src/App/bin/Release/net10.0-android/App.dll"
-    EP = "src/Web/bin/Release/net10.0/Web.staticwebassets.endpoints.json"
-    PICK = [("sln", "@tt-cache/sln", "build")]
-
-    ROOTS = ["src/App/bin/Release/net10.0-android", "src/Web/bin/Release/net10.0", "src/App/bin/Release/net10.0-android-backup",
-             "src/App/bin/Release/net10.0-android35.0"]
-
-    def cmp(self, old, new, hit=True, unc=None, roots=ROOTS):
-        out = io.StringIO()
-        with contextlib.redirect_stdout(out):
-            res = verify_mod.compare(self.PICK, {("sln", "build"): old}, {("sln", "build"): new},
-                                     {("sln", "build")} if hit else set(), verify_mod.noise_rules(), unc,
-                                     {("sln", "build"): roots})
-        return res, out.getvalue()
-
-    def test_a_listed_file_that_differs_passes_and_is_printed_with_its_reason(self):
-        old = {self.APK: "a" * 64, self.DLL: "b" * 64, self.EP: "c" * 64, "src/Lib/bin/Release/net10.0/Lib.dll": "d" * 64}
-        new = {**old, self.APK: "1" * 64, self.DLL: "2" * 64, self.EP: "3" * 64}
-        (bad, ver, _, _, quiet), out = self.cmp(old, new)
-        self.assertEqual((bad, ver, quiet), (0, 1, 3), out)
-        for f in (self.APK, self.DLL, self.EP):
-            self.assertIn(f"noise sln#build: {f}: ", out)
-        self.assertIn("MVID", out)
-        self.assertIn("3 known-noise file(s) differ", out)
-
-    def test_an_unlisted_differing_file_fails(self):
-        lib = "src/Lib/bin/Release/net10.0/Lib.dll"                  # not an android dir: never noise
-        apk_elsewhere = "src/App/obj/Release/net10.0-android/x.apk"  # android package outside bin/<cfg>/<tfm>/: not on the list
-        backup = "src/App/bin/Release/net10.0-android-backup/Helper.dll"   # not a valid Android TFM: never noise
-        old = {lib: "a" * 64, apk_elsewhere: "b" * 64, "x/endpoints.json": "c" * 64, backup: "d" * 64}
-        for f in old:
-            (bad, _, _, _, quiet), out = self.cmp(old, {**old, f: "9" * 64})
-            self.assertEqual((bad, quiet), (1, 0), f)
-            self.assertIn(f"MISMATCH sln#build", out)
-
-    def test_noise_needs_a_valid_android_tfm_and_a_declared_output_dir(self):
-        ver = "src/App/bin/Release/net10.0-android35.0/App.dll"              # optional numeric platform version: valid
-        (bad, _, _, _, quiet), out = self.cmp({ver: "a" * 64}, {ver: "b" * 64})
-        self.assertEqual((bad, quiet), (0, 1), out)
-        (bad, _, _, _, quiet), out = self.cmp({self.DLL: "a" * 64}, {self.DLL: "b" * 64}, roots=["src/Other/bin/Release/net10.0"])
-        self.assertEqual((bad, quiet), (1, 0), "outside the task's declared output dirs: compared")
-        sub = "src/App/bin/Release/net10.0-android/sub/App.dll"
-        (bad, _, _, _, quiet), out = self.cmp({sub: "a" * 64}, {sub: "b" * 64})
-        self.assertEqual((bad, quiet), (1, 0), "only files directly in the output dir")
-
-    def test_a_listed_file_missing_on_one_side_fails(self):
-        old = {self.APK: "a" * 64, "keep": "k" * 64}
-        (bad, _, _, _, _), out = self.cmp(old, {"keep": "k" * 64})
-        self.assertEqual(bad, 1)
-        self.assertIn("only in the cached result", out)
-        (bad, _, _, _, _), out = self.cmp({"keep": "k" * 64}, old)
-        self.assertEqual(bad, 1)
-        self.assertIn("only in the rebuild", out)
-
-    def test_a_task_uncached_at_run_time_is_skipped_with_its_reason_not_a_mismatch(self):
-        (bad, ver, _, skipped, _), out = self.cmp(None, None, hit=False, unc={"@tt-cache/sln#build": "secret file foo.env"})
-        self.assertEqual((bad, ver, skipped), (0, 0, ["sln#build"]), out)
-        self.assertIn("skip sln#build: uncached at `tt-cache run` time", out)
-        self.assertIn("secret file foo.env", out)
-        (bad, *_), _ = self.cmp(None, None, hit=False)           # without that reason, missing outputs are still a failure
-        self.assertEqual(bad, 1)
-
-    def test_a_task_uncached_in_the_checkout_run_is_dropped_before_the_rebuild(self):
-        r = temp_repo(self, {".turboturbo/manifest.json": json.dumps({"projects": {
-            "sln": {"package": "@tt-cache/sln", "tasks": ["build"], "outputs": {"build": ["x/**"]}},
-            "a": {"package": "@tt-cache/a", "tasks": ["build"], "outputs": {"build": ["a/**"]}}}})})
-        runs = []
-        def tt_run(root, tasks, pkgs, env, **kw):
-            runs.append(sorted(pkgs))
-            if len(runs) == 1:
-                (Path(root) / ".turboturbo/local/node_modules/state").mkdir(parents=True, exist_ok=True)
-                (Path(root) / ".turboturbo/local/node_modules/state/uncached.json").write_text(json.dumps({"@tt-cache/sln#build": "secret in settings"}))
-            return subprocess.CompletedProcess([], 0, "", "")
-        out = io.StringIO()
-        with mock.patch.object(verify_mod, "tt_run", tt_run), mock.patch.object(verify_mod, "same_path_prefix", lambda c, r: None), \
-                mock.patch.object(verify_mod, "outputs", lambda g, s, t: {"f": "a" * 64}), \
-                mock.patch.object(verify_mod, "copy_checkout", lambda root, dst: 0), contextlib.redirect_stdout(out):
-            self.assertEqual(verify_mod.main(["--root", str(r), "--seed", "1", "--sample", "2"]), 0, out.getvalue())
-        self.assertEqual(runs, [["@tt-cache/a", "@tt-cache/sln"], ["@tt-cache/a"]], "the uncached task is not rebuilt")
-        self.assertIn("skip sln#build: uncached at `tt-cache run` time", out.getvalue())
-        self.assertIn("secret in settings", out.getvalue())
-        self.assertIn("1 task(s) skipped as uncached at run time", out.getvalue())
 
 
 class F6_LockfileGuard(unittest.TestCase):
@@ -5201,11 +5019,6 @@ class P6_DeveloperMode(unittest.TestCase):
         self.assertEqual(tasks["@tt-cache/dotnet-sln-all#build"]["passThroughEnv"], ["*"])
         self.assertIn("Svc/.env", unc["@tt-cache/dotnet-sln-all#build"])
         self.assertIn("developer mode", unc["@tt-cache/dotnet-sln-all#build"])
-
-    def test_the_private_copy_of_verify_is_no_developer_build(self):
-        text = (REPO / "tt-gen/verify.py").read_text()
-        self.assertIn('TT_CACHE_DEV="0"', text, "verify needs a cached result")
-        self.assertIn('TT_CACHE_VERIFY_COPY="1"', text, "every file of the copy is in a new index")
 
     @unittest.skipUnless(shutil.which("dotnet"), "no dotnet")
     def test_the_hook_of_a_developer_build(self):

@@ -19,6 +19,16 @@ pub struct Policy {
     opaque_allow: BTreeMap<String, String>,
     /// Names of files that are never in a cache key.
     never_input: Vec<String>,
+    /// For `tt-cache verify`.
+    pub verify_noise: Vec<Noise>,
+}
+
+/// Outputs that no build makes twice with the same bytes.
+#[derive(Deserialize)]
+pub struct Noise {
+    /// For the whole path.
+    pub pattern: String,
+    pub reason: String,
 }
 
 /// For text in any encoding that has the ASCII characters.
