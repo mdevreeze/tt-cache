@@ -1,11 +1,6 @@
-use std::{
-    fs::File,
-    io,
-    path::{Path, PathBuf},
-    process::ExitStatus,
-};
+use std::{io, path::PathBuf, process::ExitStatus};
 
-use tokio::process::{Child, Command};
+use tokio::process::Command;
 
 use crate::{Vars, folder::Folder};
 
@@ -26,11 +21,6 @@ impl Scripts<'_> {
     /// The generated files must fit the sources and this version of tt-cache: keys of an old graph are wrong.
     pub async fn check_graph(&self, vars: &Vars) -> bool {
         succeeds(self.generator(vars, "prerun").status().await)
-    }
-
-    /// The checksums of toolchains and lockfile parts that the tasks have as inputs.
-    pub fn fingerprint(&self, vars: &Vars, log: &Path) -> io::Result<Child> {
-        self.generator(vars, "fingerprint").stderr(File::create(log)?).spawn()
     }
 }
 

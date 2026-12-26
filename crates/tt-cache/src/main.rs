@@ -112,6 +112,15 @@ async fn main() -> ExitCode {
             })
             .await;
         }
+        // only for the tests, too
+        ["fingerprint"] => {
+            return with_checkout(async |home, folder| {
+                let changes = tt_cache_plan::write_fingerprints(home, folder, &Vars::inherited()).await?;
+                changes.iter().for_each(|change| eprintln!("tt-cache: {change}"));
+                Ok(0)
+            })
+            .await;
+        }
         ["service", "start"] => {
             let started = service::start(&Env::read());
             started.said.iter().for_each(|line| eprintln!("{line}"));

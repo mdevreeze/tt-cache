@@ -20,6 +20,8 @@ pub struct Project {
     pub lang: String,
     pub package: String,
     pub dir: String,
+    /// Where the build runs, when that is not the folder: a Rust crate builds in its workspace.
+    pub cwd: Option<String>,
     /// A solution has the folders of all its projects.
     pub dirs: Vec<String>,
     pub tasks: Vec<String>,
@@ -39,6 +41,12 @@ pub struct Project {
     pub intermediates: Vec<String>,
     /// Endings of compiled sources that are not the usual ones.
     pub source_suffixes: Vec<String>,
+    /// The settings of NuGet that apply.
+    pub nuget: Vec<String>,
+    /// The outputs name the folder of the checkout.
+    pub path_keyed: bool,
+    /// Files with secrets that the user declared to be out of the cache.
+    pub secret_files: Vec<String>,
     pub modes: BTreeMap<String, String>,
     pub outputs: BTreeMap<String, Vec<String>>,
     /// Tasks that are never cached, and why.

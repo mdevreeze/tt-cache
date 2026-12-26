@@ -148,7 +148,8 @@ fn looks_like_utf7(text: &str) -> bool {
     })
 }
 
-fn text_of(data: &[u8]) -> Option<String> {
+/// UTF-8, or what the byte order mark says.
+pub fn text_of(data: &[u8]) -> Option<String> {
     match data {
         [0xff, 0xfe, 0, 0, ..] => utf32(data, false),
         [0, 0, 0xfe, 0xff, ..] => utf32(data, true),

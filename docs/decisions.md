@@ -2,6 +2,12 @@
 
 One entry per decision, newest first. Each entry says what was decided, why, and what it changes. Superseded entries stay, marked as such.
 
+## 2026-12-26 · The checksums of tools and lockfiles move to Rust
+
+The second of five parts of the fifth step of the Rust program (2026-12-23). `tt-cache-plan` now asks the toolchains for their versions, finds the part of
+`pnpm-lock.yaml` that a package can reach, and takes the credentials out of `NuGet.config` before that goes into a key. `tt-cache run` does this in its own
+process. The generator still has its own copy of the last one, for the graph, until it moves too.
+
 ## 2026-12-26 · The decisions of a run move to Rust
 
 The first of five parts of the fifth step of the Rust program (2026-12-23), which replaces the generator. The crate `tt-cache-plan` decides which tasks of a
