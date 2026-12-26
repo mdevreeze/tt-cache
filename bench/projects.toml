@@ -1,0 +1,223 @@
+# The projects that bench.py builds. `fetch` and `build` are the normal build; tt-cache runs the same work as `tt_task`.
+# `outputs` says which ignored files of the normal build tt-cache has to deliver too.
+# A commit is pinned, so that numbers from different days compare. Per project, any key of its language can be replaced.
+
+[language.js]
+setup = "pnpm --version"                       # downloads the pnpm that the project pins
+fetch = "pnpm install --frozen-lockfile"
+build = "pnpm -r run build"
+tt_task = "build"
+outputs = '(js|ts|mjs|cjs|mts|cts|css|vue|json)$'
+
+[language.dotnet]
+setup = "dotnet --version"
+fetch = "dotnet restore"
+build = "dotnet build -c Release --no-restore"
+tt_task = "build"
+outputs = '(^|/)(bin/Release|artifacts/bin)/.*\.(dll|exe)$'
+
+[language.rust]
+setup = "cargo --version"                      # installs the toolchain that the project pins
+fetch = "cargo fetch --locked"
+build = "cargo build --workspace --locked"
+tt_task = "build"
+tt_args = "--filter='./pkgs/rust-*'"          # not a .csproj among the test data
+outputs = '^target/debug/[^/.]+$'
+
+[language.python]
+setup = "uv python install $(cat .python-version 2> /dev/null || echo 3.13)"
+fetch = "uv sync --locked"
+build = "uv run --locked pytest -q"            # a pure Python build is a copy: the tests are the time
+tt_task = "test"
+outputs = '^$'
+
+[[project]]
+name = "query"
+language = "js"
+repo = "TanStack/query"
+commit = "2bd4cd05a74f38f5ad147567939ce3edb967efbf"
+fetch = "pnpm install --frozen-lockfile"
+build = "pnpm -r --filter './packages/*' run build"      # as the project's own build: without the examples and integrations
+tt_args = "--filter='!./pkgs/*-example-*' --filter='!./pkgs/*integration*'"
+edit = { file = "packages/query-core/src/utils.ts", find = "return typeof updater === 'function'", replace = "return typeof updater == 'function'" }
+
+[[project]]
+name = "trpc"
+language = "js"
+repo = "trpc/trpc"
+commit = "cc244082da130563811707d8d3bd0bbfef1c99dd"
+build = "pnpm -r --filter './packages/*' run build"
+tt_args = "--filter='./pkgs/js-trpc-*'"
+edit = { file = "packages/client/src/internals/dataLoader.ts", find = "'Something went wrong. Please submit", replace = "'Something went wrong! Please submit" }
+
+[[project]]
+name = "tiptap"
+language = "js"
+repo = "ueberdosis/tiptap"
+commit = "f0b50fe113903669a9d2a633ae38f59260f2c4fe"
+build = "pnpm -r --filter './packages/*' run build"
+tt_args = "--filter='./pkgs/js-tiptap-*' --filter='!./pkgs/*codemod*'"
+edit = { file = "packages/core/src/utilities/isMacOS.ts", find = '/Mac/.test', replace = '/Mac|Darwin/.test' }
+
+[[project]]
+name = "vue-router"
+language = "js"
+repo = "vuejs/router"
+commit = "4a7a9514aee5783920f284739514ed081a1537d2"
+tt_args = "--filter='./pkgs/js-vue-router*'"
+edit = { file = "packages/router/src/utils/index.ts", find = "return typeof valFn === 'function'", replace = "return typeof valFn == 'function'" }
+
+[[project]]
+name = "redux-toolkit"
+language = "js"
+repo = "reduxjs/redux-toolkit"
+commit = "69820b1eeba213891b8b32c113358c8b748801c6"
+build = "pnpm -r --filter './packages/*' run build"
+tt_args = "--filter='./pkgs/js-reduxjs-*' --filter='./pkgs/js-rtk-*'"
+edit = { file = "packages/toolkit/src/utils.ts", find = 'setTimeout(resolve, ms)', replace = 'setTimeout(resolve, +ms)' }
+
+[[project]]
+name = "polly"
+language = "dotnet"
+repo = "App-vNext/Polly"
+commit = "2f2627dd1dc7e28d3112aef375ad55f4152c45fb"
+fetch = "dotnet restore Polly.slnx"
+build = "dotnet build Polly.slnx -c Release --no-restore"
+adopt = "dotnet restore Polly.slnx -p:RestorePackagesWithLockFile=true && /opt/bench/lock-dotnet.sh"
+tt_args = "--filter='./pkgs/dotnet-sln-*'"
+config = "[dotnet]\nsolution = \"Polly.slnx\"\n"
+edit = { file = "src/Polly.Core/Utils/TimeProviderExtensions.cs", find = 'if (delay == TimeSpan.MaxValue)', replace = 'if (delay >= TimeSpan.MaxValue)' }
+
+[[project]]
+name = "spectre.console"
+language = "dotnet"
+repo = "spectreconsole/spectre.console"
+commit = "794621b350f3e97c6c4291c56a33d286a869f91e"
+fetch = "dotnet restore src/Spectre.Console.slnx"
+build = "dotnet build src/Spectre.Console.slnx -c Release --no-restore"
+adopt = "dotnet restore src/Spectre.Console.slnx -p:RestorePackagesWithLockFile=true && /opt/bench/lock-dotnet.sh"
+tt_args = "--filter='./pkgs/dotnet-sln-*'"
+config = "[dotnet]\nsolution = \"src/Spectre.Console.slnx\"\n"
+edit = { file = "src/Spectre.Console/Internal/Cell.cs", find = 'Sentinel = -2;', replace = 'Sentinel = -3;' }
+
+[[project]]
+name = "serilog"
+language = "dotnet"
+repo = "serilog/serilog"
+commit = "f951c20cbccf2154eb09920437bd95e8b37f75c0"
+fetch = "dotnet restore Serilog.sln"
+build = "dotnet build Serilog.sln -c Release --no-restore"
+adopt = "dotnet restore Serilog.sln -p:RestorePackagesWithLockFile=true && /opt/bench/lock-dotnet.sh"
+tt_args = "--filter='./pkgs/dotnet-sln-*'"
+config = "[dotnet]\nsolution = \"Serilog.sln\"\n"
+edit = { file = "src/Serilog/Core/Constants.cs", find = '"SourceContext"', replace = '"SourceContexts"' }
+
+[[project]]
+name = "fluentvalidation"
+language = "dotnet"
+repo = "FluentValidation/FluentValidation"
+commit = "5903fa65863ec66dabf10646b9c09b33130a03e8"
+fetch = "dotnet restore FluentValidation.sln"
+build = "dotnet build FluentValidation.sln -c Release --no-restore"
+adopt = "dotnet restore FluentValidation.sln -p:RestorePackagesWithLockFile=true && /opt/bench/lock-dotnet.sh"
+tt_args = "--filter='./pkgs/dotnet-sln-*'"
+config = "[dotnet]\nsolution = \"FluentValidation.sln\"\n"
+edit = { file = "src/FluentValidation/Internal/Extensions.cs", find = 'if (currentExpr == null || currentExpr.NodeType != ExpressionType.Parameter)', replace = 'if (currentExpr is null || currentExpr.NodeType != ExpressionType.Parameter)' }
+
+[[project]]
+name = "jellyfin"
+language = "dotnet"
+repo = "jellyfin/jellyfin"
+commit = "ffe846719ecd80449edb51ad0aaf67dbea139534"
+fetch = "dotnet restore Jellyfin.slnx"
+build = "dotnet build Jellyfin.slnx -c Release --no-restore"
+adopt = "dotnet restore Jellyfin.slnx -p:RestorePackagesWithLockFile=true && /opt/bench/lock-dotnet.sh"
+tt_args = "--filter='./pkgs/dotnet-sln-*'"
+config = "[dotnet]\nsolution = \"Jellyfin.slnx\"\n"
+edit = { file = "MediaBrowser.Common/Extensions/BaseExtensions.cs", find = '.Replace(htmlString, string.Empty).Trim();', replace = '.Replace(htmlString, string.Empty).Trim().Trim();' }
+
+[[project]]
+name = "just"
+language = "rust"
+repo = "casey/just"
+commit = "d3ddfb5f461a56d4ff12682e00365f039e536ca8"
+edit = { file = "src/platform/unix.rs", find = 'warning: I/O error reading from signal pipe', replace = 'warning: I/O error while reading from signal pipe' }
+
+[[project]]
+name = "ripgrep"
+language = "rust"
+repo = "BurntSushi/ripgrep"
+commit = "496a9db8afade4e21334133af92fabff15f7cf4e"
+tt_args = "--filter='./pkgs/rust-*' --filter='!./pkgs/rust-fuzz'"      # fuzz/ is not in the workspace, and its lockfile is old
+edit = { file = "crates/printer/src/util.rs", find = 'space.dst.clear();', replace = 'space.dst.truncate(0);' }
+
+[[project]]
+name = "bat"
+language = "rust"
+repo = "sharkdp/bat"
+commit = "fe0ba833ee0f7fe3935b24546e6a95a7ac0edae6"
+edit = { file = "src/pretty_printer.rs", find = '.kind("File")', replace = '.kind("file")' }
+config = """
+[[public_env]]
+file = "tests/syntax-tests/highlighted/DotENV/.env"
+reason = "sample for syntax highlighting"
+[[public_env]]
+file = "tests/syntax-tests/source/DotENV/.env"
+reason = "sample for syntax highlighting"
+"""
+
+[[project]]
+name = "starship"
+language = "rust"
+repo = "starship/starship"
+commit = "d12b19df5f0d7a059ead846708212faec0492266"
+edit = { file = "src/modules/line_break.rs", find = 'vec![Segment::LineBreak]', replace = 'Vec::from([Segment::LineBreak])' }
+
+[[project]]
+name = "nushell"
+language = "rust"
+repo = "nushell/nushell"
+commit = "d78bff30fbadeeedc94fe75e273813e85cebec0c"
+edit = { file = "crates/nu-utils/src/utils.rs", find = 'stdout.lock().flush()', replace = 'stdout.lock().flush().and(Ok(()))' }
+
+[[project]]
+name = "flask"
+language = "python"
+repo = "pallets/flask"
+commit = "49943b5a94413a530761350f04e896f76e8d620e"
+tt_args = "--filter='./pkgs/py-flask'"
+edit = { file = "src/flask/helpers.py", find = 'not in {"0", "false", "no"}', replace = 'not in {"no", "0", "false"}' }
+config = "[[public_env]]\nfile = \"tests/test_apps/.env\"\nreason = \"settings of a test app\"\n"
+
+[[project]]
+name = "click"
+language = "python"
+repo = "pallets/click"
+commit = "5e7fe86fc6bc30ede57c446953a49ed45e5140aa"
+tt_args = "--filter='./pkgs/py-click'"
+edit = { file = "src/click/formatting.py", find = 'return tuple(y for x, y in sorted(widths.items()))', replace = 'return tuple(y for _, y in sorted(widths.items()))' }
+apt = "less"
+
+[[project]]
+name = "werkzeug"
+language = "python"
+repo = "pallets/werkzeug"
+commit = "48d43973bb934b4dd918a071f88c59deea84fdf0"
+tt_args = "--filter='./pkgs/py-werkzeug'"
+edit = { file = "src/werkzeug/urls.py", find = 'return "".join(out)', replace = 'return str().join(out)' }
+
+[[project]]
+name = "uvicorn"
+language = "python"
+repo = "Kludex/uvicorn"
+commit = "2a9369d442e16d565f51f70d3520dfd7cfcbc87b"
+tt_args = "--filter='./pkgs/py-uvicorn'"
+edit = { file = "uvicorn/_subprocess.py", find = 'return spawn.Process(target=subprocess_started, kwargs=kwargs)', replace = 'return spawn.Process(None, subprocess_started, kwargs=kwargs)' }
+
+[[project]]
+name = "jinja"
+language = "python"
+repo = "pallets/jinja"
+commit = "b09c8735acaa4c2672efd24a254c417c161c0ded"
+tt_args = "--filter='./pkgs/py-jinja2'"
+edit = { file = "src/jinja2/filters.py", find = 'return soft_str(s).upper()', replace = 'return str.upper(soft_str(s))' }

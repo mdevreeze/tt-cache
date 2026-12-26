@@ -10,6 +10,13 @@ that .NET documentation comments name, and a checkout that is not clean. It only
 finds the projects. An `<include>` with an XML entity that does not exist now runs uncached. `tt-cache decide` shows the decisions without a run, for the
 tests. The other parts are the checksums of toolchains and lockfiles, `tt-cache verify`, the generator itself, and the hooks of the .NET cache.
 
+## 2026-12-26 · Benchmarks on real projects run in fresh containers
+
+Michael asked for about five GitHub projects per language, built in sequence on his own server, on demand, normally and with tt-cache. Every build gets a new
+container that is checked to be cold, because a kept store or build folder would favour whichever side runs second. A project is chosen because
+its normal build works, not because tt-cache does well on it: a failure is a result. The edits are real one-line changes, not
+comments, because a comment leaves many compiler outputs the same. See [bench/](../bench/README.md).
+
 ## 2026-12-26 · The staging code moves to Rust
 
 The last part of the fourth step of the Rust program (2026-12-23). The crate `tt-cache-stage` replaces `stage.py`: the generated tasks call the program, and
