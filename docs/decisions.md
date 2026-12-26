@@ -2,6 +2,13 @@
 
 One entry per decision, newest first. Each entry says what was decided, why, and what it changes. Superseded entries stay, marked as such.
 
+## 2026-12-26 · Benchmarks on real projects run in fresh containers
+
+Michael asked for about five GitHub projects per language, built in sequence on his own server, on demand, normally and with tt-cache. Every build gets a new
+container that is checked to be cold, because a kept store or build folder would favour whichever side runs second. A project is chosen because
+its normal build works, not because tt-cache does well on it: a failure is a result. The edits are real one-line changes, not
+comments, because a comment leaves many compiler outputs the same. See [bench/](../bench/README.md).
+
 ## 2026-12-26 · `tt-cache run` moves to Rust
 
 The second part of the fourth step of the Rust program (2026-12-23). `bin/tt-cache` only finds and starts the program, so every checkout has to build it
