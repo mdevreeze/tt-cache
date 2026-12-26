@@ -19,6 +19,8 @@ use crate::{
 pub struct Leaks {
     pub policy: &'static Policy,
     pub limits: Limits,
+    /// The files that `[[public_env]]` names, by size and checksum. A copy of one in an archive is no secret, whatever its name.
+    pub public: Vec<(u64, Digest)>,
     /// Only when outputs are stored.
     pub root: Option<RootMarks>,
 }
@@ -88,6 +90,11 @@ impl Leaks {
         }
     }
 
+    pub fn is_public(&self, data: &[u8]) -> io::Result<bool> {
+        let size = data.len() as u64;
+        Ok(self.public.iter().any(|(known, _)| *known == size) && self.public.contains(&(size, hash::of(&mut &*data)?)))
+    }
+
     /// Notes a package that cannot be opened, when somebody has looked at it.
     pub fn allows_opaque(&self, path: &str, data: &mut dyn Read, seen: &mut Seen) -> io::Result<bool> {
         let digest: Digest = hash::of(data)?;
@@ -153,7 +160,7 @@ mod tests {
 
     #[test]
     fn a_secret_over_two_parts() {
-        let leaks = Leaks { policy: Policy::get(), limits: Limits::default(), root: None };
+        let leaks = Leaks { policy: Policy::get(), limits: Limits::default(), public: Vec::new(), root: None };
         let token = format!("npm_{}", "a1B2c3D4e5F6".repeat(3));
         for start in [0, (1 << 20) - 10, (1 << 20) + OVERLAP - 10, 3 << 20] {
             let mut data = vec![b' '; start];

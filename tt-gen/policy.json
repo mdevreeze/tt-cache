@@ -11,7 +11,8 @@
     "-----BEGIN [A-Z0-9 ]{0,40}PRIVATE KEY(?: BLOCK)?-----"
   ],
   "opaque_allow": {
-    "5bc3a0638e7c9286a5b28dd5f32cd096bf5dd9c56e2c45afbd5e27d5353ce4ba": "EmptyFiles 4.4.0 archive/empty.7z (Verify test fixture; reviewed 2026-12-10)"
+    "5bc3a0638e7c9286a5b28dd5f32cd096bf5dd9c56e2c45afbd5e27d5353ce4ba": "EmptyFiles 4.4.0 archive/empty.7z (Verify test fixture; reviewed 2026-12-10)",
+    "b7a0c88f9e03c25ca8c134066a7ff2c2b91c849fdcb493320546da9cd51e9f51": "EmptyFiles 8.17 archive/empty.7z (32 bytes: a header that names no content; reviewed 2026-12-26)"
   },
   "never_input": ["nuget.config", ".npmrc"],
   "verify_noise": [

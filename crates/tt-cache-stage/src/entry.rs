@@ -25,7 +25,7 @@ pub fn is_clean_entry(path: &Path, limits: Limits) -> bool {
         let manifest: Manifest = serde_json::from_slice(&members.remove("manifest.json")?).ok()?;
         let listed = manifest.files.iter().filter(|(_, digest)| !digest.is_null()).map(|(member, _)| member);
         listed.eq(members.keys()).then_some(())?;
-        let leaks = Leaks { policy: Policy::get(), limits, root: None };
+        let leaks = Leaks { policy: Policy::get(), limits, public: Vec::new(), root: None };
         for (member, data) in &members {
             let name = manifest.names.get(member).filter(|name| !name.is_empty() && !name.contains('/') && *name != "." && *name != "..")?;
             let mut file = tempfile::tempfile().ok()?;
