@@ -15,10 +15,11 @@ It is early software and runs on Linux only. Read the [known limits](docs/refere
 
 ## Try it
 
-You need Bash, Git, Python 3.11 or later, Node, pnpm, and the tools your repository already builds with.
+You need Bash, Git, Python 3.11 or later, Node, pnpm, Rust 1.89 or later to build tt-cache once, and the tools your repository already builds with.
 
 ```sh
 git clone https://github.com/mdevreeze/tt-cache ~/tt-cache
+cargo build --release --locked --manifest-path ~/tt-cache/crates/Cargo.toml
 cd your-repository
 ~/tt-cache/bin/tt-cache gen          # generate .turboturbo/, then commit it
 ~/tt-cache/bin/tt-cache run build    # or test, bundle, all

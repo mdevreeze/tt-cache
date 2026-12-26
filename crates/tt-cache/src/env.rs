@@ -1,4 +1,4 @@
-use std::{collections::BTreeMap, path::PathBuf, str::FromStr};
+use std::{collections::BTreeMap, ffi::OsString, path::PathBuf, str::FromStr};
 
 /// The settings of this run, read once. An empty value counts as unset. Holds credentials, so it has no `Debug`.
 #[derive(Default)]
@@ -29,9 +29,18 @@ const NAMES: [&str; 16] = [
 
 impl Env {
     pub fn read() -> Self {
+        Self::from_vars(std::env::vars_os())
+    }
+
+    pub fn from_vars(vars: impl Iterator<Item = (OsString, OsString)>) -> Self {
         let wanted = |name: &str| NAMES.contains(&name) || PREFIXES.iter().any(|p| name.starts_with(p));
-        let pairs = std::env::vars_os().filter_map(|(name, value)| Some((name.into_string().ok()?, value.into_string().ok()?)));
+        let pairs = vars.filter_map(|(name, value)| Some((name.into_string().ok()?, value.into_string().ok()?)));
         Self(pairs.filter(|(name, value)| wanted(name) && !value.is_empty()).collect())
+    }
+
+    pub fn with(mut self, name: &str, value: impl ToString) -> Self {
+        self.0.insert(name.to_owned(), value.to_string());
+        self
     }
 
     #[cfg(test)]

@@ -1525,8 +1525,10 @@ dependencies = [
 name = "tt-cache-run"
 version = "0.1.0"
 dependencies = [
+ "rustix",
  "serde_json",
  "tempfile",
+ "tokio",
 ]
 
 [[package]]

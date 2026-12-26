@@ -27,7 +27,7 @@ one), and `TT_CACHE_DNCACHE_NATIVE=0` turns native code off.
 
 | In the package | |
 | --- | --- |
-| `libexec/tt-cache` | The Rust program: the caches and the summary of a run |
+| `libexec/tt-cache` | The Rust program, which `bin/tt-cache` starts |
 | `bin/`, `tt-gen/`, `tt-cache/`, `tt-dotnet/*.cs` | tt-cache itself, without tests |
 | `tt-dotnet/native/` | The library's sources. Required: tt-cache hashes them to check the library's stamp |
 | `tt-dotnet/prebuilt/x86_64-linux/` | `libtt_dncache_native.so` and its stamp, as `dncache.py native-build` wrote them |

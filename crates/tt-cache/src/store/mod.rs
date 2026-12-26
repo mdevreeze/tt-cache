@@ -9,9 +9,11 @@ mod job_store;
 use std::{path::Path, time::Duration};
 
 use futures_util::future::join_all;
+use tokio_util::sync::CancellationToken;
 use tt_cache_model::PackageTool;
+use tt_cache_run::Change;
 
-use crate::{env::Env, stop::stop_after};
+use crate::{env::Env, shell, stop::stop_after};
 use job_store::{JobStore, Log};
 
 /// For all restores together. A run that waits longer than this is better off without them.
@@ -25,16 +27,12 @@ pub async fn run(action: &str, args: &[String]) -> bool {
             let Ok(()) = std::env::set_current_dir(repository) else {
                 return true;
             };
-            let stores = planned(&env, manifest.as_ref(), logs.as_ref());
             if action == "restore-all" {
-                // 0 is "no restores", not "no limit"
-                let budget = env.number("TT_CACHE_STORE_RESTORE_BUDGET", MAX_RESTORE).min(MAX_RESTORE).min(restore_budget(&env));
-                if budget > 0 {
-                    let stop = stop_after(budget);
-                    let exports = join_all(stores.iter().map(|store| store.restore(&stop))).await;
-                    exports.into_iter().flatten().for_each(|export| println!("{export}"));
+                if let Some(budget) = budget_for_all(&env) {
+                    shell::print(&restore_all(&env, manifest.as_ref(), logs.as_ref(), &stop_after(budget)).await);
                 }
             } else {
+                let stores = planned(&env, manifest.as_ref(), logs.as_ref());
                 let budget = env.number("TT_CACHE_BACKGROUND_SAVE_BUDGET", 30).min(save_budget(&env));
                 let stop = stop_after(budget);
                 join_all(stores.iter().map(|store| store.save(&stop))).await;
@@ -48,8 +46,8 @@ pub async fn run(action: &str, args: &[String]) -> bool {
             let store = JobStore { env: &env, tool, lockfiles: lockfiles.iter().map(Into::into).collect(), log: Log::to_stderr(tool) };
             match action {
                 "restore" => {
-                    if let Some(export) = store.restore(&stop_after(restore_budget(&env))).await {
-                        println!("{export}");
+                    if let Some(changes) = store.restore(&stop_after(restore_budget(&env))).await {
+                        shell::print(&changes);
                     }
                 }
                 "save" => store.save(&stop_after(save_budget(&env))).await,
@@ -59,6 +57,17 @@ pub async fn run(action: &str, args: &[String]) -> bool {
         }
         _ => false,
     }
+}
+
+/// The seconds for the restores of a whole run. `None` when the settings want no restores.
+pub fn budget_for_all(env: &Env) -> Option<u64> {
+    Some(env.number("TT_CACHE_STORE_RESTORE_BUDGET", MAX_RESTORE).min(MAX_RESTORE).min(restore_budget(env))).filter(|budget| *budget > 0)
+}
+
+/// Restores every store that the generated manifest has lockfiles for, all at the same time. The current folder is the repository.
+pub async fn restore_all(env: &Env, manifest: &Path, logs: &Path, stop: &CancellationToken) -> Vec<Change> {
+    let stores = planned(env, manifest, logs);
+    join_all(stores.iter().map(|store| store.restore(stop))).await.into_iter().flatten().flatten().collect()
 }
 
 fn restore_budget(env: &Env) -> u64 {

@@ -104,7 +104,7 @@ $service service stop
 - [The cache service](../crates/) serves turbo on loopback, on Azure and on S3, without Docker. It alone holds the storage credential, which
   it gets over a pipe, so the credential is in no command line and not in its environment. Every start has its own port and token.
 - **It is not in the checkout as a binary.** The [install package](../tt-dotnet/packaging/README.md) has it. In a checkout, build it once with
-  `cargo build --release --locked --manifest-path crates/Cargo.toml`. Without it, `tt-cache run` says so, turbo uses its local cache only and there is no summary.
+  `cargo build --release --locked --manifest-path crates/Cargo.toml`. Without it, no command works.
 - It is a *writer* only when `TT_CACHE_WRITE=1`, the run is trusted CI and the credential may write. Otherwise it takes the read-only credential, or
   does not start when there is none, prints `TURBO_CACHE=remote:r,local:rw` and answers an upload with 403. Do not pass `--cache=` on the turbo
   command line (it overrides the env var).

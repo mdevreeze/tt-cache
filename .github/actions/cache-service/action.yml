@@ -20,7 +20,7 @@ runs:
       with:
         path: crates/target/release/tt-cache
         key: ${{ steps.fetch.outputs.cache-primary-key }}
-    # out of the checkout: bin/tt-cache would use a program there, and the suites that do not test it must not see it
+    # out of the checkout: a suite that does not name the program as an input must not see it
     - id: place
       shell: bash
       run: |

@@ -1553,6 +1553,8 @@ def dev_reuse_others(fx: Fx, d: Dev, tt, same, one, ext):
     shutil.rmtree(tool, ignore_errors=True)
     for x in ("bin", "tt-cache", "tt-gen", "tt-dotnet"):
         shutil.copytree(TT / x, tool / x, ignore=shutil.ignore_patterns("test", "__pycache__"))
+    (tool / "libexec").mkdir()
+    (tool / "libexec/tt-cache").symlink_to(SERVICE)
     src = tool / "tt-dotnet/TtCompileCache.cs"
     text = src.read_text()
     assert text.count('"compiled-after-hit" : "compiled")') == 1
