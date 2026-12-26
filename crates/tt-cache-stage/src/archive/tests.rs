@@ -52,7 +52,7 @@ fn tar(members: &[(&str, &[u8])]) -> Vec<u8> {
 fn look(limits: Limits, name: &str, data: &[u8]) -> (Result<(), String>, Seen) {
     let mut file = tempfile::tempfile().unwrap();
     file.write_all(data).unwrap();
-    let (leaks, mut seen) = (Leaks { policy: Policy::get(), limits, root: None }, Seen::default());
+    let (leaks, mut seen) = (Leaks { policy: Policy::get(), limits, public: Vec::new(), root: None }, Seen::default());
     (leaks.check(name, &mut file, &mut seen), seen)
 }
 
@@ -159,7 +159,7 @@ fn an_allowed_package() {
         let mut file = tempfile::tempfile().unwrap();
         file.write_all(data).unwrap();
         let mut seen = Seen::default();
-        let result = Leaks { policy, limits: Limits::default(), root: None }.check(name, &mut file, &mut seen);
+        let result = Leaks { policy, limits: Limits::default(), public: Vec::new(), root: None }.check(name, &mut file, &mut seen);
         result.map(|()| seen.opaque.into_iter().map(|opaque| (opaque.path, opaque.sha256)).collect::<Vec<_>>())
     };
     let (allowed, sha) = (zip(&[("lib/a.7z", data)]), digest.to_string());
@@ -171,4 +171,18 @@ fn an_allowed_package() {
     {
         assert!(look(name, &data).unwrap_err().contains("name policy"), "{name}");
     }
+}
+
+#[test]
+fn a_copy_of_a_public_env_file() {
+    let source = |env: &[u8]| gzip(None, &tar(&[("pkg-1/tests/.env", env), ("pkg-1/a.py", b"")]));
+    let check = |data: &[u8]| {
+        let mut file = tempfile::tempfile().unwrap();
+        file.write_all(data).unwrap();
+        let public = vec![(5, hash::of(&mut &b"FOO=1"[..]).unwrap())];
+        Leaks { policy: Policy::get(), limits: Limits::default(), public, root: None }.check("pkg-1.tar.gz", &mut file, &mut Seen::default())
+    };
+    assert_eq!(check(&source(b"FOO=1")), Ok(()));
+    assert!(check(&source(b"FOO=2")).unwrap_err().contains("matches the secret name policy"));
+    assert!(why("pkg-1.tar.gz", &source(b"FOO=1")).contains("matches the secret name policy"), "not declared");
 }
