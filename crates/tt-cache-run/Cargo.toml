@@ -1,0 +1,16 @@
+[package]
+name = "tt-cache-run"
+description = "What a run of the build does around Turborepo. So far: the summary at its end."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+serde_json = "1"
+
+[dev-dependencies]
+tempfile = "3"

@@ -39,10 +39,9 @@ SERVICE=$TT_CACHE_HOME/libexec/tt-cache
 [ -x "$SERVICE" ] || SERVICE=$TT_CACHE_HOME/crates/target/release/tt-cache
 not_built() { echo "tt-cache $1: the Rust part is not built, so $2 (cargo build --release --locked --manifest-path $TT_CACHE_HOME/crates/Cargo.toml)" >&2; }
 case ${1:-} in
-  store | layers | sccache) [ -x "$SERVICE" ] || { not_built "$1" "nothing is done"; exit 0; }; exec "$SERVICE" "$@" ;;
+  store | layers | sccache | summary) [ -x "$SERVICE" ] || { not_built "$1" "nothing is done"; exit 0; }; exec "$SERVICE" "$@" ;;
   gen) [ "${2:-}" = --check ] || locked "$@"; shift; exec python3 -I "$TT_CACHE_HOME/tt-gen/gen.py" --root "$ROOT" "$@" ;;
   verify) locked "$@"; shift; exec python3 -I "$TT_CACHE_HOME/tt-gen/verify.py" --root "$ROOT" "$@" ;;
-  summary) exec python3 -I "$TT_CACHE_HOME/tt-gen/summary.py" "$ROOT" ;;
   run) locked "$@"; shift ;;
   *) sed -n '2,27p' "${BASH_SOURCE[0]}" >&2; exit 2 ;;
 esac
@@ -79,7 +78,7 @@ STARTED_SERVER=0 STARTED_SCCACHE=0 SIDECAR_PID=
 unset TT_CACHE_DNCACHE_REMOTE TT_CACHE_DNCACHE_TOKEN_FILE TT_CACHE_DNCACHE_DIR TT_CACHE_DNCACHE_WRITER
 unset TT_CACHE_SCCACHE_REMOTE TT_CACHE_SCCACHE_TOKEN TT_CACHE_SCCACHE_WRITER
 [ ! -d "$GEN/.dncache" ] || find "$GEN/.dncache" -name '*.zip' -mtime +14 -delete 2>/dev/null
-[ -x "$SERVICE" ] || [ "${TT_CACHE_OFF:-0}" = 1 ] || not_built run "turbo uses its local cache only and no package store is restored"
+[ -x "$SERVICE" ] || not_built run "turbo uses its local cache only, no package store is restored and there is no summary"
 service() { [ ! -x "$SERVICE" ] || "$SERVICE" service "$@"; }
 store() { [ ! -x "$SERVICE" ] || "$SERVICE" store "$@"; }
 sidecar_start() {
@@ -280,6 +279,6 @@ TT_CACHE_WALL_SEC=$(awk -v a="$T0" -v b="$T1" 'BEGIN{printf "%.2f", b-a}')
 if [ "${TT_CACHE_OFF:-0}" = 1 ]; then echo off; else eval "$(service env 2>/dev/null)"; echo "${TURBO_CACHE:-local:rw}"; fi \
   > "$STATE/cache-mode"
 mark "tt-cache: summary"
-python3 -I "$TT_CACHE_HOME/tt-gen/summary.py" "$ROOT"
+[ ! -x "$SERVICE" ] || "$SERVICE" summary
 [ ${#PIDS[@]} -gt 0 ] && { echo "tt-cache: waiting (<= ${TT_CACHE_BACKGROUND_SAVE_BUDGET:-30}s) for the background saves ..." >&2; wait "${PIDS[@]}" 2>/dev/null; }
 exit $RC

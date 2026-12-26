@@ -1492,6 +1492,7 @@ dependencies = [
  "tokio-util",
  "tt-cache-layers",
  "tt-cache-model",
+ "tt-cache-run",
  "tt-cache-service",
  "tt-cache-storage",
  "tt-cache-stores",
@@ -1518,6 +1519,14 @@ name = "tt-cache-model"
 version = "0.1.0"
 dependencies = [
  "thiserror",
+]
+
+[[package]]
+name = "tt-cache-run"
+version = "0.1.0"
+dependencies = [
+ "serde_json",
+ "tempfile",
 ]
 
 [[package]]

@@ -2304,13 +2304,6 @@ if __name__ == "__main__":
 
 
 # ------------------------------------------------------------------------------------------------ staging regression tests
-def load_summary():
-    sp = importlib.util.spec_from_file_location("summary_p3", REPO / "tt-gen" / "summary.py")
-    m = importlib.util.module_from_spec(sp)
-    sp.loader.exec_module(m)
-    return m
-
-
 class P3_RefusalMemoryAndSummary(unittest.TestCase):
     MAN = {"projects": {
         "a": {"lang": "dotnet", "dir": "a", "package": "@tt-cache/a", "tasks": ["build"], "closure": [], "links": [], "sharedInputs": []},
@@ -2352,24 +2345,6 @@ class P3_RefusalMemoryAndSummary(unittest.TestCase):
         write_dry({"a/x.cs": "2"})                                     # its own inputs changed: forgotten (maybe fixed)
         gen_cli(r, "recall", str(dry))
         self.assertFalse((st / "uncached.json").exists())
-
-    def test_summary_reports_the_real_final_status_over_all_passes(self):
-        sm = load_summary()
-
-        def t(tid, status, code=0, ms=1000):
-            return {"taskId": tid, "cache": {"status": status, "source": "LOCAL", "timeSaved": 5},
-                    "execution": {"startTime": 0, "endTime": ms, "exitCode": code}}
-        p1 = {"tasks": [t("@tt-cache/domain#build", "MISS"), t("@tt-cache/svc#build", "MISS", 1), t("@tt-cache/common#build", "HIT")]}
-        p2 = {"tasks": [t("@tt-cache/domain#build", "HIT"), t("@tt-cache/svc#build", "MISS", 0, 2000), t("@tt-cache/common#build", "HIT"),
-                        t("@tt-cache/svc.tests#build", "MISS")]}
-        got = {x["taskId"]: (x["status"], x["passes"], x["ran"]) for x in sm.merge([p1, p2])}
-        self.assertEqual(got["@tt-cache/domain#build"], ("MISS", 1, 1000), "a first-pass miss is never reported as the retry's HIT")
-        self.assertEqual(got["@tt-cache/svc#build"], ("MISS", 2, 3000))
-        self.assertEqual(got["@tt-cache/common#build"][0], "HIT")
-        self.assertEqual(got["@tt-cache/svc.tests#build"], ("MISS", 1, 1000))
-        p3 = {"tasks": [t("@tt-cache/x#build", "MISS", 0), ]}
-        p4 = {"tasks": [t("@tt-cache/x#build", "MISS", 2)]}
-        self.assertEqual(sm.merge([p3, p4])[0]["status"], "FAIL")
 
     def test_e2e_a_new_refusal_retries_once_then_is_remembered_and_runs_in_one_pass(self):
         root = fixture_repo(self, prefix="tt-p3-")
@@ -3095,7 +3070,6 @@ class T10_DotnetBuildsDoNotEmbedTheCommit(unittest.TestCase):
         self.assertEqual(src.count("{DOTNET_NO_COMMIT}"), 2, "in-place and redirect project builds")
         self.assertEqual(src.count("{DOTNET_COMMIT_FLAGS}"), 3, "solution build, and the restore and graph build of the project cache")
         self.assertIn(gen.DOTNET_NO_COMMIT.strip(), gen.DOTNET_COMMIT_FLAGS)
-        self.assertIn("DIFFERS FROM NATIVE", (REPO / "tt-gen/summary.py").read_text())
 
 
 class S3_CredentialsKeepTheTrustModel(unittest.TestCase):
@@ -3262,13 +3236,12 @@ class D1_CleanCheckoutWriteBoundary(unittest.TestCase):
         self.assertIn("warning: the checkout is not clean", res.stderr)
         self.assertFalse(cl["writes"])
 
-    def test_bin_tt_turns_writes_off_before_any_writer_starts_and_the_summary_says_so(self):
+    def test_bin_tt_turns_writes_off_before_any_writer_starts(self):
         src = BIN.read_text()
         i = src.index('gen.py" --root "$ROOT" clean-check')
         self.assertIn("10) export TT_CACHE_WRITE=0", src[i:i + 200])
         self.assertIn('[ "${TT_CACHE_WRITE:-0}" != 1 ]; then\n  sidecar_start', src[:i])
         self.assertLess(i, src.index('[ -n "$SIDECAR_PID" ] || sidecar_start'))
-        self.assertIn("CACHE WRITES", (REPO / "tt-gen" / "summary.py").read_text())
 
 
 class D2_GzipHeaderName(unittest.TestCase):
@@ -3287,13 +3260,6 @@ class D2_GzipHeaderName(unittest.TestCase):
 
 
 # ------------------------------------------------------------------------------------------ review round 6 (2026-12-10)
-def load_summary():
-    sp = importlib.util.spec_from_file_location("summary_mod", REPO / "tt-gen" / "summary.py")
-    m = importlib.util.module_from_spec(sp)
-    sp.loader.exec_module(m)
-    return m
-
-
 class R6_1_ManifestFromAnotherTt(unittest.TestCase):
     def test_a_manifest_from_another_tt_is_refused_before_the_graph_fast_path(self):
         # an upgraded tt-cache must not keep an old manifest's overrides (old appsettings.json exclusion, old unlocked="cache")
@@ -3372,34 +3338,11 @@ class R6_4_SecondRunKeepsWrites(unittest.TestCase):
         self.assertIn("Svc/obj/Release/Other.cs", res.stderr)
 
 
-class R6_5_EffectiveCacheMode(unittest.TestCase):
-    def line(self, mode, **cl):
-        with tempfile.TemporaryDirectory() as td:
-            g = Path(td)
-            (g / "local/node_modules/state").mkdir(parents=True)
-            if mode is not None:
-                (g / "local/node_modules/state" / "cache-mode").write_text(mode + "\n")
-            return load_summary().cache_mode_line(g, cl)
-
-    def test_the_summary_reports_what_the_run_really_did(self):
-        self.assertIn("CACHE WRITES off, remote reads off (TT_CACHE_OFF=1", self.line("off", wanted=True, clean=True, writes=True))
-        self.assertIn("CACHE WRITES enabled, remote reads on", self.line("remote:rw,local:rw", wanted=True, clean=True))
-        self.assertIn("DISABLED (checkout not clean), remote reads on", self.line("remote:r,local:rw", wanted=True, clean=False))
-        self.assertIn("not a writer", self.line("remote:r,local:rw", wanted=True, clean=True))
-        self.assertIn("remote reads OFF", self.line("local:rw", wanted=True, clean=False))
-        self.assertIn('> "$STATE/cache-mode"', BIN.read_text())
-
-
 class R7_ReviewShouldFixes(unittest.TestCase):
-    def test_a_mid_run_breaker_trip_does_not_rewrite_the_mode_the_run_started_with(self):
-        with tempfile.TemporaryDirectory() as td:
-            g = Path(td); (g / "local/node_modules/state").mkdir(parents=True)
-            (g / "local/node_modules/state" / "cache-mode-start").write_text("remote:rw,local:rw\n")
-            (g / "local/node_modules/state" / "cache-mode").write_text("local:rw\n")
-            line = load_summary().cache_mode_line(g, {"wanted": True, "clean": True})
-        self.assertIn("CACHE WRITES enabled, remote reads on", line)
-        self.assertIn("remote dropped MID-RUN", line)
+    def test_the_run_records_its_cache_mode_at_the_start_and_at_the_end(self):
+        """`tt-cache summary` then tells a remote that was off from one that failed during the run"""
         self.assertIn('> "$STATE/cache-mode-start"', BIN.read_text())
+        self.assertIn('> "$STATE/cache-mode"', BIN.read_text())
 
     def test_a_repo_local_pnpm_store_is_exempt_but_other_ignored_files_are_not(self):
         r = temp_repo(self, {".gitignore": ".pnpm-store/\nscratch/\n", "pnpm-workspace.yaml": "packages: ['web']\nstoreDir: .pnpm-store\n",
@@ -3725,16 +3668,10 @@ class P4_6_SccacheStatsInTheSummary(unittest.TestCase):
             write_tree(r, {".turboturbo/local/node_modules/state/sccache-stats.json": stats if isinstance(stats, str) else json.dumps(stats)})
         return run("bash", str(REPO / "bin/tt-cache"), "summary", cwd=r)
 
-    def test_lines(self):
-        out = self.repo(self.STATS).stdout
-        self.assertIn("sccache (azblob, name: cache, prefix: /sccache/): Rust 90 hit / 10 miss (90% hit rate); C/C++ 10 hit / 0 miss", out)
-        self.assertIn("not cacheable: 40 calls (crate-type 30, reads stdin 4, missing input 3, a 2, ...)", out)
-        self.assertIn("errors 2, read errors 1, write errors 0, timeouts 3, avg read 150ms, avg write 200ms", out)
-        self.assertNotIn("SECRET", out)
-
     @unittest.skipUnless(shutil.which("cargo"), "needs cargo")
     def test_tt_run_records_this_runs_stats_and_never_an_earlier_runs(self):
-        """the real bin/tt-cache with a stand-in Rust program, turbo and sccache: a good answer, then a hanging one over the previous run's file"""
+        """the real bin/tt-cache and summary with stand-ins for the rest of the Rust program, turbo and sccache: a good answer, then a hanging
+        one over the previous run's file"""
         td = tempfile.TemporaryDirectory(prefix="tt-p4-")
         self.addCleanup(td.cleanup)
         r = Path(td.name).resolve() / "repo"
@@ -3749,9 +3686,10 @@ class P4_6_SccacheStatsInTheSummary(unittest.TestCase):
         write_tree(r.parent, {"tools/stats.json": json.dumps(self.STATS), "tools/sccache":
                    '#!/bin/sh\ncase "$*" in *json*) [ -z "$SC_HANG" ] || exec sleep 60; '
                    'cat "$(dirname "$0")/stats.json";; esac\n'})
-        home = r.parent / "home"                    # an install, so that this needs no build of the Rust program
-        write_tree(home, {"bin/tt-cache": BIN.read_text(), "libexec/tt-cache": '#!/bin/sh\n[ "$*" != "sccache start" ] || '
-                          f'echo "export RUSTC_WRAPPER=sccache TT_CACHE_SCCACHE_DIR=x SCCACHE_SERVER_UDS=x PATH={tools}:$PATH"\n'})
+        home = r.parent / "home"                    # an install of its own
+        write_tree(home, {"bin/tt-cache": BIN.read_text(), "libexec/tt-cache":
+                          f'#!/bin/sh\ncase "$*" in summary) exec {REPO}/crates/target/release/tt-cache summary ;; "sccache start") '
+                          f'echo "export RUSTC_WRAPPER=sccache TT_CACHE_SCCACHE_DIR=x SCCACHE_SERVER_UDS=x PATH={tools}:$PATH" ;; esac\n'})
         for d in ("tt-gen", "tt-cache", "tt-dotnet"):
             (home / d).symlink_to(REPO / d)
         tt = home / "bin/tt-cache"
