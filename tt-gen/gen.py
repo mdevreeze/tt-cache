@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import concurrent.futures
 import fnmatch
+import functools
 import hashlib
 import json
 import os
@@ -37,9 +38,9 @@ TURBO_VERSION = "2.11.13"          # pinned: `$TURBO_ROOT$/../` inputs are relie
 DOTNET_CONFIG = os.environ.get("TT_CACHE_DOTNET_CONFIGURATION", "Release")
 SKIP_DIRS = {"node_modules", ".git", "target", "bin", "obj", ".venv", "dist", "__pycache__", GEN_DIR, ".tt-cache",
              ".turbo", ".pytest_cache", ".mypy_cache", ".ruff_cache", "venv"}
-# ONE secret policy (tt-gen/policy.json, also read by stage.py) for every input path (negated in Turbo inputs, never hashed)
-# and every output path (stage.py refuses to cache a task whose outputs match, restore refuses such manifest entries).
-# Matching is CASE-INSENSITIVE everywhere: on lower-cased basename / directory components here and in stage.py, and in the
+# ONE secret policy (tt-gen/policy.json, also compiled into crates/tt-cache-stage) for every input path (negated in Turbo inputs, never hashed)
+# and every output path (tt-cache-stage refuses to cache a task whose outputs match, restore refuses such manifest entries).
+# Matching is CASE-INSENSITIVE everywhere: on lower-cased basename / directory components here and in tt-cache-stage, and in the
 # Turbo input negations through per-letter character classes (Turbo globs themselves are case-sensitive).
 POLICY_FILE = Path(__file__).resolve().parent / "policy.json"
 POLICY = json.loads(POLICY_FILE.read_text("utf-8"))
@@ -51,7 +52,8 @@ OUTPUT_CONTENT = [re.compile(x) for x in POLICY.get("output_content", [])]
 # matches the output policy would be refused at capture on every run, so `tt-cache run` knows it before Turbo starts (preflight)
 CONTENT_SCAN_EXTS = (".json", ".yml", ".yaml", ".xml", ".config", ".ini", ".toml", ".properties", ".conf", ".txt", ".settings")
 CONTENT_SCAN_MAX = 1 << 20
-STAGE_FILE = Path(__file__).resolve().parent / "stage.py"
+# the staging code (crates/tt-cache-stage) is in the program
+TT = Path(__file__).resolve().parents[1] / "bin" / "tt-cache"
 DOCINCLUDE_FILE = Path(__file__).resolve().parent / "docinclude.py"
 REDIRECT_PROPS = Path(__file__).resolve().parent / "redirect.props"
 LOCK_TARGETS = REDIRECT_PROPS.with_name("no-new-lock.targets")
@@ -122,7 +124,7 @@ def jsonc(path: Path):
 
 # ------------------------------------------------------------------------------------------------ helpers
 def glob_re(g: str):
-    """same glob dialect as stage.py: `**/` any dirs, `**` rest, `*` and `?` within one component"""
+    """same glob dialect as tt-cache-stage: `**/` any dirs, `**` rest, `*` and `?` within one component"""
     out, i = "", 0
     while i < len(g):
         if g.startswith("**/", i):
@@ -906,10 +908,10 @@ def spread_secret_files(ctx: Ctx, projects: list[Project]):
 # no commit, would differ).  tt-cache turns the source-control queries off: a visible difference from a native build (no `+sha` suffix,
 # no SourceLink json in the pdbs), reported in the run summary.
 DOTNET_NO_COMMIT = " -p:EnableSourceControlManagerQueries=false -p:IncludeSourceRevisionInInformationalVersion=false"
-# the same flags as a shell default: stage.py sets the variable (to nothing) only for a developer-mode build on top of a tree that a plain
+# the same flags as a shell default: tt-cache-stage sets the variable (to nothing) only for a developer-mode build on top of a tree that a plain
 # `dotnet build` stamped with the current commit, where they would change every AssemblyInfo and recompile everything.  It is unset otherwise
 DOTNET_COMMIT_FLAGS = " ${TT_CACHE_DOTNET_COMMIT_FLAGS-" + DOTNET_NO_COMMIT.strip() + "}"
-# a solution build starts its own MSBuild processes and stops them with it.  stage.py sets both variables only for a developer-mode build:
+# a solution build starts its own MSBuild processes and stops them with it.  tt-cache-stage sets both variables only for a developer-mode build:
 # the MSBuild processes a plain `dotnet build` would use (node reuse and the server as the SDK and the developer's shell have them)
 MSBUILD_SERVER = 'export DOTNET_CLI_USE_MSBUILD_SERVER="${TT_CACHE_MSBUILD_SERVER-0}"'
 MSBUILD_REUSE = " ${TT_CACHE_MSBUILD_REUSE--nodeReuse:false}"
@@ -946,10 +948,10 @@ COMPILE_CACHE_FLUSH = ('{ [ -z "$DNC" ] || python3 -I "${TT_CACHE_HOME:?run thro
 
 def guarded_restore(cmd: str) -> str:
     """an in-place restore may create or rewrite a packages.lock.json in the checkout (a deleted lockfile is recreated).  The
-    lockfiles are snapshotted first (stage.py locks save) and, after the restore - also when it FAILED - any change is put back
+    lockfiles are snapshotted first (tt-cache stage lockfiles save) and, after the restore - also when it FAILED - any change is put back
     exactly (new ones removed, changed ones rewritten with their old bytes and mtime) before the task fails: a failed run leaves
     the consumer's files as they were"""
-    s = f'python3 -I "${{TT_CACHE_HOME:?run through bin/tt-cache}}/tt-gen/stage.py" --gen "$R/{GEN_DIR}" locks'
+    s = f'"${{TT_CACHE_HOME:?run through bin/tt-cache}}/bin/tt-cache" stage "$R/{GEN_DIR}" lockfiles'
     return f'{s} save "$W" && {{ {cmd}; rc=$?; {s} check "$W" || exit 1; [ "$rc" = 0 ]; }}'
 
 
@@ -1229,7 +1231,7 @@ def task(cwd, steps, outputs=None, uncached=None, *, mode="redirect", native=Non
       redirect  in the real project dir, every product redirected with the tool's own option into $W (tool-owned) or the shared
                 build dir $S (one per cargo workspace / dotnet configuration, used one task at a time)
       inplace   the native command in the real project dir, writing its declared outputs there (js, declared link commands, a
-                dotnet project whose output cannot be redirected): stage.py guards the output roots first
+                dotnet project whose output cannot be redirected): tt-cache-stage guards the output roots first
     native: the plain native command (documentation, `bench.py --native`)."""
     return {"cwd": cwd, "steps": list(steps), "outputs": list(outputs or []), "uncached": uncached, "mode": mode,
             "native": native or " && ".join(steps), "shared": shared, "restores": []}
@@ -1245,7 +1247,7 @@ def cargo_cmd(sub: str, name: str, flag: str) -> str:
 
 
 def shared_steps(body: str, copy_out: list[str]) -> list[str]:
-    """steps that build in the shared dir $S (stage.py holds its lock and waits for the build's processes) and copy the products into
+    """steps that build in the shared dir $S (tt-cache-stage holds its lock and waits for the build's processes) and copy the products into
     the task's own tool-owned dir $W"""
     return [body, *copy_out]
 
@@ -1360,7 +1362,7 @@ def discover_rust(ctx: Ctx) -> list[Project]:
             p = Project("rust", pk["name"], ctx.rel(pdir))
             bins = [t["name"] for t in pk["targets"] if "bin" in t["kind"]]
             # a bin with required-features is built only when the resolved features enable it (`default`, `helper/extra`, ...): not
-            # predicted here - the build takes the list from cargo itself (stage.py cargo-bins), such an output may be absent
+            # predicted here - the build takes the list from cargo itself (tt-cache stage programs), such an output may be absent
             gated = [t["name"] for t in pk["targets"] if "bin" in t["kind"] and t.get("required-features")]
             wsrel = ctx.rel(wsroot)
             # the build's target dir is ALWAYS $W/<ws>/target (CARGO_TARGET_DIR beats .cargo/config and the caller's environment);
@@ -1424,7 +1426,7 @@ def discover_rust(ctx: Ctx) -> list[Project]:
                 # exactly the binaries cargo reports for THIS build, never a leftover in the shared dir.  Diagnostics still go to
                 # stderr (the log); only the JSON messages on stdout go to the file, so cargo's exit code is untouched
                 cmd = cargo_cmd(t_, name, ' --locked --config "$W/remap.toml" --message-format=json-render-diagnostics > "$W/cargo.json"')
-                copy_out = [f'python3 -I "$TT_CACHE_HOME/tt-gen/stage.py" --gen "$R/{GEN_DIR}" cargo-bins "$W" "$S"']
+                copy_out = [f'"$TT_CACHE_HOME/bin/tt-cache" stage "$R/{GEN_DIR}" programs "$W" "$S"']
             # outputs do not depend on where the checkout and the cargo home are (tt-cache verify rebuilds elsewhere): both are remapped.
             # The cargo home comes last: rustc takes the last match, and it can be inside the checkout.  sccache-wrap/sccache needs both
             red = ['export CARGO_TARGET_DIR="$S"', 'printf \'build.rustflags = ["--remap-path-prefix=%s=/tt", "--remap-path-prefix=%s=/cargo"]\\n\' '
@@ -2438,7 +2440,7 @@ def expand_spec(root: Path, spec: str) -> list[str]:
 
 
 def refused_captures(gen: Path) -> dict[str, str]:
-    """{slug: reason} for builds of this run whose outputs were refused at capture (stage.py)"""
+    """{slug: reason} for builds of this run whose outputs were refused at capture (tt-cache-stage)"""
     out = {}
     d = gen / LOCAL / "state" / "refused"
     for f in sorted(d.glob("*")) if d.is_dir() else []:
@@ -2646,7 +2648,7 @@ def doc_includes(root: Path, projs: dict, generated: set[str]) -> tuple[dict[str
                 continue
             if ns := docinclude.names(data, page=True):
                 found[f] = (ns, hashlib.sha256(data).hexdigest())
-            elif docinclude.generated(data):                      # EmbedAllSources puts it into the pdb: stage.py must not take it
+            elif docinclude.generated(data):                      # EmbedAllSources puts it into the pdb: tt-cache-stage must not take it
                 odd[f] = hashlib.sha256(data).hexdigest()         # for a generated source whose encoding is unknown
     top = os.path.realpath(root)
     nested: dict[str, list] = {}
@@ -2733,7 +2735,7 @@ def doc_includes(root: Path, projs: dict, generated: set[str]) -> tuple[dict[str
 
 def write_doc_state(gen: Path, state: dict[str, dict], obj: dict[str, list[str]]):
     d = gen / "state" / "docs"
-    write_if_changed(gen / LOCAL / "state" / "docobj.json", jdump(obj))      # no task input: only where stage.py recompile_docs looks
+    write_if_changed(gen / LOCAL / "state" / "docobj.json", jdump(obj))      # no task input: only where crates/tt-cache-stage/src/docs.rs looks
     for slug, v in state.items():
         write_if_changed(d / f"{slug}.json", jdump(v))
     for f in d.glob("*") if d.is_dir() else []:
@@ -2987,7 +2989,7 @@ def restore_list(p: Project, t: str, by_key) -> list[list]:
 
 
 def finalize(projects: list[Project]):
-    """the producers whose outputs each task reads at their real paths (placed there from validated artifacts by stage.py)"""
+    """the producers whose outputs each task reads at their real paths (placed there from validated artifacts by tt-cache-stage)"""
     by_key = {p.key: p for p in projects}
     for p in projects:
         for t, v in p.tasks.items():
@@ -3183,19 +3185,20 @@ def render(ctx: Ctx, projects: list[Project]) -> dict[str, str]:
 def tt_version() -> str:
     """the generator + staging + policy code that wrote the manifest: `tt-cache run` refuses a manifest from another tt-cache (an upgrade
     must regenerate, so an override the new tt-cache treats differently - or rejects - is never silently kept)"""
-    return sha256_text("\0".join(x.read_text("utf-8") for x in (Path(__file__).resolve(), STAGE_FILE, DOCINCLUDE_FILE, POLICY_FILE,
-                                                                 REDIRECT_PROPS, LOCK_TARGETS, LAYOUT_FILE)))[:16]
+    return sha256_text("\0".join([stage_version(), *(x.read_text("utf-8") for x in (Path(__file__).resolve(), LAYOUT_FILE))]))[:16]
 
 
+@functools.lru_cache(maxsize=None)
 def stage_version() -> str:
     """the staging code (and the secret policy it embeds) is part of every key through state/fp/<slug>.json"""
-    return sha256_text("\0".join(x.read_text("utf-8") for x in (STAGE_FILE, DOCINCLUDE_FILE, POLICY_FILE, REDIRECT_PROPS, LOCK_TARGETS)))[:16]
+    code = subprocess.run([str(TT), "stage", "version"], stdout=subprocess.PIPE, text=True, check=True).stdout
+    return sha256_text("\0".join([code, *(x.read_text("utf-8") for x in (DOCINCLUDE_FILE, POLICY_FILE, REDIRECT_PROPS, LOCK_TARGETS))]))[:16]
 
 
 def wrap(p: Project, t: str, v: dict) -> str:
     """one call into the tt-cache install ($TT_CACHE_HOME, exported by bin/tt-cache; unset = fail closed): preflight, placement, the steps from the
-    `tt` section of this file, capture (see stage.py)"""
-    return f'python3 -I "${{TT_CACHE_HOME:?run through bin/tt-cache}}/tt-gen/stage.py" --gen ../.. run {p.slug} {t}'
+    `tt` section of this file, capture (see crates/tt-cache-stage)"""
+    return f'"${{TT_CACHE_HOME:?run through bin/tt-cache}}/bin/tt-cache" stage ../.. run {p.slug} {t}'
 
 
 def jdump(o) -> str:

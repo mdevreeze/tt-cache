@@ -5,8 +5,8 @@
   "description": "generated wrapper for js project packages/utils",
   "dependencies": {},
   "scripts": {
-    "build": "python3 -I \"${TT_CACHE_HOME:?run through bin/tt-cache}/tt-gen/stage.py\" --gen ../.. run js-mock-utils build",
-    "test": "python3 -I \"${TT_CACHE_HOME:?run through bin/tt-cache}/tt-gen/stage.py\" --gen ../.. run js-mock-utils test"
+    "build": "\"${TT_CACHE_HOME:?run through bin/tt-cache}/bin/tt-cache\" stage ../.. run js-mock-utils build",
+    "test": "\"${TT_CACHE_HOME:?run through bin/tt-cache}/bin/tt-cache\" stage ../.. run js-mock-utils test"
   },
   "tt": {
     "lang": "js",

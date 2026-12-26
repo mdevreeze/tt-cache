@@ -7,7 +7,7 @@
     "HOME", "USER", "LOGNAME", "LANG", "TMPDIR", "CI", "XDG_*",
     "CARGO_HOME", "RUSTUP_HOME",
     "DOTNET_ROOT", "DOTNET_NOLOGO", "DOTNET_CLI_TELEMETRY_OPTOUT", "MISE_*",
-    "TT_CACHE_E2E_SERVICE", "TT_CACHE_TEST_TURBO", "TT_CACHE_TEST_REFLINK_DIR",
+    "TT_CACHE_TEST_TURBO", "TT_CACHE_TEST_REFLINK_DIR",
     "HTTP_PROXY", "HTTPS_PROXY", "NO_PROXY", "http_proxy", "https_proxy", "no_proxy", "SSL_CERT_FILE", "SSL_CERT_DIR", "NODE_EXTRA_CA_CERTS"
   ],
   "tasks": {
@@ -15,7 +15,7 @@
       "inputs": [
         "package.json", "$TURBO_ROOT$/*.*",
         "$TURBO_ROOT$/../.github/workflows/tt-tests.yml",
-        "$TURBO_ROOT$/../crates/**", "!$TURBO_ROOT$/../crates/target/**",
+        "$TURBO_ROOT$/../crates/**", "!$TURBO_ROOT$/../crates/target/**", "$TURBO_ROOT$/../tt-gen/policy.json",
         "$TURBO_ROOT$/../tt-dotnet/native/**", "!$TURBO_ROOT$/../tt-dotnet/native/target/**",
         "!$TURBO_ROOT$/../**/*.md"
       ]

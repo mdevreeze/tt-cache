@@ -5,8 +5,8 @@
   "description": "generated wrapper for rust project rust/core",
   "dependencies": {},
   "scripts": {
-    "build": "python3 -I \"${TT_CACHE_HOME:?run through bin/tt-cache}/tt-gen/stage.py\" --gen ../.. run rust-mock-core build",
-    "test": "python3 -I \"${TT_CACHE_HOME:?run through bin/tt-cache}/tt-gen/stage.py\" --gen ../.. run rust-mock-core test"
+    "build": "\"${TT_CACHE_HOME:?run through bin/tt-cache}/bin/tt-cache\" stage ../.. run rust-mock-core build",
+    "test": "\"${TT_CACHE_HOME:?run through bin/tt-cache}/bin/tt-cache\" stage ../.. run rust-mock-core test"
   },
   "tt": {
     "lang": "rust",

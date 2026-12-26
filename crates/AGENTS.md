@@ -1,13 +1,14 @@
 # The Rust program
 
 It replaces the scripts step by step ([decision](../docs/decisions.md)). It has `tt-cache run`, the cache service with doors for Turborepo, sccache and the .NET
-compile cache, the package stores of pnpm, uv and NuGet, the layer cache of Docker builds, and the summary of a run.
-[bin/tt-cache](../bin/tt-cache) only finds and starts it. The generator and the staging code are still Python, in [tt-gen](../tt-gen/AGENTS.md).
+compile cache, the package stores of pnpm, uv and NuGet, the layer cache of Docker builds, the code that runs one task and stores its outputs, and the summary of a run.
+[bin/tt-cache](../bin/tt-cache) only finds and starts it. The generator is still Python, in [tt-gen](../tt-gen/AGENTS.md).
 
 | Crate | Job |
 | --- | --- |
 | [tt-cache](tt-cache/src/main.rs) | The command. The only crate that reads the environment, and the one that turns a cache failure into a warning. [run.rs](tt-cache/src/run.rs) has the order of a run. |
-| [tt-cache-run](tt-cache-run/src/lib.rs) | A run of the build, apart from the caches: the state in `.turboturbo/`, the calls of Turborepo and of the Python steps, and the summary. |
+| [tt-cache-run](tt-cache-run/src/lib.rs) | A run of the build, apart from the caches: the state in `.turboturbo/`, the calls of Turborepo and of the generator, and the summary. |
+| [tt-cache-stage](tt-cache-stage/src/lib.rs) | One task: which outputs it may replace, what it stores, and the check of what was stored. `task.rs` has the order. `leaks.rs` and `archive.rs` search outputs for secrets. |
 | [tt-cache-service](tt-cache-service/src/lib.rs) | The service of one run. `turbo.rs` speaks Turborepo's protocol, `dotnet.rs` serves the MSBuild task, `sccache.rs` the sccache server. What every door needs is in `door.rs`, `shared.rs`, `checked.rs` and `spool.rs`. |
 | [tt-cache-stores](tt-cache-stores/src/lib.rs) | The package stores: keys, archives, and the proof that a store was made by this job. |
 | [tt-cache-layers](tt-cache-layers/src/lib.rs) | The layers of Docker images, in the folder layout that BuildKit reads and writes. |
@@ -18,6 +19,9 @@ compile cache, the package stores of pnpm, uv and NuGet, the layer cache of Dock
 - Never log a URL to the storage: it has the credential. `StorageError` and `Event` cannot hold one.
 - A change to the text in `manifest.rs` makes every saved package store useless. Its test has the key that must stay.
 - Nothing is read from or written to a cache before the checks in `Run::decide`: an install script can leave a secret or make the checkout unclean.
+- `tt-cache-stage` reaches files only from a `Dir`, which follows no link: a build can put one anywhere. It removes and replaces only what the `Ledger` proves
+  to be tt-cache's own.
+- A change in `tt-cache-stage` is a change of every task's key, but not in its tests (`build.rs`). Regenerate the fixture after it ([tt-gen](../tt-gen/AGENTS.md)).
 - Every door has its own token. A build process never gets one that can upload.
 - A new tool gets a door of its own in `tt-cache-service` and a constructor in `ObjectName`.
 - The native library of the .NET cache stays in [tt-dotnet/native](../tt-dotnet/native/): its sources are in every .NET cache key.

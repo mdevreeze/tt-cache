@@ -3,7 +3,7 @@
 A solution build can miss Turbo’s task cache and still reuse individual C# compilations.
 Start with the [behavior and settings](../docs/reference.md#net-solution-builds).
 
-- [gen.py](../tt-gen/gen.py) selects solution members and build settings. [stage.py](../tt-gen/stage.py) controls local output reuse and MSBuild processes.
+- [gen.py](../tt-gen/gen.py) selects solution members and build settings. [tt-cache-stage](../crates/tt-cache-stage/src/task.rs) controls local output reuse and MSBuild processes.
 - [dncache.py](../tt-gen/dncache.py) builds the task, prepares SDK hooks and provides fallback file protection.
 - [TtCompileCache.cs](TtCompileCache.cs) implements the MSBuild tasks. Look at `Protect` for tracked outputs, `Restore` for key calculation and hits, `Save` for compiled outputs and `BuildState` for state shared within one build.
 - [Native.cs](Native.cs) builds each lookup's hashing work as a `HashProgram` and runs it in [native/](native/src/lib.rs) (Rust) when a

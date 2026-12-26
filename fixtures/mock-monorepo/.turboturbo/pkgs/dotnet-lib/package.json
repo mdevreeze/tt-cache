@@ -5,7 +5,7 @@
   "description": "generated wrapper for dotnet project dotnet/Lib/Lib.csproj",
   "dependencies": {},
   "scripts": {
-    "build": "python3 -I \"${TT_CACHE_HOME:?run through bin/tt-cache}/tt-gen/stage.py\" --gen ../.. run dotnet-lib build"
+    "build": "\"${TT_CACHE_HOME:?run through bin/tt-cache}/bin/tt-cache\" stage ../.. run dotnet-lib build"
   },
   "tt": {
     "lang": "dotnet",

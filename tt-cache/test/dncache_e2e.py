@@ -29,7 +29,7 @@ from pathlib import Path
 TT = Path(__file__).resolve().parents[2]
 FAILS = 0
 NATIVE = os.environ.get("TT_CACHE_DNCACHE_NATIVE_DIR", "")
-SERVICE = os.environ.get("TT_CACHE_E2E_SERVICE") or str(TT / "crates/target/release/tt-cache")
+SERVICE = str(TT / "crates/target/release/tt-cache")
 LOADED = "tt-cache compile cache: native code loaded"
 NATIVE_BUILDS = 0                 # builds that loaded the library
 
@@ -731,10 +731,10 @@ def service_env(fx: Fx, env: dict) -> dict:
     return {"TT_CACHE_DNCACHE_DIR": str(fx.gen / ".dncache"), **dict(ln.split("=", 1) for ln in out.splitlines() if "=" in ln)}
 
 
-def upload(fx: Fx, env: dict, home: Path = TT) -> str:
+def upload(fx: Fx, env: dict) -> str:
     """what bin/tt-cache does with the new entries after a build"""
     r = subprocess.run([SERVICE, "dotnet", "save", str(fx.gen / "local/node_modules/state/dncache"), env["TT_CACHE_DNCACHE_DIR"]], capture_output=True,
-                       text=True, env={**env, "TT_CACHE_HOME": str(home)})
+                       text=True, env={**env, "TT_CACHE_HOME": str(TT)})
     return r.stdout + r.stderr
 
 
@@ -750,8 +750,8 @@ def remote(fx: Fx, a):
     def env_sh(extra: dict) -> dict:
         return service_env(fx, {**fx.env, **base, **extra})
 
-    def save(extra: dict, home: Path = TT) -> str:
-        return upload(fx, {**fx.env, **base, **extra}, home)
+    def save(extra: dict) -> str:
+        return upload(fx, {**fx.env, **base, **extra})
 
     def blobs() -> list[str]:
         import urllib.request
@@ -781,8 +781,6 @@ def remote(fx: Fx, a):
     with zipfile.ZipFile(entry, "w") as z:
         z.writestr("manifest.json", json.dumps({"key": refused, "files": {"0-OutputAssembly": "x"}, "names": {"0-OutputAssembly": "generated.pem"}}))
         z.writestr("0-OutputAssembly", b"MZ")
-    out = save(dict(writer, **both_keys, TT_CACHE_WRITE="1", TF_BUILD="True"), home=work)
-    check("no secret scan (it cannot run): nothing PUT", not blobs() and '"flagged":5' in report.read_text(), out)
     out = save(dict(writer, **both_keys, TT_CACHE_WRITE="1", TF_BUILD="True"))
     check("trusted CI writer uploads the 4 new entries under dotnet/, and not the one that the secret scan refuses",
           len(blobs()) == 4 and f"dotnet/{refused}.zip" not in blobs() and '"flagged":1' in report.read_text(), out)
@@ -1395,9 +1393,8 @@ def dev_reuse(fx: Fx, how: str, part: int):
     fx.env.update(DOTNET_CLI_USE_MSBUILD_SERVER="1" if server else "0", DOTNET_PROCESSOR_COUNT="1" if server else "4",
                   MSBUILDNODELIMITOFFSET="1000")   # or a node retires when the machine runs more `dotnet` processes than processors
     d = Dev(fx)
-    sys.path.insert(0, str(TT / "tt-gen"))
-    import stage
-    stays = server or stage.nodes_cross_sessions(fx.dotnet("--version").stdout.strip())   # else only from the same login session
+    version = fx.dotnet("--version").stdout.strip()
+    stays = server or [int(n) for n in re.findall(r"\d+", version)[:3]] >= [10, 0, 400]          # else only from the same login session
     ext = fx.work / "ext"                                         # a file outside the repo: digests of those are remembered during a build
     shutil.rmtree(ext, ignore_errors=True)
     ext.mkdir()

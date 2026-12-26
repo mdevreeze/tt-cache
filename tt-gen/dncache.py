@@ -26,7 +26,6 @@
   dncache.py native-build --out <dir>
       builds tt-dotnet/native with cargo (--locked) into <dir>, stamped: an artifact to review and hand to runners
       (TT_CACHE_DNCACHE_NATIVE_DIR).  Needs a Rust toolchain; nothing else here does
-  dncache.py scan <zip>...                      prints `ok <zip>` per entry the output secret scan passes, then `done <n>`
 
 Env (all optional): TT_CACHE_DNCACHE=0 (off), TT_CACHE_OFF=1 (off).  Set by the cache service when it starts: TT_CACHE_DNCACHE_DIR (local
 entries; an empty private folder in a run that uploads, otherwise unset: <gen>/.dncache), TT_CACHE_DNCACHE_REMOTE (its address) and
@@ -90,7 +89,7 @@ ITEMS_RE = re.compile(r"^\s*@\(\w+\)\s*(;\s*@\(\w+\)\s*)*$")
 
 
 def mark(gen, phase: str):
-    """a phase boundary for the run profile (stage.py mark)"""
+    """a phase boundary for the run profile (Folder::mark of crates/tt-cache-run)"""
     import time
     try:
         with open(os.path.join(gen, LOCAL, "state", "profile.tsv"), "a", encoding="utf-8") as f:
@@ -1247,48 +1246,6 @@ def flush(gen: Path) -> list[str]:
     return errs
 
 
-def scan_entry(path: str) -> bool:
-    """True only if every member of the entry passes the solution-output leak check of tt-gen/stage.py (every byte, archives opened)
-    under the output's REAL file name (manifest `names`: a `generated.pem` is judged as a .pem), and the entry is exactly what the
-    manifest lists.  Anything unexpected is False."""
-    import io
-    sys.path.insert(0, str(HERE))
-    import stage
-    with zipfile.ZipFile(path) as z:
-        m = json.loads(z.read("manifest.json"))
-        files, names = m["files"], m["names"]
-        if not isinstance(files, dict) or not isinstance(names, dict):
-            return False
-        present = {n for n, v in files.items() if v is not None}
-        if {i.filename for i in z.infolist()} != present | {"manifest.json"}:
-            return False
-        for member in sorted(present):
-            name = names.get(member)
-            if not isinstance(name, str) or not name or "/" in name or name in (".", ".."):
-                return False
-            if stage.leak(name, io.BytesIO(z.read(member))) is not None:
-                return False
-    return True
-
-
-def scan(paths: list[str]) -> int:
-    """the upload backstop: prints `ok<TAB><path>` for each entry that passed, then `done<TAB><count>`.  The uploader sends only
-    entries listed as ok, and nothing at all unless the `done` line is there (a scanner that crashed or was cut short uploads
-    nothing).  Exit 1 if any entry was refused."""
-    bad = 0
-    for p in paths:
-        try:
-            good = scan_entry(p)
-        except Exception:                       # noqa: BLE001 - an entry that cannot be checked is not uploaded
-            good = False
-        if good:
-            print(f"ok\t{p}")
-        else:
-            bad = 1
-    print(f"done\t{len(paths)}")
-    return bad
-
-
 def main(argv: list[str]) -> int:
     if not argv:
         print(__doc__, file=sys.stderr)
@@ -1338,8 +1295,6 @@ def main(argv: list[str]) -> int:
     if cmd == "stats":
         print(json.dumps(stats(Path(opts["gen"]))))
         return 0
-    if cmd == "scan":
-        return scan(rest)
     if cmd == "native-build":
         if "out" not in opts:
             print(__doc__, file=sys.stderr)

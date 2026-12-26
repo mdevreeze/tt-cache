@@ -11,7 +11,7 @@ runs:
       uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
       with:
         path: crates/target/release/tt-cache
-        key: cache-service-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('crates/**') }}
+        key: cache-service-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('crates/**', 'tt-gen/policy.json') }}
     - if: inputs.build == 'true' && steps.fetch.outputs.cache-hit != 'true'
       shell: bash
       run: cargo build --release --locked --manifest-path crates/Cargo.toml

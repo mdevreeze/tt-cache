@@ -53,6 +53,17 @@ jobs:
           TT_CACHE_STORAGE_KEY_ID: ${{ secrets.TT_CACHE_STORAGE_KEY_ID }}
           TT_CACHE_STORAGE_KEY_SECRET: ${{ secrets.TT_CACHE_STORAGE_KEY_SECRET }}
         run: ci/suite.sh lookup rust
+      - name: Provide a file system with reflinks      # the runner's ext4 has none
+        if: steps.lookup.outputs.done != 'true'
+        run: |
+          set -euo pipefail
+          command -v mkfs.btrfs >/dev/null || { sudo apt-get update -qq; sudo apt-get install -y -qq btrfs-progs; }
+          truncate -s 1G "$RUNNER_TEMP/btrfs.img"
+          mkfs.btrfs -q "$RUNNER_TEMP/btrfs.img"
+          mkdir "$RUNNER_TEMP/btrfs"
+          sudo mount -o loop "$RUNNER_TEMP/btrfs.img" "$RUNNER_TEMP/btrfs"
+          sudo chown "$(id -u):$(id -g)" "$RUNNER_TEMP/btrfs"
+          echo "TT_CACHE_TEST_REFLINK_DIR=$RUNNER_TEMP/btrfs" >> "$GITHUB_ENV"
       - name: Tests and lints
         if: steps.lookup.outputs.done != 'true'
         env: *storage
@@ -106,14 +117,6 @@ jobs:
           curl -fsSL --retry 3 -o "$RUNNER_TEMP/emptyfiles.zip" https://api.nuget.org/v3-flatcontainer/emptyfiles/4.4.0/emptyfiles.4.4.0.nupkg
           mkdir -p "$HOME/.nuget/packages/emptyfiles/4.4.0"
           unzip -q "$RUNNER_TEMP/emptyfiles.zip" 'EmptyFiles/*' -d "$HOME/.nuget/packages/emptyfiles/4.4.0"
-          # reflinks: the runner's ext4 has none
-          command -v mkfs.btrfs >/dev/null || { sudo apt-get update -qq; sudo apt-get install -y -qq btrfs-progs; }
-          truncate -s 1G "$RUNNER_TEMP/btrfs.img"
-          mkfs.btrfs -q "$RUNNER_TEMP/btrfs.img"
-          mkdir "$RUNNER_TEMP/btrfs"
-          sudo mount -o loop "$RUNNER_TEMP/btrfs.img" "$RUNNER_TEMP/btrfs"
-          sudo chown "$(id -u):$(id -g)" "$RUNNER_TEMP/btrfs"
-          echo "TT_CACHE_TEST_REFLINK_DIR=$RUNNER_TEMP/btrfs" >> "$GITHUB_ENV"
           # unprivileged user namespaces, for `tt-cache verify`
           sudo sysctl -q -w kernel.apparmor_restrict_unprivileged_userns=0
       - name: Generator and staging suite
@@ -149,12 +152,12 @@ jobs:
         run: ci/suite.sh lookup mock-storage
       - uses: ./.github/actions/test-setup
         if: steps.lookup.outputs.done != 'true'
-      - name: Give the suite the cache service
+      # in the checkout, where the `bin/tt-cache` of the tests looks for it
+      - name: Give the suite the Rust program
         if: steps.lookup.outputs.done != 'true'
         run: |
-          [ -x "$TT_CACHE_CI_SERVICE" ] || cargo build --release --locked --manifest-path crates/Cargo.toml --target-dir "$RUNNER_TEMP/target"
-          [ -x "$TT_CACHE_CI_SERVICE" ] || install -D "$RUNNER_TEMP/target/release/tt-cache" "$TT_CACHE_CI_SERVICE"
-          echo "TT_CACHE_E2E_SERVICE=$TT_CACHE_CI_SERVICE" >> "$GITHUB_ENV"
+          if [ -x "$TT_CACHE_CI_SERVICE" ]; then install -D "$TT_CACHE_CI_SERVICE" crates/target/release/tt-cache
+          else cargo build --release --locked --manifest-path crates/Cargo.toml; fi
       - name: Every scope on this backend
         if: steps.lookup.outputs.done != 'true'
         env: *storage

@@ -9,7 +9,7 @@ use tokio::process::{Child, Command};
 
 use crate::{Vars, folder::Folder};
 
-/// The steps that are still in Python: the generator (`gen.py`) and the staging code (`stage.py`).
+/// The steps of the generator, which is still in Python.
 pub struct Scripts<'a> {
     /// Where tt-cache is installed.
     pub home: PathBuf,
@@ -17,21 +17,9 @@ pub struct Scripts<'a> {
 }
 
 impl Scripts<'_> {
-    fn python(&self, vars: &Vars, script: &str) -> Command {
-        let mut command = vars.command("python3", self.folder.checkout());
-        command.arg("-I").arg(self.home.join("tt-gen").join(script));
-        command
-    }
-
     fn generator(&self, vars: &Vars, step: &str) -> Command {
-        let mut command = self.python(vars, "gen.py");
-        command.arg("--root").arg(self.folder.checkout()).arg(step);
-        command
-    }
-
-    fn staging(&self, vars: &Vars, step: &str) -> Command {
-        let mut command = self.python(vars, "stage.py");
-        command.arg("--gen").arg(self.folder.path()).arg(step);
+        let mut command = vars.command("python3", self.folder.checkout());
+        command.arg("-I").arg(self.home.join("tt-gen/gen.py")).arg("--root").arg(self.folder.checkout()).arg(step);
         command
     }
 
@@ -73,16 +61,6 @@ impl Scripts<'_> {
     /// Like [`Self::find_uncached`], with the refusals of earlier runs that had the same inputs.
     pub async fn recall_refusals(&self, vars: &Vars, plan: &Path) -> bool {
         succeeds(self.generator(vars, "recall").arg(plan).status().await)
-    }
-
-    /// Around `pnpm install`: what it builds is no file of the user.
-    pub async fn note_installed(&self, vars: &Vars, when: &str) -> bool {
-        succeeds(self.staging(vars, "installed").arg(when).status().await)
-    }
-
-    /// Checks the outputs of the tasks that succeeded, and copies them to their real places when `publish` is set.
-    pub async fn check_outputs(&self, vars: &Vars, report: &Path, publish: bool) -> io::Result<ExitStatus> {
-        self.staging(vars, "check").arg("--run").arg(report).args(publish.then_some("--materialize")).status().await
     }
 }
 
