@@ -6,7 +6,7 @@
 set -uo pipefail
 HERE=$(cd "$(dirname "$0")" && pwd); TT=$(cd "$HERE/.." && pwd); REPO=$(cd "$TT/.." && pwd)
 SCOPE=${1:-all}
-SERVICE=${TT_CACHE_E2E_SERVICE:-$REPO/crates/target/release/tt-cache}
+SERVICE=$REPO/crates/target/release/tt-cache
 T=$(mktemp -d "${TMPDIR:-/tmp}/tt-e2e.XXXXXX"); PORT=${TT_CACHE_E2E_PORT:-}
 # below 32768: from there on the kernel gives ports to outgoing connections, and the mock could find its port taken
 while [ -z "$PORT" ]; do PORT=$((20000 + RANDOM % 12000)); (: < "/dev/tcp/127.0.0.1/$PORT") 2>/dev/null && PORT=; done

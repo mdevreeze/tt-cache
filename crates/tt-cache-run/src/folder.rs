@@ -1,4 +1,5 @@
 use std::{
+    fmt::Display,
     fs::{self, File},
     io::{self, Write},
     os::unix::fs::symlink,
@@ -96,10 +97,10 @@ impl Folder {
     }
 
     /// Notes when a phase starts, for the profile in the summary.
-    pub fn mark(&self, phase: &str) {
+    pub fn mark(&self, phase: impl Display) {
         let now = SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_secs_f64();
         let file = File::options().create(true).append(true).open(self.state().join("profile.tsv"));
-        let _ = file.and_then(|mut file| writeln!(file, "tt-cache: {phase}\t{now:.3}"));
+        let _ = file.and_then(|mut file| writeln!(file, "{phase}\t{now:.3}"));
     }
 
     pub fn manifest(&self) -> Value {

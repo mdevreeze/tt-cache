@@ -89,6 +89,10 @@ Expressions that are not the usual MIT or Apache-2.0 choice, as of the current `
 | `memchr` | `Unlicense OR MIT` | |
 | `aws-lc-sys`, `aws-lc-rs` | several, all of them apply (`ISC AND ... AND BSD-3-Clause ...`) | TLS of the Rust program. Amazon's fork of BoringSSL, C and assembly |
 | `subtle`, `matchit` | `BSD-3-Clause`, `MIT AND BSD-3-Clause` | |
+| `libbz2-rs-sys` | `bzip2-1.0.6` | The license of bzip2, like BSD |
+| `fiemap` | `BSD-2-Clause` | |
+| `adler2`, `miniz_oxide` | `0BSD OR MIT OR Apache-2.0`, `MIT OR Zlib OR Apache-2.0` | |
+| `liblzma-sys` | `MIT OR Apache-2.0` | It contains liblzma in C, which is `0BSD`. Its GPL files are for tools that are not built |
 | `icu_*`, `zerovec` and related | `Unicode-3.0` | Host names in URLs |
 
 Open points, to settle before passing the package on outside the organization:

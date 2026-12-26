@@ -7,7 +7,7 @@
     "@tt-cache/dotnet-lib": "workspace:*"
   },
   "scripts": {
-    "build": "python3 -I \"${TT_CACHE_HOME:?run through bin/tt-cache}/tt-gen/stage.py\" --gen ../.. run dotnet-app build"
+    "build": "\"${TT_CACHE_HOME:?run through bin/tt-cache}/bin/tt-cache\" stage ../.. run dotnet-app build"
   },
   "tt": {
     "lang": "dotnet",

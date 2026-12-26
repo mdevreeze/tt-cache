@@ -1,5 +1,5 @@
 """<include file="..." path="..."/> in documentation comments: the compiler copies XML from a file that is no MSBuild item.  Shared by
-gen.py (`tt-cache run` puts the files it finds into the key, or runs the task uncached) and stage.py (generated sources, after the build).
+gen.py (`tt-cache run` puts the files it finds into the key, or runs the task uncached) and crates/tt-cache-stage/src/docs/include.rs (generated sources, after the build).
 
 What the compiler does (checked on SDK 9): the file name is literal (no properties, no wildcards, case-sensitive, a backslash is no
 separator), looked up next to the source - its real path, not a #line one - and then in the project directory.  An included file is

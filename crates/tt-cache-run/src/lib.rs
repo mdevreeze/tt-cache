@@ -8,7 +8,7 @@ pub mod summary;
 mod turbo;
 mod vars;
 
-pub use folder::Folder;
+pub use folder::{Folder, json};
 pub use process::{exit_code, within};
 pub use scripts::Scripts;
 pub use turbo::Turbo;

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Regression tests for tt-cache gen / stage.py (stdlib unittest).   tt-gen/test/run.sh  or  python3 -m unittest -v tt-gen/test/test_gen.py
+"""Regression tests for tt-cache gen and the staging code (stdlib unittest).   tt-gen/test/run.sh  or  python3 -m unittest -v tt-gen/test/test_gen.py
 
 Blockers 1-4 each have their own class; the rest cover findings 5-12.  Tests that need the fixture copy it (without build
 products) into a temp dir, so nothing in the repo is touched."""
@@ -36,6 +36,10 @@ spec.loader.exec_module(gen)
 
 def run(*cmd, cwd=None, env=None, input=None):
     return subprocess.run(cmd, cwd=cwd, capture_output=True, text=True, env=env, input=input, timeout=300)
+
+
+def stage_cmd(gen_dir):
+    return [str(REPO / "bin" / "tt-cache"), "stage", str(gen_dir)]
 
 
 class Tree:
@@ -77,7 +81,7 @@ class Tree:
         return self.stage("run", slug, task, env=env)
 
     def stage(self, *a, env=None):
-        return run(sys.executable, "-I", str(REPO / "tt-gen" / "stage.py"), "--gen", str(self.gen), *a, cwd=self.root, env=env)
+        return run(*stage_cmd(self.gen), *a, cwd=self.root, env=env)
 
     def w(self, rel, text="x"):
         p = self.root / rel
@@ -120,15 +124,6 @@ class T(unittest.TestCase):
         self.addCleanup(self.t.close)
 
 
-def stage_tracked(root, rels):
-    """stage.py's git ownership check, called in-process for a root"""
-    sspec = importlib.util.spec_from_file_location("stage_mod", REPO / "tt-gen" / "stage.py")
-    sm = importlib.util.module_from_spec(sspec)
-    sspec.loader.exec_module(sm)
-    sm.ROOT = str(root)
-    return sm.tracked(rels)
-
-
 def fixture_copy():
     td = tempfile.TemporaryDirectory(prefix="tt-fix-")
     dst = Path(td.name) / "repo"
@@ -163,7 +158,6 @@ class Findings4to12(unittest.TestCase):
             if "#" not in tid:
                 continue
             slug = tid.split("#")[0].replace("@tt-cache/", "")
-            self.assertNotIn("$TURBO_ROOT$/stage.py", t["inputs"], tid)      # the staging code is keyed through state/fp
             self.assertIn("package.json", t["inputs"], tid)
             self.assertIn(f"$TURBO_ROOT$/state/fp/{slug}.json", t["inputs"], tid)
         rust = tj["tasks"]["@tt-cache/rust-mock-core#build"]["env"]
@@ -363,13 +357,6 @@ def sha(text):
     return hashlib.sha256(text.encode()).hexdigest()
 
 
-def load_stage():
-    sp = importlib.util.spec_from_file_location("ttstage", REPO / "tt-gen" / "stage.py")
-    m = importlib.util.module_from_spec(sp)
-    sp.loader.exec_module(m)
-    return m
-
-
 class R5_ProbeCwd(unittest.TestCase):
     def test_rust_probe_runs_in_the_workspace_root_like_the_build(self):
         td, root = fixture_copy()
@@ -474,7 +461,7 @@ class R8_StoresAndRepairOrder(unittest.TestCase):
         for slug in cfgs:                                             # every artifact present but corrupt
             t.manifest(slug, "build", {f"out/{slug}/f.txt": "ok"})
             (t.gen / f"pkgs/{slug}/out/build/files/out/{slug}/f.txt.tt-blob").write_text("EVIL")
-        r = t.stage("check", "--run", t.summary([(s, "build", "HIT", None) for s in cfgs]))
+        r = t.stage("check", t.summary([(s, "build", "HIT", None) for s in cfgs]))
         self.assertEqual(r.returncode, 3)
         self.assertEqual((t.gen / "local/node_modules/state/invalid.txt").read_text().split(), ["@tt-cache/zzz#build", "@tt-cache/mid#build", "@tt-cache/aaa#build"])
 
@@ -681,8 +668,7 @@ class R11_NoExecutableGeneratedSource(unittest.TestCase):
             sc = json.loads((gen_dir / f"pkgs/{slug}/package.json").read_text())["scripts"]
             for v in sc.values():
                 self.assertIn('${TT_CACHE_HOME:?', v)
-                self.assertIn("/tt-gen/stage.py", v)
-                self.assertNotIn("../../stage.py", v)
+                self.assertIn('/bin/tt-cache" stage ../.. run ', v)
 
     def test_stage_code_version_is_part_of_every_key(self):
         td, root = fixture_copy()
@@ -694,15 +680,12 @@ class R11_NoExecutableGeneratedSource(unittest.TestCase):
         for tid, t in tj["tasks"].items():
             if "#" in tid:
                 self.assertIn(f"$TURBO_ROOT$/state/fp/{tid.split('#')[0].removeprefix('@tt-cache/')}.json", t["inputs"])
-        v0 = gen.stage_version()
-        orig = gen.STAGE_FILE
-        try:
-            tmp = Path(td.name) / "stage.py"
-            tmp.write_text(orig.read_text() + "\n# changed\n")
-            gen.STAGE_FILE = tmp
-            self.assertNotEqual(gen.stage_version(), v0)
-        finally:
-            gen.STAGE_FILE = orig
+        self.assertIn(run(str(BIN), "stage", "version").stdout.strip(), re.findall("[0-9a-f]{16}", run(str(BIN), "stage", "version").stdout))
+        gen.stage_version.cache_clear()
+        with mock.patch.object(gen.subprocess, "run", return_value=mock.Mock(stdout="another\n")):
+            changed = gen.stage_version()
+        gen.stage_version.cache_clear()
+        self.assertNotEqual(changed, fp["stage"], "another program")
 
 
 def write_tree(root, files):
@@ -827,13 +810,11 @@ class B5_NuGetEncodingsAndFields(unittest.TestCase):
 
 
 class B8_PolicyParityAndNestedRoot(unittest.TestCase):
-    def test_gen_and_stage_agree_in_any_case_and_negations_are_case_insensitive(self):
-        sp = importlib.util.spec_from_file_location("stage_parity", REPO / "tt-gen" / "stage.py")
-        sm = importlib.util.module_from_spec(sp)
-        sp.loader.exec_module(sm)
+    def test_names_in_any_case_and_case_insensitive_negations(self):
+        # crates/tt-cache-stage/src/policy.rs has the same names in its test
         for rel, want in {"a/.ENV": True, "a/.Env.Production.LOCAL": True, "a/Server.KEY": True, "a/.AWS/config": True,
                           "a/Credentials": True, "a/.env.example": False, "a/credentials.ts": False}.items():
-            self.assertEqual((gen.is_secret(rel), sm.secret(rel)), (want, want), rel)
+            self.assertEqual(gen.is_secret(rel), want, rel)
         neg = gen.secret_negations("B")
         self.assertIn("!B/**/*.[kK][eE][yY]", neg)
         self.assertIn("!B/**/[nN][uU][gG][eE][tT].[cC][oO][nN][fF][iI][gG]", neg)
@@ -845,7 +826,7 @@ class B8_PolicyParityAndNestedRoot(unittest.TestCase):
         run("git", "add", "-f", "a/dist/tracked.js", cwd=t.root)
         (t.root / "a/dist/tracked.js").unlink()                       # tracked but absent: still the user's path
         t.manifest("a", "build", {"a/dist/tracked.js": "BUILT", "a/dist/new.js": "N"})
-        r = t.stage("check", "--run", t.summary([("a", "build", "HIT", 0)]), "--materialize")
+        r = t.stage("check", t.summary([("a", "build", "HIT", 0)]), "--materialize")
         self.assertEqual(r.returncode, 0, r.stderr)
         self.assertFalse((t.root / "a/dist/tracked.js").exists())
         self.assertEqual((t.root / "a/dist/new.js").read_text(), "N")
@@ -864,6 +845,7 @@ class B7_BenchWithoutRemote(unittest.TestCase):
 # ================================================================================= round 5: refuse rather than handle
 CSPROJ = ('<Project Sdk="Microsoft.NET.Sdk"><PropertyGroup><TargetFramework>net9.0</TargetFramework>%s</PropertyGroup>%s</Project>')
 BIN = REPO / "bin" / "tt-cache"
+PROGRAM = REPO / "crates/target/release/tt-cache"
 
 
 def uncached_after_taint(case, r):
@@ -929,12 +911,12 @@ class R5_4_SecretPolicyAndOutputContent(unittest.TestCase):
 
     def test_restore_validation_checks_content_too(self):
         self.t.manifest("a", "build", {"out/a/x.txt": self.KEY})
-        r = self.t.stage("check", "--run", self.t.summary([("a", "build", "HIT", 0)]))
+        r = self.t.stage("check", self.t.summary([("a", "build", "HIT", 0)]))
         self.assertEqual(r.returncode, 3, r.stderr)
         self.assertIn("private key", r.stderr)
         shutil.rmtree(self.t.gen / "pkgs/a/out")
         self.t.manifest("a", "build", {"out/a/.npmrc": "always-auth=true\n_password=c2VjcmV0\n"})
-        r = self.t.stage("check", "--run", self.t.summary([("a", "build", "HIT", 0)]))
+        r = self.t.stage("check", self.t.summary([("a", "build", "HIT", 0)]))
         self.assertEqual(r.returncode, 3, "a restored .npmrc login is refused too")
 
     def test_a_refused_capture_is_decided_uncached_for_the_rerun(self):
@@ -948,7 +930,7 @@ class R5_4_SecretPolicyAndOutputContent(unittest.TestCase):
 
 
 class P6_OutputsThatNameTheCheckout(unittest.TestCase):
-    """an output that names the folder it was built in is not restored in another one (stage.py ROOT_MARKS, "at" in the MANIFEST)"""
+    """an output that names the folder it was built in is not restored in another one (RootMarks in crates/tt-cache-stage/src/leaks.rs, "at" in the MANIFEST)"""
 
     def setUp(self):
         self.t = Tree(CFG)
@@ -984,7 +966,7 @@ class P6_OutputsThatNameTheCheckout(unittest.TestCase):
         f, hit = self.t.gen / "pkgs/a/out/build/MANIFEST", self.t.summary([("a", "build", "HIT", 0)])
         for at, rc in ((str(self.t.root), 0), ("/home/runner/work/app/app", 3)):
             f.write_text(json.dumps(dict(json.loads(f.read_text()), at=at, named="out/a/x.js")))
-            r = self.t.stage("check", "--run", hit)
+            r = self.t.stage("check", hit)
             self.assertEqual(r.returncode, rc, r.stderr)
         self.assertIn("names that folder: rebuilt here", r.stderr)
 
@@ -1278,7 +1260,7 @@ class S1_ToolOwnedOutputs(T):
                 self.assertEqual((self.t.gen / "local/node_modules/state/refused/a.build").is_file(), refused, r.stderr)
 
     def test_a_symlink_at_the_output_glob_root_is_a_capture_refusal_then_an_uncached_run(self):
-        """finding: stage.py:379 - was FATAL; now refused at capture, re-run uncached (nothing captured), never followed"""
+        """finding: was FATAL; now refused at capture, re-run uncached (nothing captured), never followed"""
         victim = Path(tempfile.mkdtemp(prefix="tt-victim-"))
         self.addCleanup(shutil.rmtree, victim, True)
         (victim / "x.txt").write_text("V")
@@ -1300,11 +1282,6 @@ class S1_ToolOwnedOutputs(T):
         for rel in [".env.example", ".ENV.Sample", "a/.env.template", "credentials.ts", "src/credentials.json", "secret-santa.json", "id_rsa.pub.md",
                     "keyboard.ts", "monkey.json", ".npmrc", "NuGet.config", "pemfile.txt"]:
             self.assertFalse(gen.is_secret(rel), rel)
-        sm = load_stage()
-        for rel in [".env", ".env.local", "a/.env.x.local", ".netrc", "credentials", "k.KEY", "a.p12", ".aws/c"]:
-            self.assertTrue(sm.secret(rel), rel)
-        for rel in [".env.example", "credentials.ts", "secret-santa.json"]:
-            self.assertFalse(sm.secret(rel), rel)
 
     def test_npmrc_is_a_secret_only_with_credentials(self):
         a = self.t.w("a/.npmrc", "registry=https://registry.example/\n")
@@ -1313,10 +1290,6 @@ class S1_ToolOwnedOutputs(T):
         self.assertFalse(gen.is_secret_file("a/.npmrc", a))
         self.assertTrue(gen.is_secret_file("b/.npmrc", b))
         self.assertTrue(gen.is_secret_file("c/.npmrc", c))
-        sm = load_stage()
-        for p, want in ((a, None), (b, True), (c, True)):
-            with open(p, "rb") as f:
-                self.assertEqual(bool(sm.leak(".npmrc", f)), bool(want), p)
 
     def test_shared_inputs_get_the_same_policy(self):
         ctx = gen.Ctx(self.t.root)
@@ -1345,7 +1318,7 @@ class S2_CheckAndMaterialize(T):
     def test_a_cache_hit_never_overwrites_anything_without_materialize(self):
         self.t.w("out/a/x.txt", "MINE")
         self.t.manifest("a", "build", {"out/a/x.txt": "CACHED", "out/a/new.txt": "N"})
-        r = self.t.stage("check", "--run", self.hit(("a", "build")))
+        r = self.t.stage("check", self.hit(("a", "build")))
         self.assertEqual(r.returncode, 0, r.stderr)
         self.assertEqual((self.t.root / "out/a/x.txt").read_text(), "MINE")
         self.assertFalse((self.t.root / "out/a/new.txt").exists())
@@ -1356,7 +1329,7 @@ class S2_CheckAndMaterialize(T):
         (self.t.root / "out/a/dl").symlink_to("/etc/hostname")
         self.t.manifest("a", "build", {"out/a/same.txt": "S", "out/a/mine.txt": "CACHED", "out/a/new.txt": "N", "out/a/dl": "L",
                                        "out/a/deep/er/f.txt": "D"})
-        r = self.t.stage("check", "--run", self.hit(("a", "build")), "--materialize")
+        r = self.t.stage("check", self.hit(("a", "build")), "--materialize")
         self.assertEqual(r.returncode, 0, r.stderr)
         self.assertIn("2 written, 1 already identical, 2 collision(s)", r.stderr)
         self.assertIn("COLLISION out/a/mine.txt", r.stderr)
@@ -1374,7 +1347,7 @@ class S2_CheckAndMaterialize(T):
         (self.t.root / "out/a").symlink_to(victim)
         self.t.manifest("a", "build", {"out/a/x.txt": "X", "owned.txt": "NOT YOURS"})
         self.t.gen.joinpath("pkgs/a/package.json").write_text(json.dumps({"name": "@tt-cache/a", "tt": dict(CFG["a"], outputs={"build": ["out/a/**", "owned.txt"]})}))
-        r = self.t.stage("check", "--run", self.hit(("a", "build")), "--materialize")
+        r = self.t.stage("check", self.hit(("a", "build")), "--materialize")
         self.assertEqual(list(victim.iterdir()), [])
         self.assertEqual((self.t.root / "owned.txt").read_text(), "OWNED\n")
         self.assertIn("COLLISION", r.stderr)
@@ -1384,7 +1357,7 @@ class S2_CheckAndMaterialize(T):
             with self.subTest(bad=bad):
                 shutil.rmtree(self.t.gen / "pkgs/a/out", ignore_errors=True)
                 self.t.manifest("a", "build", {bad: "EVIL", "out/a/ok.txt": "ok"})
-                r = self.t.stage("check", "--run", self.hit(("a", "build")), "--materialize")
+                r = self.t.stage("check", self.hit(("a", "build")), "--materialize")
                 self.assertEqual(r.returncode, 3, r.stderr)
                 self.assertEqual((self.t.root / "owned.txt").read_text(), "OWNED\n")
                 self.assertFalse((self.t.root / "out/a/ok.txt").exists(), "an invalid artifact publishes nothing")
@@ -1392,15 +1365,15 @@ class S2_CheckAndMaterialize(T):
     def test_corrupt_partial_empty_and_secret_artifacts_are_invalid(self):
         self.t.manifest("a", "build", {"out/a/x.txt": "ok"})
         (self.t.gen / "pkgs/a/out/build/files/out/a/x.txt.tt-blob").write_text("EVIL")
-        self.assertEqual(self.t.stage("check", "--run", self.hit(("a", "build"))).returncode, 3)
+        self.assertEqual(self.t.stage("check", self.hit(("a", "build"))).returncode, 3)
         shutil.rmtree(self.t.gen / "pkgs/a/out")
         self.t.manifest("a", "build", {})
-        self.assertEqual(self.t.stage("check", "--run", self.hit(("a", "build"))).returncode, 3, "empty manifest, outputs declared")
+        self.assertEqual(self.t.stage("check", self.hit(("a", "build"))).returncode, 3, "empty manifest, outputs declared")
         shutil.rmtree(self.t.gen / "pkgs/a/out")
         self.t.manifest("a", "build", {"out/a/service.pem": "k"})
-        self.assertEqual(self.t.stage("check", "--run", self.hit(("a", "build"))).returncode, 3, "secret entry")
+        self.assertEqual(self.t.stage("check", self.hit(("a", "build"))).returncode, 3, "secret entry")
         shutil.rmtree(self.t.gen / "pkgs/a/out")
-        self.assertEqual(self.t.stage("check", "--run", self.hit(("a", "build"))).returncode, 3, "missing")
+        self.assertEqual(self.t.stage("check", self.hit(("a", "build"))).returncode, 3, "missing")
 
     def test_only_tasks_that_succeeded_in_this_run_are_checked_and_extras_are_pruned_from_the_tool_owned_dir(self):
         self.t.manifest("a", "build", {"out/a/x.txt": "ok"})
@@ -1408,7 +1381,7 @@ class S2_CheckAndMaterialize(T):
         stale.write_text("old")
         self.t.manifest("a", "bundle", {"out/b/z.txt": "z"})
         (self.t.gen / "pkgs/a/out/bundle/files/out/b/z.txt.tt-blob").write_text("CORRUPT")      # failed in this run: not looked at
-        r = self.t.stage("check", "--run", self.t.summary([("a", "build", "HIT", None), ("a", "bundle", "MISS", 1)]))
+        r = self.t.stage("check", self.t.summary([("a", "build", "HIT", None), ("a", "bundle", "MISS", 1)]))
         self.assertEqual(r.returncode, 0, r.stderr)
         self.assertFalse(stale.exists())
         self.assertTrue((self.t.gen / "pkgs/a/out/build/files/out/a/x.txt.tt-blob").exists())
@@ -1419,7 +1392,7 @@ class S2_CheckAndMaterialize(T):
         (evil / "MANIFEST").write_text("{}")
         (self.t.gen / "pkgs/a/out").mkdir(parents=True)
         (self.t.gen / "pkgs/a/out/build").symlink_to(evil)
-        self.assertEqual(self.t.stage("check", "--run", self.hit(("a", "build"))).returncode, 3)
+        self.assertEqual(self.t.stage("check", self.hit(("a", "build"))).returncode, 3)
         self.t.task("a", "build", ['mkdir -p "$W/out/a"', 'echo x > "$W/out/a/f.txt"'])
         r = self.t.run_task("a", "build")                             # run replaces the LINK, not what it points to
         self.assertEqual(r.returncode, 0, r.stderr)
@@ -1431,10 +1404,8 @@ class S2_CheckAndMaterialize(T):
 
     def test_git_ownership_check_fails_closed(self):
         self.t.manifest("a", "build", {"out/a/x.txt": "x"})
-        env = dict(os.environ, PATH="/nonexistent")
-        r = subprocess.run(["/usr/bin/python3" if os.path.exists("/usr/bin/python3") else sys.executable, "-I", str(REPO / "tt-gen/stage.py"),
-                            "--gen", str(self.t.gen), "check", "--run", self.hit(("a", "build")), "--materialize"],
-                           capture_output=True, text=True, env=env, cwd=self.t.root)
+        env = dict(os.environ, TT_CACHE_HOME=str(REPO), PATH="/nonexistent")          # the program itself: bin/tt-cache needs bash
+        r = run(str(PROGRAM), *stage_cmd(self.t.gen)[1:], "check", self.hit(("a", "build")), "--materialize", env=env, cwd=self.t.root)
         self.assertEqual(r.returncode, 1, r.stderr)
         self.assertFalse((self.t.root / "out/a/x.txt").exists())
 
@@ -1447,7 +1418,7 @@ class S2_CheckAndMaterialize(T):
         f = t.gen / "pkgs/u/out/build/files/out/u/f.txt.tt-blob"
         self.assertEqual(stat.S_IMODE(f.stat().st_mode) & 0o077, 0)
         self.assertEqual(stat.S_IMODE((t.gen / "pkgs/u/out/build").stat().st_mode) & 0o077, 0)
-        r = t.stage("check", "--run", t.summary([("u", "build", "MISS", 0)]))
+        r = t.stage("check", t.summary([("u", "build", "MISS", 0)]))
         self.assertEqual(r.returncode, 0, r.stderr)
         self.assertFalse((t.gen / "pkgs/u/out/build").exists(), "no copy of an uncached build lingers")
 
@@ -1462,7 +1433,7 @@ class S2_CheckAndMaterialize(T):
         (self.t.gen / "pkgs/a/out/build/files/out/a/x.txt.tt-blob").write_text("EVIL")
         self.t.manifest("b", "build", {"out/bb/y.txt": "ok"})
         (self.t.gen / "pkgs/b/out/build/files/out/bb/y.txt.tt-blob").write_text("EVIL")
-        r = self.t.stage("check", "--run", self.hit(("b", "build"), ("a", "build")))
+        r = self.t.stage("check", self.hit(("b", "build"), ("a", "build")))
         self.assertEqual(r.returncode, 3)
         self.assertEqual((self.t.gen / "local/node_modules/state/invalid.txt").read_text().split(), ["@tt-cache/a#build", "@tt-cache/b#build"])
 
@@ -1572,7 +1543,7 @@ class R6_InPlaceGuards(unittest.TestCase):
                           "js-mock-web#build", "js-mock-web#bundle", "js-mock-web#test", "py-analytics#build"])
         self.assertTrue(all(not p["uncached"] for p in m.values()))
         pj = json.loads((FIX / ".turboturbo/pkgs/js-mock-web/package.json").read_text())
-        self.assertEqual(pj["scripts"]["bundle"], 'python3 -I "${TT_CACHE_HOME:?run through bin/tt-cache}/tt-gen/stage.py" --gen ../.. run js-mock-web bundle')
+        self.assertEqual(pj["scripts"]["bundle"], '"${TT_CACHE_HOME:?run through bin/tt-cache}/bin/tt-cache" stage ../.. run js-mock-web bundle')
         self.assertEqual(pj["tt"]["restores"]["bundle"], [["js-mock-ui-lib", "build"], ["js-mock-utils", "build"], ["py-analytics", "build"]])
 
 
@@ -1584,7 +1555,7 @@ class R6_Locks(unittest.TestCase):
         self.addCleanup(t.close)
         ino = (t.gen).stat().st_ino
         log = t.root / "log"
-        cmd = lambda tag: [sys.executable, "-I", str(REPO / "tt-gen/stage.py"), "--gen", str(t.gen), "hold", "--", "sh", "-c",
+        cmd = lambda tag: [*stage_cmd(t.gen), "hold", "sh", "-c",
                            f'echo {tag}-start >> "{log}"; sleep 0.6; echo {tag}-end >> "{log}"; (sleep 30 </dev/null >/dev/null 2>&1 &) ; exit 0']
         env = {k: v for k, v in os.environ.items() if k != "TT_CACHE_LOCKED"}
         env["TT_CACHE_PG_WAIT"] = "1"                                        # a lingering child is a writer: killed after 1 s, then released
@@ -1618,7 +1589,7 @@ class R6_Locks(unittest.TestCase):
         t.task("x", "build", '(sleep 1; echo late > "$S/late") & echo x > "$S/x"', shared="ws")
         t.task("y", "build", 'test -f "$S/late" && test -f "$S/x"', shared="ws")
         env = dict(os.environ, TT_CACHE_PG_WAIT="20")
-        a = subprocess.Popen([sys.executable, "-I", str(REPO / "tt-gen/stage.py"), "--gen", str(t.gen), "run", "x", "build"], env=env)
+        a = subprocess.Popen([*stage_cmd(t.gen), "run", "x", "build"], env=env)
         time.sleep(0.3)
         r = t.run_task("y", "build", env=env)
         self.assertEqual(a.wait(), 0)
@@ -1677,13 +1648,6 @@ def zbytes(members):
     return b.getvalue()
 
 
-def load_stage():
-    sspec = importlib.util.spec_from_file_location("stage_r7", REPO / "tt-gen" / "stage.py")
-    sm = importlib.util.module_from_spec(sspec)
-    sspec.loader.exec_module(sm)
-    return sm
-
-
 class R7_Fixes(unittest.TestCase):
     """round 7 review findings, one regression test each"""
 
@@ -1694,7 +1658,7 @@ class R7_Fixes(unittest.TestCase):
         run("git", "add", "-A", cwd=t.root)
         return t
 
-    # 1. stage.py:642 - only files tt-cache created are deleted or replaced
+    # 1. only files tt-cache created are deleted or replaced
     def test_1_a_preexisting_ignored_file_matching_the_manifest_is_never_deleted_and_a_different_one_is_a_collision(self):
         t = self.tree(INPLACE)
         t.task("p", "build", "mkdir -p dist && echo built > dist/p.js", mode="inplace", cwd="p")
@@ -1730,7 +1694,7 @@ class R7_Fixes(unittest.TestCase):
         self.assertEqual(t.run_task("p", "build").returncode, 1)
         self.assertTrue((t.root / "p/dist/p.js").exists())
 
-    # 2. stage.py:753 - snapshot after placement; placed files stay the producer's
+    # 2. snapshot after placement; placed files stay the producer's
     def test_2_a_producer_artifact_placed_into_a_shared_dir_is_never_captured_by_the_consumer(self):
         t = self.tree(SHARED)
         t.task("c", "build", "mkdir -p d && echo c > d/c.js", mode="inplace", cwd=".")
@@ -1777,23 +1741,6 @@ class R7_Fixes(unittest.TestCase):
         self.assertNotIn("dist", json.dumps(tk["outputs"].get("build", [])))
 
     # 5. secrets: nested archives, task logs
-    def test_5_nested_archives_are_inspected_recursively_with_caps(self):
-        sm = load_stage()
-        import io as _io
-        inner = zbytes({"pkg/.env": "X=1"})
-        outer = zbytes({"lib/inner.zip": inner})
-        self.assertIn("inner.zip!pkg/.env", sm.leak("out/a.whl", _io.BytesIO(outer)) or "")
-        tok = zbytes({"a/b.txt": TOKEN})
-        self.assertIsNotNone(sm.leak("x.nupkg", _io.BytesIO(zbytes({"n.zip": zbytes({"m.jar": tok})}))))
-        deep = zbytes({"ok.txt": "fine"})
-        for i in range(sm.ARCHIVE_DEPTH + 1):
-            deep = zbytes({f"l{i}.zip": deep})
-        self.assertIn("deeper", sm.leak("d.zip", _io.BytesIO(deep)) or "")
-        sm.ARCHIVE_BUDGET = 10
-        self.assertIn("MiB", sm.leak("b.zip", _io.BytesIO(zbytes({"big.txt": "y" * 100}))) or "")
-        sm.ARCHIVE_BUDGET = 1 << 20
-        self.assertIsNone(sm.leak("fine.zip", _io.BytesIO(zbytes({"z.zip": zbytes({"a.txt": "hello"})}))))
-
     def test_5_a_token_printed_by_a_build_never_reaches_the_task_log(self):
         t = self.tree(CFG)
         t.task("a", "build", ['mkdir -p "$W/out/a"', 'echo ok > "$W/out/a/f.txt"', f'echo "token={TOKEN}"',
@@ -1807,7 +1754,7 @@ class R7_Fixes(unittest.TestCase):
         self.assertIn("token=[secret redacted by tt-cache]", r.stdout)
         self.assertIn("after", r.stdout)
 
-    # 6. stage.py:794 - a refused producer hands its outputs to this run's consumers only
+    # 6. a refused producer hands its outputs to this run's consumers only
     def test_6_a_refused_capture_is_handed_off_run_locally_and_the_consumer_builds(self):
         t = self.tree(CFG)
         t.task("a", "build", ['mkdir -p "$W/out/a"', f'echo "{TOKEN}" > "$W/out/a/f.txt"'])
@@ -1822,7 +1769,7 @@ class R7_Fixes(unittest.TestCase):
         self.assertEqual(stat.S_IMODE((art / "files/out/a/f.txt.tt-blob").stat().st_mode) & 0o077, 0, "private")
         r = t.run_task("b", "build")
         self.assertEqual(r.returncode, 0, r.stderr)
-        r = t.stage("check", "--run", t.summary([("a", "build", "MISS", 0), ("b", "build", "MISS", 0)]))
+        r = t.stage("check", t.summary([("a", "build", "MISS", 0), ("b", "build", "MISS", 0)]))
         self.assertEqual(r.returncode, 0, r.stderr)
         self.assertFalse(art.exists(), "the handoff is deleted when the run ends")
         (t.gen / "local/node_modules/state/refused/a.build").unlink()
@@ -1830,7 +1777,7 @@ class R7_Fixes(unittest.TestCase):
         m = json.loads((art / "MANIFEST").read_text()); m["handoff"] = True; (art / "MANIFEST").write_text(json.dumps(m))
         self.assertEqual(t.run_task("b", "build").returncode, 3, "a handoff outside its run is invalid")
 
-    # 7. stage.py:1105 - SIGTERM to the lock holder
+    # 7. SIGTERM to the lock holder
     def test_7_sigterm_to_the_lock_holder_reaches_the_group_and_the_lock_waits_for_background_writers(self):
         t = Tree(CFG)
         self.addCleanup(t.close)
@@ -1839,14 +1786,14 @@ class R7_Fixes(unittest.TestCase):
         env["TT_CACHE_PG_WAIT"] = "20"
         body = (f'( trap "" TERM; sleep 1.5; echo bg-end >> "{log}" ) & '
                 f'trap "echo fg-term >> {log}; exit 143" TERM; echo fg-start >> "{log}"; sleep 30 & wait')
-        a = subprocess.Popen([sys.executable, "-I", str(REPO / "tt-gen/stage.py"), "--gen", str(t.gen), "hold", "--", "sh", "-c", body],
+        a = subprocess.Popen([*stage_cmd(t.gen), "hold", "sh", "-c", body],
                              env=env, start_new_session=True)
         for _ in range(100):
             if log.exists():
                 break
             time.sleep(0.05)
         a.send_signal(signal.SIGTERM)
-        b = subprocess.run([sys.executable, "-I", str(REPO / "tt-gen/stage.py"), "--gen", str(t.gen), "hold", "--", "sh", "-c",
+        b = subprocess.run([*stage_cmd(t.gen), "hold", "sh", "-c",
                             f'echo next >> "{log}"'], env=env, timeout=30)
         a.wait(10)
         self.assertEqual(b.returncode, 0)
@@ -1920,7 +1867,7 @@ class R8_Fixes(unittest.TestCase):
         run("git", "add", "-A", cwd=t.root)
         return t
 
-    # 1. stage.py:989 - the tester's exact repro: an ignored user file at an in-place output path
+    # 1. the tester's exact repro: an ignored user file at an in-place output path
     def test_1_tester_repro_an_ignored_user_file_at_an_output_path_survives_run_and_materialize(self):
         root = fixture_repo(self)
         git_commit(root)
@@ -1959,19 +1906,6 @@ class R8_Fixes(unittest.TestCase):
         (t.root / "p/dist/p.js").unlink()
         self.assertEqual(t.run_task("p", "build").returncode, 0)
 
-    def test_1_a_backup_left_by_a_killed_run_of_an_older_tt_cache_is_restored(self):
-        t = self.tree(INPLACE)
-        t.task("p", "build", "mkdir -p dist && echo built > dist/q.js", mode="inplace", cwd="p")
-        t.w("p/dist/p.js", "clobbered by a build that was SIGKILLed\n")
-        d = ".turboturbo/state/protect/p.build/"
-        t.w(d + "0", "USER\n")
-        t.w(d + "index.json", json.dumps({"p/dist/p.js": {"blob": "0", "sha256": hashlib.sha256(b"USER\n").hexdigest(), "mode": 0o644}}))
-        self.assertEqual(t.stage("hold", "--", "true").returncode, 0, "moves the files of an older tt-cache")
-        r = t.run_task("p", "build")
-        self.assertIn("your version is restored", r.stderr)
-        self.assertEqual(r.returncode, 1)
-        self.assertEqual((t.root / "p/dist/p.js").read_text(), "USER\n")
-
     def test_1_what_a_failed_build_wrote_is_no_collision_in_the_next_run(self):
         t = self.tree(INPLACE)
         t.task("p", "build", "mkdir -p dist && echo half > dist/p.js && ln -s ../src.ts dist/l && false", mode="inplace", cwd="p")
@@ -1985,9 +1919,9 @@ class R8_Fixes(unittest.TestCase):
         """p#build is killed with SIGKILL in the middle; with `sig_hold` the process that holds the lock too"""
         t = self.tree(INPLACE)
         t.task("p", "build", "mkdir -p dist && echo half > dist/p.js && touch started && sleep 3", mode="inplace", cwd="p")
-        st = [sys.executable, "-I", str(REPO / "tt-gen/stage.py"), "--gen", str(t.gen)]
+        st = stage_cmd(t.gen)
         env = {k: v for k, v in os.environ.items() if k != "TT_CACHE_LOCKED"}
-        p = subprocess.Popen([*st, "hold", "--", "sh", "-c", 'echo $$ > "$0"; exec "$@"', str(t.root / "pid"), *st, "run", "p", "build"],
+        p = subprocess.Popen([*st, "hold", "sh", "-c", 'echo $$ > "$0"; exec "$@"', str(t.root / "pid"), *st, "run", "p", "build"],
                              env=dict(env, TT_CACHE_PG_WAIT="0"), stderr=subprocess.DEVNULL, start_new_session=True)
         for _ in range(200):
             if (t.root / "p/started").exists():
@@ -2008,9 +1942,9 @@ class R8_Fixes(unittest.TestCase):
 
     def test_1_when_everything_was_killed_the_message_says_so(self):
         t = self.killed_run(True)
-        st = [sys.executable, "-I", str(REPO / "tt-gen/stage.py"), "--gen", str(t.gen)]
+        st = stage_cmd(t.gen)
         for _ in range(2):                                               # and no later run takes them for tt-cache's
-            r = t.stage("hold", "--", *st, "run", "p", "build")
+            r = t.stage("hold", *st, "run", "p", "build")
             self.assertEqual(r.returncode, 1)
             self.assertIn("COLLISION p/dist/p.js", r.stderr)
             self.assertIn("A run that was killed may have left them", r.stderr)
@@ -2029,16 +1963,7 @@ class R8_Fixes(unittest.TestCase):
         t.stage("installed", "after")
         self.assertIn("COLLISION p/dist/mine.js", t.run_task("p", "build").stderr)
 
-    def test_2_files_of_an_older_tt_cache_move_out_of_sight_of_other_tools(self):
-        t = self.tree(INPLACE)
-        for f in ("state/created.json", "state/fp/p.json", "state/store-pnpm.log", ".turbo/cache/a.tar.zst", "shared/x/y.json", "pkgs/p/work/build/a.js"):
-            t.w(".turboturbo/" + f, "{}")
-        self.assertEqual(t.stage("hold", "--", "true").returncode, 0)
-        left = sorted(str(p.relative_to(t.gen)) for p in t.gen.rglob("*") if p.is_file() and p.name != "package.json")
-        self.assertEqual(left, ["local/node_modules/state/created.json", "local/node_modules/turbo-cache/a.tar.zst", "state/fp/c.json",
-                                "state/fp/p.json", "state/store-pnpm.log"])
-
-    # 2. stage.py:820 - a tt-created file the user later adds to git is theirs
+    # 2. a tt-created file the user later adds to git is theirs
     def test_2_a_created_file_later_tracked_survives_cleanup_after_the_output_dir_changes(self):
         t = self.tree(INPLACE)
         t.task("p", "build", "mkdir -p dist && echo built > dist/p.js", mode="inplace", cwd="p")
@@ -2077,7 +2002,7 @@ class R8_Fixes(unittest.TestCase):
 
     def test_9_materialize_replaces_its_own_file_and_not_a_changed_one(self):
         t = self.tree(INPLACE)
-        done = lambda: t.stage("check", "--run", t.summary([("p", "build", "HIT", 0)]), "--materialize").stderr
+        done = lambda: t.stage("check", t.summary([("p", "build", "HIT", 0)]), "--materialize").stderr
         for text in ("one", "two"):
             t.manifest("p", "build", {"p/dist/p.whl.txt": text})
             self.assertIn("1 written, 0 already identical, 0 collision", done())
@@ -2154,40 +2079,6 @@ class R8_Fixes(unittest.TestCase):
         lib = next(p for p in gen.discover_js(gen.Ctx(r)) if p.meta["name"] == "lib")
         self.assertEqual(lib.tasks["build"]["outputs"], ["p/lib/lib/**"], "an inherited outDir inside the project is used")
 
-    # 5. stage.py:209 - quoted / unquoted credential assignments in task logs
-    def test_5_credential_assignments_are_redacted_in_every_form(self):
-        sm = load_stage()
-        red = sm.Redactor()
-        for line, secret_ in ((b'//r/:_authToken="q1w2e3r4t5"\n', b"q1w2e3r4t5"), (b'"_authToken": "abcd1234",\n', b"abcd1234"),
-                              (b"_password='zz99zz'\n", b"zz99zz"), (b"password: hunter2xyz\n", b"hunter2xyz"),
-                              (b"token=tok123tok\n", b"tok123tok"), (b'{"token":"t0k3n"}\n', b"t0k3n"),
-                              (b"  npmAuthToken: 'abc'\n", b"abc'")):
-            out = red.line(line)
-            self.assertNotIn(secret_, out, line)
-            self.assertIn(b"[secret redacted by tt-cache]", out)
-        self.assertEqual(red.line(b"tokens: 5 compiled\n"), b"tokens: 5 compiled\n")
-
-    def test_5_yaml_values_that_go_on_below_the_key_are_redacted(self):
-        sm = load_stage()
-        for text in ("password: >\n  s3cr3t one\n\n  s3cr3t two\nuser: joe\n", "a:\n  - token: |-   # note\n      s3cr3t\n    user: joe\n",
-                     "secret: !!str >2\n   s3cr3t\nuser: joe\n", "api_key:\n  s3cr3t one\n  s3cr3t: two\nuser: joe\n",
-                     'password: "s3cr3t one\n  s3cr3t two"\nuser: joe\n', '"_authToken": >\r\n  s3cr3t\r\nuser: joe\r\n'):
-            red = sm.Redactor()
-            out = b"".join(red.line(x) for x in text.encode().splitlines(True)).decode()
-            self.assertNotIn("s3cr3t", out, text)
-            self.assertIn("user: joe", out, "the value ends with its indentation")
-            self.assertEqual(out.count("\n"), text.count("\n"))
-        red = sm.Redactor()
-        text = b"token:\n  count: 5\n  kind: plain\nerror: bad token\n    at run (a.js:1)\n"
-        self.assertEqual(b"".join(red.line(x) for x in text.splitlines(True)), text, "a mapping and a stack trace are no secret")
-
-    def test_5_a_quoted_auth_token_in_json_is_refused(self):
-        sm = load_stage()
-        for text, bad in (('{"_authToken": "abcd12345"}', True), ('{"//r.io/:_authToken":"abcd12345"}', True), ('{"_auth": "dXNlcjpwYXNz"}', True),
-                          (r'{\"_authToken\":\"abcd12345\"}', True), ('//r/:_authToken="abcd12345"', True),
-                          ('{"_authToken": "${NPM_TOKEN}"}', False), ('if (k === "_authToken") use(k)', False), ('{"my_authToken": "abcd12345"}', False)):
-            self.assertEqual(bool(sm.leak("a.json", io.BytesIO(text.encode()))), bad, text)
-
     def test_5_and_7_turbo_log_archives_are_redacted_and_staged_payloads_are_invisible_to_source_tools(self):
         root = fixture_repo(self)
         (root / "packages/utils/leak.sh").write_text(
@@ -2229,7 +2120,7 @@ class R8_Fixes(unittest.TestCase):
                 seen = set(re.findall(r"\.turboturbo/[^\s\"\\]+", r.stdout + r.stderr))
                 self.assertLessEqual(seen, set(run("git", "ls-files", ".turboturbo", cwd=root).stdout.split()), f"{tool}: only committed files")
 
-    # 6. stage.py:905 - helpers that leave the process group are waited for by PID before the lock is released
+    # 6. helpers that leave the process group are waited for by PID before the lock is released
     def test_6_the_lock_waits_for_helpers_that_left_the_process_group(self):
         t = Tree(CFG)
         self.addCleanup(t.close)
@@ -2239,35 +2130,30 @@ class R8_Fixes(unittest.TestCase):
         body = (f'setsid sh -c \'trap "" TERM; sleep 1.5; echo helper-end >> "{log}"\' & '
                 f'( ( trap "" TERM; sleep 1; echo daemon-end >> "{log}" ) & ) ; '
                 f'trap "echo fg-term >> {log}; exit 143" TERM; echo fg-start >> "{log}"; sleep 30 & wait')
-        a = subprocess.Popen([sys.executable, "-I", str(REPO / "tt-gen/stage.py"), "--gen", str(t.gen), "hold", "--", "sh", "-c", body],
-                             env=env, start_new_session=True)
+        a = subprocess.Popen([*stage_cmd(t.gen), "hold", "sh", "-c", body],
+                             env=env, start_new_session=True, stderr=subprocess.PIPE, text=True)
         for _ in range(100):
             if log.exists():
                 break
             time.sleep(0.05)
         time.sleep(0.3)                                                  # the helpers have trapped TERM / left the group
         a.send_signal(signal.SIGTERM)
-        b = subprocess.run([sys.executable, "-I", str(REPO / "tt-gen/stage.py"), "--gen", str(t.gen), "hold", "--", "sh", "-c",
+        b = subprocess.run([*stage_cmd(t.gen), "hold", "sh", "-c",
                             f'echo next >> "{log}"'], env=env, timeout=30)
-        a.wait(10)
+        self.assertNotIn("killing", a.communicate(timeout=10)[1], "they ended by themselves")
         self.assertEqual(b.returncode, 0)
         lines = log.read_text().split()
         self.assertEqual(lines[-1], "next", lines)
         self.assertEqual(sorted(lines[:-1]), ["daemon-end", "fg-start", "fg-term", "helper-end"])
 
     def test_6_only_sccaches_own_idle_server_is_not_waited_for(self):
-        sm = load_stage()
-        for argv, idle in ((["/x/bin/sccache"], True), (["sccache", "--start-server"], True), (["sccache", "rustc", "a.rs"], False),
-                           (["cat", "/x/sccache/log"], False), (["bash", "/x/sccache-wrap/sccache", "rustc"], False), (["/x/sccache-dist"], False),
-                           ([""], False), (["/x/turbo", "--skip-infer", "daemon"], True)):
-            self.assertEqual(sm.idle_command(argv), idle, argv)
         t = self.tree(INPLACE)                                           # a leftover that writes an output, with the word in its command line
         t.task("p", "build", "mkdir -p dist && echo a > dist/a && (sh -c 'sleep 1; echo late > dist/late' sccache &)", mode="inplace", cwd="p")
         r = t.run_task("p", "build")
         self.assertEqual(r.returncode, 0, r.stderr)
         self.assertIn("p/dist/late", json.loads((t.gen / "pkgs/p/out/build/MANIFEST").read_text())["files"])
 
-    # 8. stage.py:989 - an internal relative link in the build's own output reaches the uncached handoff
+    # 8. an internal relative link in the build's own output reaches the uncached handoff
     def test_8_an_internal_relative_link_is_let_through_the_handoff_and_never_blocks_preflight(self):
         t = self.tree(INPLACE)
         t.task("p", "build", "mkdir -p dist && echo x > dist/a.js && ln -sf a.js dist/b.js", mode="inplace", cwd="p")
@@ -2396,7 +2282,7 @@ class P3_FromSourceCapture(unittest.TestCase):
         self.assertFalse((out / "files/out/a/appsettings.json.tt-blob").exists())
         blobs = b"".join(p.read_bytes() for p in out.rglob("*") if p.is_file())
         self.assertNotIn(b"MIIsecretvalue", blobs)
-        r = self.t.stage("check", "--run", self.t.summary([("a", "build", "HIT", 0)]), "--materialize")
+        r = self.t.stage("check", self.t.summary([("a", "build", "HIT", 0)]), "--materialize")
         self.assertEqual(r.returncode, 0, r.stderr)
         self.assertEqual((self.t.root / "out/a/appsettings.json").read_text(), self.src.read_text())
 
@@ -2407,18 +2293,12 @@ class P3_FromSourceCapture(unittest.TestCase):
         m = json.loads(mf.read_text())
         m["files"]["out/a/appsettings.json"]["from"] = "owned.txt"
         mf.write_text(json.dumps(m))
-        r = self.t.stage("check", "--run", self.t.summary([("a", "build", "HIT", 0)]))
+        r = self.t.stage("check", self.t.summary([("a", "build", "HIT", 0)]))
         self.assertEqual(r.returncode, 3, r.stderr)
         self.assertIn("no secret source", r.stderr)
 
 
 class P3_PartialPlacement(unittest.TestCase):
-    def test_a_restore_with_globs_reads_only_those_files(self):
-        sm = load_stage()
-        files = {"a/bin/x.dll": 1, "b/bin/y.dll": 2}
-        self.assertEqual(sm.only(files, ["s", "build", ["a/bin/**"]]), {"a/bin/x.dll": 1})
-        self.assertEqual(sm.only(files, ["s", "build"]), files)
-
     def test_a_consumer_places_only_its_own_bin_from_the_solution_artifact(self):
         t = Tree({"s": {"lang": "dotnet", "dir": ".", "outputs": {"build": ["a/bin/**", "b/bin/**"]}},
                   "a": {"lang": "dotnet", "dir": "a", "outputs": {"test": []},
@@ -2526,11 +2406,6 @@ class MissingDotnetSdk(unittest.TestCase):
         self.assertTrue(any("99.0.100" in w for w in ctx.warnings))
 
 
-class MSBuildNodeSessions(unittest.TestCase):
-    def test_only_sdks_known_to_find_nodes_of_another_session_reuse_them(self):
-        stage = load_stage()
-        got = {v: stage.nodes_cross_sessions(v) for v in ("9.0.317", "10.0.116", "10.0.301", "10.0.405", "11.0.101", "11.0.100-rc.1", "", "x")}
-        self.assertEqual([v for v, ok in got.items() if ok], ["10.0.405", "11.0.101", "11.0.100-rc.1"])
 
 NETLIB = '<Project Sdk="Microsoft.NET.Sdk"><PropertyGroup><TargetFramework>net9.0</TargetFramework>%s</PropertyGroup>%s</Project>'
 EMPTY_LOCK = '{"version": 1, "dependencies": {"net9.0": {}}}'
@@ -2694,77 +2569,6 @@ EMPTY_7Z = Path(os.environ.get("NUGET_PACKAGES") or Path.home() / ".nuget/packag
 
 
 class F3_ZipBasedPackages(unittest.TestCase):
-    def test_apk_aab_and_any_zip_under_another_name_are_inspected(self):
-        sm = load_stage()
-        sm.init(tempfile.gettempdir() + "/x/.turboturbo")
-        def dz(members):                        # deflated, as an APK/AAB is: the raw bytes never show the PEM
-            import zipfile as _zf
-            b = io.BytesIO()
-            with _zf.ZipFile(b, "w", _zf.ZIP_DEFLATED) as z:
-                for n, d in members.items():
-                    z.writestr(n, d)
-            return b.getvalue()
-        bad = dz({"assets/appsettings.json": '{"k": "%s"}' % (PEM.replace("\n", "\\n") + " pad" * 200)})
-        self.assertNotIn(b"PRIVATE KEY", bad)
-        good = dz({"classes.dex": "dex", "res/a.xml": "<a/>"})
-        for name in ("app.apk", "app.aab", "lib.aar", "x.nupkg", "x.jar", "x.xap", "x.msix", "blob.bin"):
-            self.assertIsNotNone(sm.leak(name, io.BytesIO(bad)), name)
-            self.assertIsNone(sm.leak(name, io.BytesIO(good)), name)
-        self.assertIsNotNone(sm.leak("outer.zip", io.BytesIO(dz({"inner.apk": bad}))), "nested, any name")
-        self.assertIsNotNone(sm.leak("inner.data", io.BytesIO(dz({"inner.data2": bad}))), "nested, sniffed")
-
-    def test_compressed_streams_are_opened_and_opaque_packages_refused(self):
-        import gzip
-        sm = load_stage()
-        sm.init(tempfile.gettempdir() + "/x/.turboturbo")
-        self.assertIsNotNone(sm.leak("a.json.gz", io.BytesIO(gzip.compress(PEM.encode()))))
-        self.assertIsNone(sm.leak("a.js.gz", io.BytesIO(gzip.compress(b"console.log(1)"))))
-        self.assertIsNotNone(sm.leak("a.bin", io.BytesIO(gzip.compress(PEM.encode()))), "gzip sniffed by magic")
-        for n in ("x.7z", "x.msi", "x.rar", "x.br"):
-            self.assertIn("cannot open", sm.leak(n, io.BytesIO(b"\0" * 64)) or "", n)
-        self.assertIn("cannot open", sm.leak("o.zip", io.BytesIO(zbytes({"pkg.7z": "x"}))) or "")
-
-    def test_a_package_store_copy_is_not_enough_only_reviewed_digests_are(self):
-        # review #3: any same-name same-digest file in the (mutable) NuGet store qualified
-        data = b"7z\xbc\xaf'\x1c not reviewed"
-        with tempfile.TemporaryDirectory() as td:
-            (Path(td) / "emptyfiles/8.0.0/files/archive").mkdir(parents=True)
-            (Path(td) / "emptyfiles/8.0.0/files/archive/empty.7z").write_bytes(data)
-            with mock.patch.dict(os.environ, {"NUGET_PACKAGES": td}):
-                sm = load_stage()
-                sm.init(tempfile.gettempdir() + "/x/.turboturbo")
-                self.assertIn("cannot open", sm.leak("bin/EmptyFiles/archive/empty.7z", io.BytesIO(data)) or "")
-                d = hashlib.sha256(data).hexdigest()
-                sm.OPAQUE_ALLOW[d] = "test"
-                acc = []
-                self.assertEqual(sm.PKG_COPY, sm.leak("bin/x.7z", io.BytesIO(data), acc))
-                self.assertEqual([{"path": "bin/x.7z", "sha256": d}], acc)
-        self.assertIn("5bc3a0638e7c9286a5b28dd5f32cd096bf5dd9c56e2c45afbd5e27d5353ce4ba", load_stage().OPAQUE_ALLOW,
-                      "the reviewed EmptyFiles empty.7z")
-
-    def test_name_policy_applies_before_the_opaque_exception_at_every_level(self):
-        # review #3: an APK with an allowlisted member under .ssh/ was accepted
-        sm = load_stage()
-        sm.init(tempfile.gettempdir() + "/x/.turboturbo")
-        data = b"7z\xbc\xaf'\x1c reviewed"
-        sm.OPAQUE_ALLOW[hashlib.sha256(data).hexdigest()] = "test"
-        self.assertIsNotNone(sm.leak("app.apk", io.BytesIO(zbytes({".ssh/id_rsa.7z": data}))))
-        self.assertIsNotNone(sm.leak("o.zip", io.BytesIO(zbytes({"in.zip": zbytes({".aws/x.7z": data})}))), "nested")
-        self.assertIsNotNone(sm.leak(".ssh/a.7z", io.BytesIO(data)), "top level")
-        acc = []
-        self.assertEqual(sm.PKG_COPY, sm.leak("o.zip", io.BytesIO(zbytes({"in.zip": zbytes({"lib/a.7z": data})})), acc))
-        self.assertEqual(["o.zip!in.zip!lib/a.7z"], [a["path"] for a in acc], "nested exceptions are recorded")
-
-    def test_a_compressed_stream_inner_name_follows_the_name_policy(self):
-        # review #3: server.key.gz with key material but no text marker passed
-        import gzip
-        sm = load_stage()
-        sm.init(tempfile.gettempdir() + "/x/.turboturbo")
-        raw = gzip.compress(os.urandom(64))
-        self.assertIsNotNone(sm.leak("out/server.key.gz", io.BytesIO(raw)))
-        self.assertIsNotNone(sm.leak("o.zip", io.BytesIO(zbytes({"certs/server.pem.xz": __import__("lzma").compress(b"x")}))))
-        self.assertIsNone(sm.leak("out/app.js.gz", io.BytesIO(raw)))
-
     @unittest.skipUnless(EMPTY_7Z.is_file(), "no EmptyFiles 4.4.0 in the NuGet store")
     def test_a_restored_allowlisted_package_validates_and_the_manifest_records_it(self):
         data = EMPTY_7Z.read_bytes()
@@ -2781,7 +2585,7 @@ class F3_ZipBasedPackages(unittest.TestCase):
             man = json.loads((t.gen / "pkgs/s/out/build/MANIFEST").read_text())
             self.assertEqual([{"path": "bin/empty.7z", "sha256": dig}], man["files"]["bin/empty.7z"]["opaque"])
         with tempfile.TemporaryDirectory() as empty:          # warm hit: no package store at all
-            r = t.stage("check", "--run", t.summary([("s", "build", "HIT", 0)]), env=dict(os.environ, NUGET_PACKAGES=empty))
+            r = t.stage("check", t.summary([("s", "build", "HIT", 0)]), env=dict(os.environ, NUGET_PACKAGES=empty))
             self.assertEqual(r.returncode, 0, r.stderr)
 
 
@@ -3029,8 +2833,8 @@ class F6_LockfileGuard(unittest.TestCase):
         for slug, t, verb in (("dotnet-sln-all", "build", "dotnet build"), ("dotnet-svc.tests", "test", "dotnet restore")):
             steps = json.loads(files[f"pkgs/{slug}/package.json"])["tt"]["steps"][t]
             restore = next(s for s in steps if verb in s)
-            self.assertIn("locks save", restore.split(verb)[0])
-            self.assertIn("locks check", restore.split(verb)[1])
+            self.assertIn("lockfiles save", restore.split(verb)[0])
+            self.assertIn("lockfiles check", restore.split(verb)[1])
             if verb == "dotnet build":
                 self.assertIn("-p:RestoreLockedMode=true", restore, "the build's own restore is locked")
                 self.assertNotIn("--no-restore", restore)
@@ -3210,21 +3014,6 @@ class D1_CleanCheckoutWriteBoundary(unittest.TestCase):
         self.assertEqual(res.returncode, 0)
         self.assertIn("warning: the checkout is not clean", res.stderr)
         self.assertFalse(cl["writes"])
-
-
-class D2_GzipHeaderName(unittest.TestCase):
-    def test_the_original_name_in_a_gzip_header_is_held_to_the_name_policy(self):
-        import gzip
-        sm = load_stage()
-        sm.init(tempfile.gettempdir() + "/x/.turboturbo")
-        def gz(name, data=b"opaque bytes"):
-            b = io.BytesIO()
-            with gzip.GzipFile(filename=name, mode="wb", fileobj=b) as g:
-                g.write(data)
-            return b.getvalue()
-        self.assertIn("gzip header name", sm.leak("backup.gz", io.BytesIO(gz("server.key"))) or "")
-        self.assertIn("gzip header name", sm.leak("blob.bin", io.BytesIO(gz("C:\\keys\\.env"))) or "", "sniffed, path stripped")
-        self.assertIsNone(sm.leak("app.js.gz", io.BytesIO(gz("app.js", b"console.log(1)"))))
 
 
 # ------------------------------------------------------------------------------------------ review round 6 (2026-12-10)
@@ -3498,8 +3287,7 @@ class P4_3_RustRequiredFeatures(unittest.TestCase):
 
     def build(self, r, task="build"):
         env = {k: v for k, v in os.environ.items() if k not in ("RUSTC_WRAPPER", "CARGO_TARGET_DIR")}
-        return run(sys.executable, "-I", str(REPO / "tt-gen" / "stage.py"), "--gen", str(r / ".turboturbo"), "run", "rust-x", task,
-                   cwd=r, env=dict(env, TT_CACHE_HOME=str(REPO)))
+        return run(*stage_cmd(r / ".turboturbo"), "run", "rust-x", task, cwd=r, env=env)
 
     def stored(self, r):
         return sorted(json.loads((r / ".turboturbo/pkgs/rust-x/out/build/MANIFEST").read_text())["files"])
@@ -3527,21 +3315,17 @@ class P4_3_RustRequiredFeatures(unittest.TestCase):
             self.assertNotIn('"reason"', res.stdout)
             self.assertIn("not built, required-features: gated", res.stdout)
         # a restored entry without the optional binary is valid; one without a binary that is always built is not
-        st = self.mod(r)
-        self.assertEqual(sorted(st.load_artifact("rust-x", "build")), want)
+        self.assertEqual(self.check(r), 0)
         mf = r / ".turboturbo/pkgs/rust-x/out/build/MANIFEST"
         m = json.loads(mf.read_text())
         del m["files"]["target/debug/plain"]
         mf.write_text(json.dumps(m))
-        with self.assertRaises(st.Invalid):
-            st.load_artifact("rust-x", "build")
+        self.assertEqual(self.check(r), 3)
 
-    def mod(self, r):
-        sp = importlib.util.spec_from_file_location("stage_p4_3", REPO / "tt-gen" / "stage.py")
-        st = importlib.util.module_from_spec(sp)
-        sp.loader.exec_module(st)
-        st.init(str(r / ".turboturbo"))
-        return st
+    def check(self, r):
+        report = r / ".turboturbo/report.json"
+        report.write_text(json.dumps({"tasks": [{"taskId": "@tt-cache/rust-x#build", "cache": {"status": "HIT"}}]}))
+        return run(*stage_cmd(r / ".turboturbo"), "check", str(report), cwd=r).returncode
 
     def test_only_gated_bins_none_built_is_an_empty_valid_entry(self):
         """A plain build skips a binary gated on an inactive feature"""
@@ -3552,7 +3336,7 @@ class P4_3_RustRequiredFeatures(unittest.TestCase):
         res = self.build(r)
         self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
         self.assertEqual(self.stored(r), [])
-        self.assertEqual(self.mod(r).load_artifact("rust-x", "build"), {})
+        self.assertEqual(self.check(r), 0)
 
     def test_cargos_exit_code_and_errors_survive(self):
         r = self.ws("[features]\nserver = []\n" + self.BINS.split("[[bin]]\nname = \"bydefault")[0])
@@ -3785,7 +3569,7 @@ class P5_CompileCacheGen(P3_DotnetOverridesAndSolution):
         self.assertIn('export CustomBeforeMicrosoftCommonTargets="${DNC%.targets}.before.targets" '
                       'AfterMicrosoftNETSdkTargets="$DNC${AfterMicrosoftNETSdkTargets:+;', steps[i + 1])
         self.assertIn("{ dotnet build ", steps[i + 2])
-        self.assertIn("locks save", steps[i + 2].split("dotnet build")[0], "the build restores: the lockfile guard wraps it")
+        self.assertIn("lockfiles save", steps[i + 2].split("dotnet build")[0], "the build restores: the lockfile guard wraps it")
         self.assertFalse([s for s in steps if "dotnet restore" in s], "one dotnet process restores and builds")
 
     def test_an_inherited_hook_is_kept_with_and_without_the_cache(self):
@@ -3797,10 +3581,11 @@ class P5_CompileCacheGen(P3_DotnetOverridesAndSolution):
         (td / "tt-gen").mkdir()
         (td / "bin").mkdir()
         (td / "tt-gen/dncache.py").write_text("import os, sys\nif sys.argv[1] == 'prepare': print(os.environ.get('FAKE_HOOK', ''))\n")
-        (td / "tt-gen/stage.py").write_text("")
         (td / "bin/dotnet").write_text('#!/bin/sh\nprintf "%s|%s" "${AfterMicrosoftNETSdkTargets-unset}" '
                                        '"${CustomBeforeMicrosoftCommonTargets-unset}" > "$OUT"\n')
-        (td / "bin/dotnet").chmod(0o755)
+        (td / "bin/tt-cache").write_text("#!/bin/sh\n")                 # the lockfile guard
+        for f in ("dotnet", "tt-cache"):
+            (td / "bin" / f).chmod(0o755)
         for inherited, hook, want in [("/ci/ci.targets", "", "/ci/ci.targets|/ci/ci.targets"),
                                       # (<hook>.before.targets imports the inherited file itself: test_the_early_hook_...)
                                       ("/ci/ci.targets", "/h/hook.targets", "/h/hook.targets;/ci/ci.targets|/h/hook.before.targets"),
@@ -4277,7 +4062,6 @@ class P5_NativeCompileCache(unittest.TestCase):
         self.assertEqual((errs, by, log), ([], dict.fromkeys(files, "native"), []))
         for key in files:
             self.assertEqual(self.content(made[key]), self.content(managed[key]), key[0])
-            self.assertTrue(self.dn.scan_entry(str(made[key])), "the upload scan reads a native entry")
         _, _, again, _, _ = self.flushed("again", files, **native)
         self.assertEqual({k: p.read_bytes() for k, p in again.items()}, {k: p.read_bytes() for k, p in made.items()})
 
@@ -4423,35 +4207,6 @@ class P5_CompileCacheStatsAndScan(unittest.TestCase):
         self.assertEqual(res.returncode, 0)
         self.assertNotIn("compile cache", res.stdout)
 
-    def entry(self, name, members, names=None):
-        import zipfile
-        p = self.r / name
-        with zipfile.ZipFile(p, "w") as z:
-            z.writestr("manifest.json", json.dumps({"key": "k", "files": {m: "x" for m in members},
-                                                    "names": names if names is not None else {m: f"App{i}.dll" for i, m in
-                                                                                              enumerate(members)}}))
-            for m, data in members.items():
-                z.writestr(m, data)
-        return p
-
-    def test_scan_flags_an_entry_with_a_secret(self):
-        good = self.entry("good.zip", {"0-OutputAssembly": b"MZ\x00", "2-DocumentationFile": "<doc/>"})
-        bad = self.entry("bad.zip", {"2-DocumentationFile": f"<doc>{PEM}</doc>"})
-        r = run(sys.executable, "-I", str(REPO / "tt-gen/dncache.py"), "scan", str(good), str(bad))
-        self.assertEqual((r.returncode, r.stdout.splitlines()), (1, [f"ok\t{good}", "done\t2"]))
-
-    def test_scan_judges_a_member_by_its_real_file_name(self):
-        """an output named generated.pem was scanned as `0-OutputAssembly` and uploaded: the real name is what the policy sees"""
-        pem = self.entry("pem.zip", {"0-OutputAssembly": b"MZ\x00"}, {"0-OutputAssembly": "generated.pem"})
-        noname = self.entry("noname.zip", {"0-OutputAssembly": b"MZ\x00"}, {})
-        extra = self.entry("extra.zip", {"0-OutputAssembly": b"MZ\x00"})
-        import zipfile
-        with zipfile.ZipFile(extra, "a") as z:
-            z.writestr("9-Unlisted", b"?")
-        ok = self.entry("ok.zip", {"0-OutputAssembly": b"MZ\x00"}, {"0-OutputAssembly": "generated.dll"})
-        r = run(sys.executable, "-I", str(REPO / "tt-gen/dncache.py"), "scan", str(pem), str(noname), str(extra), str(ok))
-        self.assertEqual(r.stdout.splitlines(), [f"ok\t{ok}", "done\t4"])
-
 
 def find_turbo():
     """a turbo binary of the pinned version (TT_CACHE_TEST_TURBO, or one tt-cache installed into some .turboturbo/ before)"""
@@ -4553,7 +4308,7 @@ class P5_UncachedInPlaceNoHandoff(unittest.TestCase):
         self.assertIn("nothing captured", r.stderr)
         self.assertEqual((t.root / "bin/a.dll").read_text(), "built\n", "the outputs stay where the build put them")
         self.assertFalse((t.gen / "pkgs/s/out/build").exists())
-        r = t.stage("check", "--run", t.summary([("s", "build", "MISS", 0)]))
+        r = t.stage("check", t.summary([("s", "build", "MISS", 0)]))
         self.assertEqual(r.returncode, 0, r.stderr)
 
     def test_a_consumer_still_gets_the_handoff(self):
@@ -4581,7 +4336,7 @@ class P5_UncachedInPlaceNoHandoff(unittest.TestCase):
         r = t.run_task("c", "test")
         self.assertEqual(r.returncode, 0, r.stderr)
         self.assertIn("read where it built them", r.stderr)
-        r = t.stage("check", "--run", t.summary([("s", "build", "MISS", 0), ("c", "test", "MISS", 0)]))
+        r = t.stage("check", t.summary([("s", "build", "MISS", 0), ("c", "test", "MISS", 0)]))
         self.assertEqual(r.returncode, 0, r.stderr)
         # a consumer that is not in place (it reads a copy) still gets the handoff
         t.task("c", "test", ["true"], mode="redirect", restores=[["s", "build", ["bin/**"]]])
@@ -4734,17 +4489,9 @@ class P5_LedgerIdentity(unittest.TestCase):
         self.assertEqual(r.returncode, 1, "kept (not deleted), so the build's `test ! -e` fails")
         self.assertTrue((self.t.root / "p/dist/p.js").exists())
 
-    def test_untouched_is_removed_and_an_old_digest_entry_still_works(self):
+    def test_untouched_is_removed(self):
         self.assertEqual(self.run_p().returncode, 0)
-        self.assertEqual(self.run_p().returncode, 0, "untouched: removed by clean_previous, rebuilt")
-        led = self.t.gen / "local/node_modules/state/created.json"
-        d = json.loads(led.read_text())
-        st = os.stat(self.t.root / "p/dist/p.js")
-        d["p/dist/p.js"] = {"owner": "p#build", "dev": st.st_dev, "ino": st.st_ino, "mode": stat.S_IMODE(st.st_mode),
-                            "size": st.st_size, "sha256": hashlib.sha256(b"built\n").hexdigest()}   # an older tt-cache's entry
-        led.write_text(json.dumps(d))
-        self.assertEqual(self.run_p().returncode, 0, "the digest still identifies it")
-
+        self.assertEqual(self.run_p().returncode, 0, "removed before the build, which wants no old file")
 
     def test_same_identity_different_bytes_is_kept(self):
         """a write through an already-writable shared memory map changes the bytes without moving size, mtime, ctime or inode:
@@ -4773,53 +4520,6 @@ class P5_LedgerIdentity(unittest.TestCase):
         led.write_text(json.dumps(d))
         self.assertEqual(self.run_p().returncode, 1, "kept: without a digest tt-cache cannot prove it is still its file")
         self.assertTrue((self.t.root / "p/dist/p.js").exists())
-
-
-class P5_ContentDigests(unittest.TestCase):
-    """the ledger's digests: reflinked copies (copy-local on btrfs / XFS) are hashed once per identical extent map, and a copy whose
-    bytes changed - even only in the page cache, through a shared memory map - never shares its twin's digest when synced"""
-
-    def setUp(self):
-        base = Path(os.environ.get("TT_CACHE_TEST_REFLINK_DIR") or Path.home() / ".cache")
-        td = tempfile.TemporaryDirectory(prefix="tt-reflink-", dir=base if base.is_dir() else None)
-        self.addCleanup(td.cleanup)
-        self.d = Path(td.name)
-        self.sm = load_stage()
-
-    def digests(self, rels, sync):
-        fd = os.open(self.d, os.O_RDONLY | os.O_DIRECTORY)
-        try:
-            return self.sm.content_digests(fd, rels, sync=sync)
-        finally:
-            os.close(fd)
-
-    def test_reflinked_copies(self):
-        data = os.urandom(300_000)
-        (self.d / "a.dll").write_bytes(data)
-        os.sync()
-        for n in ("b.dll", "c.dll"):
-            if run("cp", "--reflink=always", str(self.d / "a.dll"), str(self.d / n)).returncode != 0:
-                self.skipTest("no reflinks on this filesystem")
-        (self.d / "small.txt").write_text("x")
-        (self.d / "link").symlink_to("a.dll")
-        want = hashlib.sha256(data).hexdigest()
-        got = self.digests(["a.dll", "b.dll", "c.dll", "small.txt", "link", "missing"], sync=False)
-        self.assertEqual({r: d for r, (_, d) in got.items()},
-                         {"a.dll": want, "b.dll": want, "c.dll": want, "small.txt": hashlib.sha256(b"x").hexdigest()})
-        fd = os.open(self.d, os.O_RDONLY | os.O_DIRECTORY)
-        try:
-            maps = {n: self.sm.extent_map(os.open(n, os.O_RDONLY, dir_fd=fd), False) for n in ("a.dll", "b.dll")}
-        finally:
-            os.close(fd)
-        if maps["a.dll"] is None or maps["a.dll"] != maps["b.dll"]:
-            self.skipTest("the filesystem reports no shared extents")
-        import mmap
-        with open(self.d / "b.dll", "r+b") as fh, mmap.mmap(fh.fileno(), 0) as m:
-            m[0:5] = b"MINE!"                                            # dirty in the page cache only: no msync, no write-back
-            got = self.digests(["a.dll", "b.dll", "c.dll"], sync=True)
-        self.assertEqual(got["a.dll"][1], want)
-        self.assertEqual(got["c.dll"][1], want)
-        self.assertEqual(got["b.dll"][1], hashlib.sha256(b"MINE!" + data[5:]).hexdigest())
 
 
 class P5_GlobMatcher(unittest.TestCase):
@@ -5413,7 +5113,6 @@ class P5_FlushAndDigestMemo(unittest.TestCase):
         self.assertEqual(self.dn.stats(self.gen)["saved"], 2)
         self.assertEqual(self.dn.stats(self.gen)["queued"], 2)
         self.assertFalse((self.gen / "local/node_modules/state/dncache/pending").exists(), "snapshots are removed")
-        self.assertEqual(self.dn.scan([str(local / k1[:2] / f"{k1}.zip")]), 0, "the upload scan reads the format")
 
     def test_local_only_entry_is_counted_without_an_upload(self):
         key = "a" * 64
@@ -5760,7 +5459,7 @@ class P6_DeveloperMode(unittest.TestCase):
         m = json.loads((t.gen / "pkgs/s/out/build/MANIFEST").read_text())
         self.assertEqual(sorted(m["files"]), ["bin/a.dll", "bin/b.dll"])
         self.assertEqual(stat.S_IMODE((t.gen / "pkgs/s/out/build/MANIFEST").stat().st_mode), 0o600, "private, for this run only")
-        r = t.stage("check", "--run", t.summary([("s", "build", "MISS", 0)]))
+        r = t.stage("check", t.summary([("s", "build", "MISS", 0)]))
         self.assertEqual(r.returncode, 0, r.stderr)
         self.assertFalse((t.gen / "pkgs/s/out/build").exists(), "deleted when the run ends")
 
@@ -5823,30 +5522,6 @@ class P6_DeveloperMode(unittest.TestCase):
                 self.assertEqual(r.returncode, 0, r.stderr)
                 self.assertEqual((t.root / "flags.out").read_text(), want)
 
-    def test_ownership_and_file_batches_cover_every_file(self):
-        sys.path.insert(0, str(REPO / "tt-gen"))
-        import stage
-        with tempfile.TemporaryDirectory() as d:
-            root = Path(d)
-            rels = [f"d{i % 7}/f{i:04}" for i in range(1001)]            # more than one batch of each kind, the last one not full
-            for rel in rels:
-                (root / rel).parent.mkdir(exist_ok=True)
-                (root / rel).write_text(rel)
-            (root / ".gitignore").write_text("d*/\n")
-            owned = {rels[0], rels[199], rels[200], rels[1000]}
-            subprocess.run(["git", "init", "-q", d], check=True)
-            subprocess.run(["git", "-C", d, "add", "-f", "--", *sorted(owned)], check=True)
-            with mock.patch.object(stage, "ROOT", d):
-                self.assertEqual(stage.owned_under(rels), owned)
-                with mock.patch.object(stage, "_git", side_effect=stage.Fatal("git")), self.assertRaises(stage.Fatal):
-                    stage.owned_under(rels)
-                fd = stage.open_root()
-                try:
-                    got = stage.per_file_in_dirs(fd, rels + ["none/x"], lambda rel, pfd, name: None if pfd is None else (rel, name))
-                finally:
-                    os.close(fd)
-            self.assertEqual(got, [(r, (r, r.split("/")[1])) for r in rels] + [("none/x", None)])
-
     def test_the_solution_build_uses_those_switches(self):
         r, man = self.solution()
         step = " ".join(json.loads((r / ".turboturbo/pkgs/dotnet-sln-all/package.json").read_text())["tt"]["steps"]["build"])
@@ -5854,16 +5529,6 @@ class P6_DeveloperMode(unittest.TestCase):
         self.assertIn(gen.MSBUILD_REUSE, step)
         self.assertIn(gen.MSBUILD_JIT, step)
         self.assertNotIn(" -nodeReuse:false", step)
-
-    def test_idle_msbuild_processes_are_not_waited_for(self):
-        sys.path.insert(0, str(REPO / "tt-gen"))
-        import stage
-        sdk = "/x/sdk/10.0.405/"
-        for cmd in (f"/x/dotnet {sdk}MSBuild.dll /noautoresponse /nologo /nodemode:1 /nodeReuse:true /low:false",
-                    f"{sdk}MSBuild /noautoresponse /nologo /nodemode:1 /nodeReuse:true /low:false", f"{sdk}MSBuild /nologo /nodemode:8"):
-            self.assertTrue(stage.IDLE_SERVERS.search(cmd), cmd)
-        for cmd in (f"/x/dotnet {sdk}MSBuild.dll -restore A.csproj", f"{sdk}MSBuild A.csproj", "/x/dotnet build A.csproj", "/x/MyMSBuilder /a"):
-            self.assertFalse(stage.IDLE_SERVERS.search(cmd), cmd)
 
     def test_the_cache_task_keeps_no_mutable_static_state(self):
         # a reused MSBuild process would carry it into the next build, of another checkout even; it belongs in BuildState
@@ -6295,45 +5960,6 @@ class P7_DocIncludeRuns(unittest.TestCase):
 
     def test_an_assembly_named_during_the_build_in_standalone_tasks(self):
         self.renamed(False)
-
-    def test_every_documentation_file_is_checked_also_one_equal_to_a_copy(self):
-        """equal bytes in a package or next to a tracked assembly prove nothing: a target can give the built assembly that name.  Without a
-        pdb only the compile cache of this run can tell; VB's layout and a DocumentationFile away from its assembly are found too"""
-        sys.path.insert(0, str(REPO / "tt-gen"))
-        import stage
-        pack = Path(tempfile.mkdtemp(prefix="tt-pack-"))
-        self.addCleanup(shutil.rmtree, pack)
-        doc = lambda n: f'<?xml version="1.0"?>\n<doc>\n    <assembly>\n        <name>{n}</name>\n    </assembly>\n</doc>\n'
-        assets = {"packageFolders": {f"{pack}/": {}}, "libraries": {"Pk/1.0.0": {"type": "package", "path": "pk/1.0.0", "files": ["lib/net9.0/Pk.xml"]}}}
-        write_tree(pack, {"pk/1.0.0/lib/net9.0/Pk.xml": doc("Pk")})
-        out = "Lib/bin/Release/net9.0/"
-        man = {"projects": {"lib": {"lang": "dotnet", "assemblies": {"Lib": "Lib/Lib.csproj"}}, "other": {"lang": "dotnet", "assemblies": {"O": "O/O.csproj"}},
-                            "web": {"lang": "js"}}}
-        base = {".gitignore": "bin/\nobj/\n.turboturbo/\n", ".turboturbo/manifest.json": json.dumps(man), "Lib/obj/project.assets.json": json.dumps(assets),
-                "tools/Own.dll": "MZ tracked", "tools/Own.xml": doc("Own"), "docs/Made.xml": doc("Made")}
-        blind = "without a portable pdb"
-        for what, files, want in (
-                ("equal to a package's", {"Pk.xml": doc("Pk"), "Pk.dll": "MZ pk"}, blind),
-                ("next to a copy of a tracked assembly", {"Own.xml": doc("Own"), "Own.dll": "MZ tracked"}, blind),
-                ("equal to a tracked XML file", {"Made.xml": doc("Made")}, blind),
-                ("unknown", {"New.xml": doc("New"), "New.dll": "MZ new"}, blind),
-                ("no documentation of an assembly", {"x.xml": "<doc/>"}, None),
-                ("VB's layout", {"Lib.xml": doc("\nLib\n"), "Lib.dll": "MZ lib"}, blind),
-                ("in a directory of its own", {"doc/Lib.xml": doc("Lib"), "Lib.dll": "MZ lib"}, blind),
-                ("its assembly is nowhere", {"Lib.xml": doc("Lib")}, blind)):
-            for seen in ("", "compiled", "uncached"):
-                with self.subTest(what=what, seen=seen):
-                    r = temp_repo(self, base)
-                    write_tree(r, {out + n: t for n, t in files.items()})
-                    if seen:                             # the compile cache saw this task's project; another project's events do not count
-                        write_tree(r, {".turboturbo/local/node_modules/state/dncache/events/1.log": f"{r}/Lib/Lib.csproj|net9.0|\t{seen}\t\n{r}/O/O.csproj|net9.0|\tuncached\tx\n"})
-                    fd = os.open(r, os.O_RDONLY | os.O_DIRECTORY)
-                    self.addCleanup(os.close, fd)
-                    with mock.patch.object(stage, "ROOT", str(r)), mock.patch.object(stage, "GEN", str(r / ".turboturbo")):
-                        why = stage.generated_include("lib", fd, {out + n: None for n in files})
-                        self.assertIsNone(stage.generated_include("web", fd, {out + n: None for n in files}), "only .NET tasks")
-                    w = None if seen == "compiled" else want
-                    self.assertTrue(why is None if w is None else w in (why or ""), why)
 
     def test_a_referenced_assembly_with_documentation_and_no_pdb(self):
         """a tracked DLL with its XML file, copied to bin/: no pdb tells what the build made, so only the compile cache of a solution build
