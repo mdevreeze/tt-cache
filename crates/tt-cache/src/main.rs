@@ -27,7 +27,8 @@ use std::{
     time::Duration,
 };
 
-use tt_cache_run::Folder;
+use tt_cache_plan::Decisions;
+use tt_cache_run::{Folder, Vars};
 
 use env::Env;
 
@@ -66,6 +67,9 @@ Settings (more in docs/reference.md and tt-cache/README.md):
   TT_CACHE_BUDGET (10), TT_CACHE_STORE_RESTORE_BUDGET (30, at most 30, 0: no restores), TT_CACHE_BACKGROUND_SAVE_BUDGET (30)
                                   seconds for the start of the caches, all restores and all uploads";
 
+/// The exit code of `tt-cache decide` when a run that wants to write may not.
+const NOT_A_WRITER: u8 = 10;
+
 #[tokio::main]
 async fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
@@ -98,6 +102,15 @@ async fn main() -> ExitCode {
             }
             eprintln!("{USAGE}");
             return ExitCode::from(2);
+        }
+        ["decide"] => {
+            // the tests ask what a run would decide, without one
+            return with_checkout(async |_, folder| {
+                let decisions = Decisions::of(folder.checkout(), Vars::inherited());
+                decisions.find_uncached()?;
+                Ok(if decisions.may_write()? { 0 } else { NOT_A_WRITER })
+            })
+            .await;
         }
         ["service", "start"] => {
             let started = service::start(&Env::read());

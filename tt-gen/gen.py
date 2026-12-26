@@ -7,7 +7,7 @@ Everything generated lives in ONE directory, `<repo>/.turboturbo/`, which is its
 Turbo hashes the REAL project files through root-relative globs (`$TURBO_ROOT$/../<dir>/**`), which Turbo
 (2.11.x, verified) resolves outside its root.  Nothing outside `.turboturbo/` is ever created or modified.
 
-Stdlib only (python >= 3.11).  Usage:  gen.py [--root DIR] [--check] | gen.py [--root DIR] fingerprint | verify | taint | prerun
+Stdlib only (python >= 3.11).  Usage:  gen.py [--root DIR] [--check] | gen.py [--root DIR] fingerprint | verify | prerun
 """
 from __future__ import annotations
 
@@ -30,7 +30,6 @@ import xml.etree.ElementTree as ET
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-import docinclude  # noqa: E402
 from layout import LOCAL  # noqa: E402
 
 GEN_DIR = ".turboturbo"
@@ -54,7 +53,7 @@ CONTENT_SCAN_EXTS = (".json", ".yml", ".yaml", ".xml", ".config", ".ini", ".toml
 CONTENT_SCAN_MAX = 1 << 20
 # the staging code (crates/tt-cache-stage) is in the program
 TT = Path(__file__).resolve().parents[1] / "bin" / "tt-cache"
-DOCINCLUDE_FILE = Path(__file__).resolve().parent / "docinclude.py"
+SOURCE_SUFFIXES = (".cs", ".vb", ".fs", ".fsi", ".razor", ".cshtml", ".tt")      # crates/tt-cache-plan/src/includes.rs has the same
 REDIRECT_PROPS = Path(__file__).resolve().parent / "redirect.props"
 LOCK_TARGETS = REDIRECT_PROPS.with_name("no-new-lock.targets")
 LAYOUT_FILE = REDIRECT_PROPS.with_name("layout.py")
@@ -152,23 +151,6 @@ def glob_prefix(g: str) -> str:
             break
         lit.append(p)
     return "/".join(lit)
-
-
-def glob_matcher(globs: list[str]):
-    """rel -> does any glob match it.  Globs are bucketed by their literal directory prefix, so a path is tried only against the
-    globs of its own ancestors (a solution's 460 output globs x 50k ignored files took 4 s one by one)"""
-    by: dict[str, list] = {}
-    for g in globs:
-        by.setdefault(glob_prefix(g), []).append(glob_re(g))
-
-    def match(rel: str) -> bool:
-        parts = rel.split("/")
-        for k in range(len(parts) + 1):
-            for rx in by.get("/".join(parts[:k]), ()):
-                if rx.fullmatch(rel):
-                    return True
-        return False
-    return match
 
 
 def is_secret(rel: str) -> bool:
@@ -821,7 +803,7 @@ def apply_overrides(ctx: Ctx, projects: list[Project]):
             found = tracked_secret_files(ctx, p.dir)
             files = [f for f in found if is_key_file(f)]
             other = [f for f in found if f not in files]
-            if other:                  # not excluded: the run-time secret check (taint) makes the project and its consumers uncached
+            if other:                  # not excluded: the secret check of `tt-cache run` (crates/tt-cache-plan) makes the project and its consumers uncached
                 ctx.warnings.append(f"override {p.slug} secrets: {', '.join(other)} hold(s) a secret but is no pure key file "
                                     f"({' '.join(KEY_MATERIAL_EXTS)}): not excluded, the project and its consumers run uncached")
             if not files:
@@ -1837,7 +1819,7 @@ def discover_dotnet(ctx: Ctx) -> list[Project]:
             for k in ("Compile", "EmbeddedResource", "AdditionalFiles", "Content", "None"):
                 for i in e.get("Items", {}).get(k, []):
                     fp = i.get("FullPath")
-                    if fp and k == "Compile" and (sfx := Path(fp).suffix.lower()) not in docinclude.SUFFIXES:
+                    if fp and k == "Compile" and (sfx := Path(fp).suffix.lower()) not in SOURCE_SUFFIXES:
                         p.meta["sourceSuffixes"] = sorted({*p.meta.get("sourceSuffixes", []), sfx})
                     if fp and ctx.inside(fp) and not (pdir in Path(fp).parents):
                         shared.add(ctx.rel(fp))           # source files living outside the project folder
@@ -2399,559 +2381,6 @@ def has_output_secret(path: Path) -> bool:
     return any(rx.search(txt) for rx in OUTPUT_CONTENT)
 
 
-def find_secrets(root: Path, rel: str, recursive: bool = True, skip: tuple[str, ...] = (), content: bool = False) -> list[str]:
-    """secret-policy files (and secret directories) below `rel` (repo-relative; '' = repo root); build products / caches pruned.
-    A `.npmrc` counts only when it carries an auth token; `.env.example` / `credentials.ts` are ordinary inputs.  With `content`,
-    also config-like files whose content carries a private key / token (`has_output_secret`): a build copying them is refused."""
-    base = root / rel if rel not in ("", ".") else root
-    hits: list[str] = []
-    if not base.is_dir():
-        return hits
-    for dp, dns, fns in os.walk(base):
-        reld = os.path.relpath(dp, root).replace(os.sep, "/")
-        reld = "" if reld == "." else reld
-        keep = []
-        for d in sorted(dns):
-            if d.lower() in SECRET_DIRS:
-                hits.append(f"{reld}/{d}/".lstrip("/"))
-            elif d not in SKIP_DIRS and d not in skip:
-                keep.append(d)
-        dns[:] = keep if recursive else []
-        for f in sorted(fns):
-            r = f"{reld}/{f}".lstrip("/")
-            if is_secret_file(r, root / r) or (content and has_output_secret(root / r)):
-                hits.append(r)
-    return hits
-
-
-def expand_spec(root: Path, spec: str) -> list[str]:
-    """secret-policy files that a DECLARED MSBuild Include (glob, repo-relative) matches on disk right now"""
-    pre = glob_prefix(spec)
-    if not any(c in spec for c in "*?"):
-        return [spec] if (root / spec).is_file() and is_secret_file(spec, root / spec) else []
-    rx, hits = glob_re(spec), []
-    for dp, dns, fns in os.walk(root / pre if pre else root):
-        dns[:] = sorted(d for d in dns if d not in (".git", "node_modules", GEN_DIR))
-        for f in sorted(fns):
-            r = os.path.relpath(Path(dp) / f, root).replace(os.sep, "/")
-            if rx.fullmatch(r) and is_secret_file(r, root / r):
-                hits.append(r)
-    return hits
-
-
-def refused_captures(gen: Path) -> dict[str, str]:
-    """{slug: reason} for builds of this run whose outputs were refused at capture (tt-cache-stage)"""
-    out = {}
-    d = gen / LOCAL / "state" / "refused"
-    for f in sorted(d.glob("*")) if d.is_dir() else []:
-        out[f.name.rsplit(".", 1)[0]] = f.read_text("utf-8").strip()
-    return out
-
-
-# ------------------------------------------------------------------------------------------------ remembered refusals
-# A capture refused at run time (a secret in the outputs that no preflight rule foresaw) is remembered in state/refusals.json,
-# keyed by the task's OWN input hash (the file hashes Turbo reports for it, without its dependencies' hashes - an edit in a
-# dependency does not change what the task copies).  The next `tt-cache run` asks Turbo for those hashes (--dry=json, only when there is
-# something remembered), and a task whose inputs are unchanged runs uncached with its consumers in the FIRST pass: no refusal, no
-# second turbo pass.  An edit to the task's own inputs forgets it (it may have been fixed) and costs one retry, which re-records it.
-REFUSALS = "refusals.json"
-
-
-def input_digest(t: dict) -> str:
-    return sha256_text(json.dumps({"inputs": t.get("inputs", {}), "ext": t.get("hashOfExternalDependencies", "")}, sort_keys=True))
-
-
-def dry_tasks(dry: Path) -> dict[str, dict]:
-    try:
-        return {t["taskId"]: t for t in json.loads(dry.read_text("utf-8")).get("tasks", [])}
-    except (OSError, ValueError, KeyError, TypeError, AttributeError):
-        return {}
-
-
-def slug_of(tid: str) -> tuple[str, str]:
-    pkg, _, task = tid.partition("#")
-    return pkg.split("/", 1)[-1], task
-
-
-def recall(root: Path, dry: Path) -> int:
-    """state/recalled.json = {slug: why} for remembered refusals whose task inputs are unchanged (read by taint_run)"""
-    gen = root / GEN_DIR
-    mem = load_json(gen / LOCAL / "state" / REFUSALS)
-    tasks = dry_tasks(dry)
-    out = {}
-    for tid, e in sorted(mem.items()):
-        t = tasks.get(tid)
-        if t is not None and isinstance(e, dict) and e.get("inputs") == input_digest(t):
-            out[slug_of(tid)[0]] = str(e.get("why", "refused"))
-    (gen / LOCAL / "state").mkdir(parents=True, exist_ok=True)
-    write_if_changed(gen / LOCAL / "state" / "recalled.json", jdump(out))
-    for slug, why in out.items():
-        print(f"tt-cache: remembered refusal, runs uncached up front: {slug}: {why}", file=sys.stderr)
-    return 0
-
-
-def memorize(root: Path, dry: Path) -> int:
-    """record this run's refused captures with their tasks' own input hash (state/refusals.json survives runs)"""
-    gen = root / GEN_DIR
-    mem = load_json(gen / LOCAL / "state" / REFUSALS)
-    tasks = dry_tasks(dry)
-    d = gen / LOCAL / "state" / "refused"
-    for f in sorted(d.glob("*")) if d.is_dir() else []:
-        slug, _, task = f.name.rpartition(".")
-        tid = next((k for k in tasks if slug_of(k) == (slug, task)), None)
-        if tid is None:
-            continue
-        mem[tid] = {"inputs": input_digest(tasks[tid]), "why": f.read_text("utf-8").strip()}
-    write_if_changed(gen / LOCAL / "state" / REFUSALS, jdump(dict(sorted(mem.items()))))
-    return 0
-
-
-def load_json(p: Path) -> dict:
-    try:
-        v = json.loads(p.read_text("utf-8"))
-        return v if isinstance(v, dict) else {}
-    except (OSError, ValueError):
-        return {}
-
-
-def recalled_refusals(gen: Path) -> dict[str, str]:
-    return load_json(gen / LOCAL / "state" / "recalled.json")
-
-
-# ------------------------------------------------------------------------------------------------ local developer mode (.NET solution)
-# On a developer machine a solution build keeps the bin/ and obj/ that are there (made by tt-cache or by a plain `dotnet build`): MSBuild
-# skips what is up to date, and the compile cache is asked only where MSBuild would run Csc.  Such a build depends on files no key
-# covers, so its task (and every consumer) is `cache: false` for the run: never read from, saved to or uploaded to the Turbo cache.
-# A tree without an earlier build runs exactly as in CI.  CI (also a read-only fork job), TT_CACHE_OFF=1 (tt-cache verify) and TT_CACHE_DEV=0
-# never use it.  Decided ONCE per `tt-cache run` (bin/tt-cache deletes state/dev.json first): the second pass after a refusal must not take the
-# first pass's own output for an earlier build.
-CI_VARS = ("CI", "TF_BUILD", "GITHUB_ACTIONS", "JENKINS_URL", "TEAMCITY_VERSION")
-DEV_WHY = ("developer mode: existing bin/ and obj/ are kept and MSBuild builds incrementally, so the result is never cached "
-           "(TT_CACHE_DEV=0: build from clean outputs, as CI does)")
-STAMP_RE = re.compile(r"AssemblyInformationalVersion(?:Attribute)?\(\"[^\"]*\+([0-9a-f]{40})\"\)")
-
-
-def in_ci(env) -> bool:
-    return any(env.get(v, "").strip().lower() not in ("", "0", "false") for v in CI_VARS)
-
-
-def dev_allowed(env) -> bool:
-    return env.get("TT_CACHE_DEV") != "0" and env.get("TT_CACHE_OFF") != "1" and not in_ci(env)
-
-
-def mark_protected(gen: Path, env):
-    """state/protect-tracked: a solution build of this run must not let the compiler write a git-tracked file (dncache.py prepare).
-    Every local run, with or without the cache and an earlier build.  Not in CI, whose checkout is disposable, and not in the private
-    copy `tt-cache verify` rebuilds in, where every file was just added to a new index (TT_CACHE_VERIFY_COPY)"""
-    f = gen / LOCAL / "state" / "protect-tracked"
-    f.unlink(missing_ok=True)
-    if not in_ci(env) and env.get("TT_CACHE_VERIFY_COPY") != "1":
-        f.parent.mkdir(parents=True, exist_ok=True)
-        f.write_text("")
-
-
-def existing_build(root: Path, pr: dict, ledger: dict) -> bool:
-    """an earlier build of this solution is on disk: anything in a project's obj/<cfg>/<tfm> (a restore alone writes only to obj/
-    itself), or an output tt-cache did not put there (outputs tt-cache placed from its own artifact are tt-cache's, and are cleaned as in CI)"""
-    def walk(d: str):
-        for dp, _, fns in os.walk(root / d):
-            for f in fns:
-                yield os.path.relpath(os.path.join(dp, f), root).replace(os.sep, "/")
-    if any(next(walk(d), None) is not None for d in pr.get("intermediates", [])):
-        return True
-    for g in (pr.get("outputs") or {}).get("build", []):
-        for rel in walk(glob_prefix(g)):
-            e = ledger.get(rel)
-            try:
-                st = os.lstat(root / rel)
-            except OSError:
-                continue
-            if not isinstance(e, dict) or (e.get("ino"), e.get("size"), e.get("mtime_ns")) != (st.st_ino, st.st_size, st.st_mtime_ns):
-                return True
-    return False
-
-
-def stamped_with_head(root: Path, pr: dict) -> bool:
-    """most AssemblyInfo files of the existing build carry the CURRENT commit: a plain `dotnet build` made it at this commit"""
-    head = (sh(["git", "rev-parse", "HEAD"], cwd=root) or "").strip()
-    if not head:
-        return False
-    yes = no = 0
-    for d in pr.get("intermediates", []):
-        for f in (root / d).glob("*.AssemblyInfo.*"):
-            try:
-                txt = f.read_text("utf-8", "replace")
-            except OSError:
-                continue
-            if "AssemblyInformationalVersion" in txt:
-                m = STAMP_RE.search(txt)
-                if m and m.group(1) == head:
-                    yes += 1
-                else:
-                    no += 1
-    return yes > no
-
-
-def dev_builds(root: Path, projs: dict) -> dict[str, dict]:
-    """{slug: {"stamped": bool}} of the solution builds that run in developer mode in this `tt-cache run` (state/dev.json)"""
-    gen = root / GEN_DIR
-    f = gen / LOCAL / "state" / "dev.json"
-    if f.is_file():
-        return load_json(f)
-    out: dict[str, dict] = {}
-    if dev_allowed(os.environ):
-        ledger = None
-        for slug, pr in projs.items():
-            if pr.get("dirs") and "build" in pr["tasks"] and (pr.get("modes") or {}).get("build") == "inplace":
-                ledger = load_json(gen / LOCAL / "state" / "created.json") if ledger is None else ledger
-                if existing_build(root, pr, ledger):
-                    out[slug] = {"stamped": stamped_with_head(root, pr)}
-    f.parent.mkdir(parents=True, exist_ok=True)
-    write_if_changed(f, jdump(out))
-    return out
-
-
-# ------------------------------------------------------------------------------------------------ <include> documentation comments
-# `/// <include file="../docs/api.xml" path="..."/>` makes the compiler read a file that no project file names, wherever it is.  Which
-# files those are depends on the sources, and an edited source does not make the generated graph stale: so `tt-cache run` looks for them
-# before every cache lookup and writes their digests to state/docs/<slug>.json, an input of the task.  A task stays cacheable only if
-# every include leads to a git-visible file of the checkout; otherwise it runs uncached, with its consumers, and says why.
-def checkout_files(root: Path) -> set[str]:
-    """git-visible regular files (submodules included), or every file outside git"""
-    vis = git_visible(root)
-    if vis is None:
-        return {os.path.relpath(os.path.join(dp, f), root).replace(os.sep, "/") for dp, dns, fns in os.walk(root)
-                for dns[:] in [[d for d in dns if d not in SKIP_DIRS]] for f in fns}
-    links = [x.partition("\t")[2] for x in (sh(["git", "ls-files", "-z", "-s"], cwd=root) or "").split("\0") if x.startswith("160000 ")]
-    return vis | {f"{d}/{f}" for d in links if (root / d / ".git").exists() for f in checkout_files(root / d)}
-
-
-def doc_includes(root: Path, projs: dict, generated: set[str]) -> tuple[dict[str, dict], dict[str, list[str]], dict[str, str]]:
-    """({slug: state/docs content}, {slug: the obj/ dirs whose documentation MSBuild cannot see is out of date}, {slug: why it cannot
-    be cached}) for the dotnet projects.  generated: those whose build was refused for an include in a generated source"""
-    dot = {s: pr for s, pr in projs.items() if pr["lang"] == "dotnet"}
-    if not dot:
-        return {}, {}, {}
-    files = checkout_files(root)
-    sfx = tuple({*docinclude.SUFFIXES, *(x for pr in dot.values() for x in pr.get("sourceSuffixes", []) if x)})
-    bare = any("" in pr.get("sourceSuffixes", []) for pr in dot.values())
-    odd: dict[str, str] = {}
-    # source with includes -> (its file names, its sha256).  A name is read as if the source had a CodePage that is not UTF-8: any import,
-    # also one outside the checkout, a target during the build, or a property from the environment can set one, and then a name with a
-    # character beyond ASCII is another one (names() in docinclude.py).  That costs the hits of such names, never a wrong key
-    found: dict[str, tuple[list, str]] = {}
-    for f in sorted(files):
-        if f.lower().endswith(sfx) or bare and "." not in f.rsplit("/", 1)[-1]:
-            try:
-                data = (root / f).read_bytes()
-            except OSError:
-                continue
-            if ns := docinclude.names(data, page=True):
-                found[f] = (ns, hashlib.sha256(data).hexdigest())
-            elif docinclude.generated(data):                      # EmbedAllSources puts it into the pdb: tt-cache-stage must not take it
-                odd[f] = hashlib.sha256(data).hexdigest()         # for a generated source whose encoding is unknown
-    top = os.path.realpath(root)
-    nested: dict[str, list] = {}
-    digests: dict[str, str] = {}
-
-    def problem(rel: str) -> str | None:
-        """why a file that exists cannot be in the key (None: it is in `digests` now)"""
-        if rel in digests:
-            return None
-        real = os.path.relpath(os.path.realpath(root / rel), top).replace(os.sep, "/")
-        if rel not in files or real not in files:
-            return "which git does not track"
-        if is_secret_file(rel, root / rel) or is_secret_file(real) or has_output_secret(root / rel) \
-                or rel.rsplit("/", 1)[-1].lower() in NEVER_INPUT:
-            return "which matches the secret policy"
-        try:
-            data = (root / rel).read_bytes()
-        except OSError:
-            return "which cannot be read"
-        digests[rel], nested[rel] = hashlib.sha256(data).hexdigest(), docinclude.names(data, source=False)
-        return None
-
-    def under(f: str, d: str) -> bool:
-        return d in ("", ".") or f.startswith(d + "/")
-
-    own: dict[str, dict] = {}
-    whys: dict[str, str] = {}
-    for slug, pr in dot.items():
-        dirs = pr.get("dirs") or [pr["dir"]]
-        trees = dirs + [x[:-3] for x in pr["sharedInputs"] if x.endswith("/**")]
-        shared = set(pr["sharedInputs"])
-        mine = [f for f in [*found, *odd] if pr.get("unresolvedInclude") or f in shared or any(under(f, d) for d in trees)]
-        srcs = [f for f in mine if f in found]
-        read: dict[str, str] = {}
-        bad: dict[str, None] = {}
-        built: set[str] = set(dirs if slug in generated else ())
-        for src in srcs:
-            homes = [d for d in dirs if under(src, d)] or dirs    # the projects that compile it: any of them for a linked source
-            built.update(homes)
-            if src.lower().endswith(docinclude.GENERATED):
-                bad[f"{src} (the compiler reads a source generated from it)"] = None
-                continue
-            todo, seen = [(src, found[src][0])], set()
-            while todo:
-                at, ns = todo.pop()
-                for n in ns:
-                    if n is None:
-                        bad[f"{at} (its file name cannot be read from the text)"] = None
-                        continue
-                    if os.path.isabs(n):
-                        bad[f"{at} (reads {n}, an absolute path)"] = None
-                        continue
-                    def cand(d):
-                        return os.path.normpath(os.path.join("" if d == "." else d, n)).replace(os.sep, "/")
-                    first = cand(os.path.dirname(at))             # next to the file wins; then the project directory
-                    look = [first] if os.path.isfile(root / first) else list(dict.fromkeys(cand(d) for d in [*homes, *dirs]))
-                    must = set(look[:1]) if look == [first] else {cand(d) for d in homes}
-                    for c in look:
-                        if os.path.isfile(root / c):
-                            why = "which is outside the checkout" if c.startswith("../") else problem(c)
-                        elif c in must:
-                            why = "which does not exist before the build"
-                        else:
-                            continue                              # another project's directory: not where this include looks
-                        if why:
-                            bad[f"{at} (reads {n}, {why})"] = None
-                        elif c not in seen:
-                            seen.add(c)
-                            read[c] = digests[c]
-                            todo.append((c, nested[c]))
-        own[slug] = {"files": read, "sources": {f: found[f][1] if f in found else odd[f] for f in mine},
-                     "obj": {rjoin(d, "obj") for d in built}
-                     | {i for i in pr.get("intermediates", []) if built and (any(under(i, d) for d in built) or not any(under(i, d) for d in dirs))}}
-        if bad:
-            whys[slug] = (f"<include> documentation comment(s) in {'; '.join(list(bad)[:3])}{'; ...' if len(bad) > 3 else ''}: "
-                          f"the compiler may read files that no key covers")
-    out, obj = {}, {}
-    for slug, pr in dot.items():                                  # a standalone build compiles its project references too
-        parts = [own[s] for s in [slug, *pr.get("closure", [])] if s in own]
-        out[slug] = {k: dict(sorted(kv for x in parts for kv in x[k].items())) for k in ("files", "sources")}
-        obj[slug] = sorted({d for x in parts for d in x["obj"]})
-    return out, obj, whys
-
-
-def write_doc_state(gen: Path, state: dict[str, dict], obj: dict[str, list[str]]):
-    d = gen / "state" / "docs"
-    write_if_changed(gen / LOCAL / "state" / "docobj.json", jdump(obj))      # no task input: only where crates/tt-cache-stage/src/docs.rs looks
-    for slug, v in state.items():
-        write_if_changed(d / f"{slug}.json", jdump(v))
-    for f in d.glob("*") if d.is_dir() else []:
-        if f.stem not in state:
-            f.unlink()
-
-
-def taint_run(root: Path) -> int:
-    """SECRETS ARE NEVER CACHED: the local-config policy at `tt-cache run` time, before any cache read or write.
-
-    A build can read a `.env` and bake its VALUE into its outputs; the key can neither hash it (secrets never reach the cache) nor
-    know whether the build read it.  So a task whose input tree holds a secret-policy file is run uncached - and every consumer of
-    it (closure, links) too.  This is decided from what is on THIS machine when `tt-cache run` starts, never at `tt-cache gen` time: the generated
-    files are identical on a dev box with a `.env.local` and on CI without one (`tt-cache gen --check` stays deterministic).
-    Covered: files added after `tt-cache gen`; secret files in the project tree / parent dirs / shared input trees; files that a
-    project's MSBuild AdditionalFiles/Content/None/Compile/EmbeddedResource items DECLARE (also outside the project dir); a `.npmrc`
-    with an auth token.  Writes state/uncached.json and state/run.turbo.json (turbo.json + `cache: false`) - the latter is what
-    `tt-cache run` hands to turbo with --root-turbo-json."""
-    gen = root / GEN_DIR
-    man = json.loads((gen / "manifest.json").read_text("utf-8"))
-    projs = man["projects"]
-    direct: dict[str, str] = {}
-    refused = refused_captures(gen)
-    recalled = recalled_refusals(gen)
-    dev = dev_builds(root, projs)
-    mark_protected(gen, os.environ)
-    # as `tt-cache gen` checked them, but with today's content: a credential added since makes the file a secret again
-    public = {f for f in man.get("publicEnv", []) if not (root / f).is_symlink() and env_credential(root / f) is None}
-    docs, obj, doc_why = doc_includes(root, projs, {s for s, w in [*recalled.items(), *refused.items()] if "<include>" in w})
-    write_doc_state(gen, docs, obj)
-    for slug, pr in projs.items():
-        if not pr["tasks"]:
-            continue
-        skip = tuple(n for n in pr.get("excludes", []) if not any(c in n for c in "*?"))
-        hits = []
-        for d in pr.get("dirs") or [pr["dir"]]:                 # a solution build: every project it builds
-            hits += find_secrets(root, "" if d == "." else d, True, skip, content=True)
-            up = d
-            while up not in ("", "."):                          # parents' own files (dotenv-style lookups walk upwards)
-                up = os.path.dirname(up) or "."
-                hits += find_secrets(root, up, False)
-        for sh_ in pr["sharedInputs"]:
-            if sh_.endswith("/**"):
-                hits += find_secrets(root, sh_[:-3], True)
-            elif (root / sh_).is_file() and is_secret_file(sh_, root / sh_):
-                hits.append(sh_)
-        for spec in pr.get("declared", []):
-            hits += expand_spec(root, spec)
-        if pr.get("unresolvedInclude"):
-            hits += find_secrets(root, "", True)                # an Include we could not resolve may point anywhere
-        allowed = set(man.get("secretFiles", [])) | public     # secrets = "exclude" overrides: kept out of the cache instead
-        hits = sorted(set(h for h in hits if h not in allowed))
-        why = []
-        if hits:
-            why.append(f"local config / secret-policy file(s) in its input tree ({', '.join(hits[:3])}{' ...' if len(hits) > 3 else ''}): "
-                       f"the build may read and bake them into its outputs, the key can neither hash nor track them")
-        if slug in doc_why:
-            why.append(doc_why[slug])
-        if slug in refused:
-            why.append(f"its outputs were refused: {refused[slug]}")
-        elif slug in recalled:
-            why.append(f"its outputs were refused in an earlier run with the same inputs: {recalled[slug]}")
-        if why:
-            direct[slug] = "; ".join(why)
-
-    def with_consumers(tainted: dict[str, str]) -> dict[str, str]:
-        tainted = dict(tainted)
-        changed = True
-        while changed:
-            changed = False
-            for slug, pr in projs.items():
-                if slug in tainted:
-                    continue
-                src = next((q for q in list(pr.get("closure", [])) + list(pr.get("links", [])) if q in tainted), None)
-                if src:
-                    tainted[slug] = f"depends on {src}, which is uncached (its hash would not change when it reruns)"
-                    changed = True
-        return tainted
-    native = with_consumers(direct)
-    for slug in dev:
-        direct[slug] = f"{direct[slug]}; {DEV_WHY}" if slug in direct else DEV_WHY
-    tainted = with_consumers(direct)
-    unc: dict[str, str] = {}
-    for slug, why in tainted.items():
-        for t in projs[slug]["tasks"]:
-            if slug in direct or t != "lint":
-                unc[f"{projs[slug]['package']}#{t}"] = why
-    (gen / LOCAL / "state").mkdir(parents=True, exist_ok=True)
-    uj, rj = gen / LOCAL / "state" / "uncached.json", gen / LOCAL / "state" / "run.turbo.json"
-    for slug, pr in sorted(projs.items()):                    # what `tt-cache gen` already refused
-        for reason, ts in group_by_reason(pr.get("uncached", {})).items():
-            print(f"UNCACHED: {slug} ({', '.join(ts)}): {reason}", file=sys.stderr)
-    if not unc:
-        uj.unlink(missing_ok=True)
-        rj.unlink(missing_ok=True)
-        return 0
-    tj = json.loads((gen / "turbo.json").read_text("utf-8"))
-    full_env = {projs[slug]["package"] for slug in native}
-    for tid in unc:
-        if tid in tj["tasks"]:
-            # a task that is uncached only because of developer mode keeps the environment of a cached run: a variable that reaches
-            # MSBuild in one run and not in the next would make existing outputs out of date
-            tj["tasks"][tid].update(cache=False, **({"passThroughEnv": ["*"]} if tid.partition("#")[0] in full_env else {}))
-    write_if_changed(uj, jdump(dict(sorted(unc.items()))))
-    write_if_changed(rj, jdump(tj))
-    for slug, why in sorted(tainted.items()):
-        ts = sorted(t for t in projs[slug]["tasks"] if f"{projs[slug]['package']}#{t}" in unc)
-        print(f"UNCACHED: {slug} ({', '.join(ts)}){', runs natively' if slug in native else ''}: {why}", file=sys.stderr)
-    return 0
-
-
-# ------------------------------------------------------------------------------------------------ clean-checkout write boundary
-# The correctness boundary is CI's clean checkout: keys cover git-visible files, so a run may only WRITE the shared cache when
-# the tree holds nothing else.  Any untracked or git-ignored file outside tt-cache's own dirs (.turboturbo, .turbo, node_modules that
-# tt-cache's pnpm install owns) and the build's declared outputs disables cache writes for that run (reads stay on).  Locally: warning.
-CLEAN_SHOW = 10
-RESTORE_STATE = ("project.assets.json", "project.nuget.cache", "*.nuget.dgspec.json", "*.nuget.g.props", "*.nuget.g.targets")
-
-
-def unclean_paths(root: Path, outputs: list[str]) -> list[str] | None:
-    """untracked + git-ignored paths (git status --ignored, files listed one by one) outside tt-cache's dirs and the declared outputs;
-    None when git cannot tell (then the tree is NOT known to be clean)"""
-    try:
-        r = subprocess.run(["git", "-C", str(root), "status", "--porcelain=v1", "-z", "--ignored=traditional", "--untracked-files=all",
-                            "--", ".", f":(exclude){GEN_DIR}", ":(exclude,glob)**/node_modules/**", ":(exclude,glob)**/.turbo/**"],
-                           capture_output=True, timeout=120, env={k: v for k, v in os.environ.items() if not k.startswith("GIT_")})
-    except (OSError, subprocess.TimeoutExpired):
-        return None
-    if r.returncode != 0:
-        return None
-    pre = sh(["git", "rev-parse", "--show-prefix"], cwd=root)   # porcelain paths are relative to the git top, outputs to the tt-cache root
-    if pre is None:
-        return None
-    pre = pre.strip()
-    declared = glob_matcher(outputs)
-    res = []
-    for e in r.stdout.decode("utf-8", "replace").split("\0"):
-        if e[:3] not in ("?? ", "!! "):
-            continue
-        rel = e[3:][len(pre):] if e[3:].startswith(pre) else e[3:]
-        if not declared(rel):
-            res.append(rel)
-    return sorted(res)
-
-
-def pnpm_store_in(root: Path) -> str | None:
-    """the resolved pnpm package store (`pnpm store path`, e.g. <root>/.pnpm-store/v10) when it lies inside the checkout, relative
-    to the tt-cache root: the install's own content-addressed state, not a build input. Only that directory is exempt."""
-    out = sh(["pnpm", "store", "path"], cwd=root, timeout=30)
-    if not out or not out.strip():
-        return None
-    try:
-        rel = Path(out.strip().splitlines()[-1]).resolve().relative_to(root.resolve())
-    except ValueError:
-        return None
-    return rel.as_posix() if rel.parts else None
-
-
-def clean_check(root: Path) -> int:
-    """state/clean.json = {"clean": bool, "paths": [first N], "count": n, "writes": bool}; exit 10 when this run must not write"""
-    gen = root / GEN_DIR
-    man = load_json(gen / "manifest.json")
-    projs = (man.get("projects") or {}).values()
-    outs = sorted({g for pr in projs for gs in (pr.get("outputs") or {}).values() for g in gs if not g.startswith("!")}
-                  | {rjoin(d, "obj", n) for pr in projs if pr.get("lang") == "dotnet"         # what tt-cache's own in-place restore
-                     for d in (pr.get("dirs") or [pr.get("dir", ".")]) for n in RESTORE_STATE})    # leaves (a 2nd tt-cache run)
-    store = pnpm_store_in(root) if any(pr.get("lang") == "js" for pr in projs) else None
-    if store:
-        outs.append(store + "/**")
-    wants = os.environ.get("TT_CACHE_WRITE") == "1"
-    if not wants:                                               # a developer build keeps obj/ on purpose: nothing to warn about
-        dev = load_json(gen / LOCAL / "state" / "dev.json")
-        outs += [f"{d}/**" for slug, pr in (man.get("projects") or {}).items() if slug in dev for d in pr.get("intermediates", [])]
-    bad = unclean_paths(root, outs)
-    clean = bad == []
-    (gen / LOCAL / "state").mkdir(parents=True, exist_ok=True)
-    write_if_changed(gen / LOCAL / "state" / "clean.json", jdump({"clean": clean, "count": len(bad or []), "paths": (bad or [])[:CLEAN_SHOW],
-                                                        "wanted": wants, "writes": wants and clean}))
-    if clean:
-        return 0
-    what = ("git could not list the tree" if bad is None else
-            f"{len(bad)} untracked / git-ignored file(s) outside the declared outputs: "
-            + ", ".join(bad[:CLEAN_SHOW]) + (" ..." if len(bad) > CLEAN_SHOW else ""))
-    if wants:
-        print(f"tt-cache: cache WRITES DISABLED for this run (reads stay on): the checkout is not clean: {what}. Keys only cover "
-              f"git-visible files, so only a clean checkout may write the shared cache.", file=sys.stderr)
-        return 10
-    print(f"tt-cache: warning: the checkout is not clean ({what}); a build that reads such a file may differ from what its key says. "
-          f"CI would not write the cache from this tree.", file=sys.stderr)
-    return 0
-
-
-def new_refusals(gen: Path) -> list[str]:
-    """refusals (state/refused/<slug>.<task>) of tasks that were NOT already uncached in this pass - neither at run time
-    (state/uncached.json) nor statically by `tt-cache gen` (manifest `uncached`): only those need a retry, an uncached task hands off
-    run-locally"""
-    unc = set(load_json(gen / LOCAL / "state" / "uncached.json"))
-    man = load_json(gen / "manifest.json")
-    for pr in (man.get("projects") or {}).values():
-        unc |= {f"{pr['package']}#{t}" for t in (pr.get("uncached") or {})}
-    d = gen / LOCAL / "state" / "refused"
-    out = []
-    for n in sorted(os.listdir(d)) if d.is_dir() else []:
-        slug, _, t = n.rpartition(".")
-        if f"@tt-cache/{slug}#{t}" not in unc:
-            out.append(n)
-    return out
-
-
-def group_by_reason(d: dict[str, str]) -> dict[str, list[str]]:
-    out: dict[str, list[str]] = {}
-    for t, why in sorted(d.items()):
-        out.setdefault(why, []).append(t)
-    return out
-
-
 def propagate_uncached(ctx: Ctx, projects: list[Project]):
     """Turbo reruns a `cache:false` task but keeps its HASH, so a cacheable consumer would restore a stale result.  Every
     transitive consumer of an uncached task is therefore uncached too."""
@@ -3192,7 +2621,7 @@ def tt_version() -> str:
 def stage_version() -> str:
     """the staging code (and the secret policy it embeds) is part of every key through state/fp/<slug>.json"""
     code = subprocess.run([str(TT), "stage", "version"], stdout=subprocess.PIPE, text=True, check=True).stdout
-    return sha256_text("\0".join([code, *(x.read_text("utf-8") for x in (DOCINCLUDE_FILE, POLICY_FILE, REDIRECT_PROPS, LOCK_TARGETS))]))[:16]
+    return sha256_text("\0".join([code, *(x.read_text("utf-8") for x in (POLICY_FILE, REDIRECT_PROPS, LOCK_TARGETS))]))[:16]
 
 
 def wrap(p: Project, t: str, v: dict) -> str:
@@ -3211,7 +2640,7 @@ def jdump(o) -> str:
 #   state/fp/<slug>.json      platform + the toolchain AS RESOLVED IN THAT PROJECT'S OWN DIRECTORY (rust-toolchain,
 #                             global.json, .python-version, uv's interpreter choice) + sanitized NuGet.config digest
 #   state/locks/<slug>.slice  js only: the pnpm-lock.yaml entries that package can reach
-#   state/docs/<slug>.json    dotnet only: the XML files its <include> documentation comments read (doc_includes, after the install)
+#   state/docs/<slug>.json    dotnet only: the XML files its <include> documentation comments read (crates/tt-cache-plan/src/includes.rs, after the install)
 _probe_memo: dict = {}
 
 
@@ -3547,11 +2976,8 @@ def main(argv):
             root = Path(a.pop(0))
         elif x == "--check":
             check = True
-        elif x in ("fingerprint", "verify", "taint", "prerun", "new-refusals", "clean-check"):
+        elif x in ("fingerprint", "verify", "prerun"):
             cmd = x
-        elif x in ("recall", "memorize"):
-            cmd = x
-            dry = Path(a.pop(0))
         else:
             print(f"tt-cache gen: unknown argument {x}", file=sys.stderr)
             return 2
@@ -3561,19 +2987,6 @@ def main(argv):
         return 0
     if cmd == "verify":
         return verify(root.resolve())
-    if cmd == "taint":
-        return taint_run(root.resolve())
-    if cmd == "clean-check":
-        return clean_check(root.resolve())
-    if cmd == "new-refusals":
-        for n in new_refusals(root.resolve() / GEN_DIR):
-            print(n)
-        return 0
-    if cmd == "recall":
-        recall(root.resolve(), dry)
-        return taint_run(root.resolve())
-    if cmd == "memorize":
-        return memorize(root.resolve(), dry)
     if cmd == "prerun":                                # tt-cache run, before anything else: the graph is up to date
         if verify(root.resolve()):
             if os.environ.get("TT_CACHE_AUTO_GEN") != "1":

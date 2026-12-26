@@ -2,6 +2,14 @@
 
 One entry per decision, newest first. Each entry says what was decided, why, and what it changes. Superseded entries stay, marked as such.
 
+## 2026-12-26 · The decisions of a run move to Rust
+
+The first of five parts of the fifth step of the Rust program (2026-12-23), which replaces the generator. The crate `tt-cache-plan` decides which tasks of a
+run are not cached, and whether the run may write: secrets in the input trees, outputs that were refused, builds of a developer that are kept, the files
+that .NET documentation comments name, and a checkout that is not clean. It only reads the generated files, so it does not depend on how the generator
+finds the projects. An `<include>` with an XML entity that does not exist now runs uncached. `tt-cache decide` shows the decisions without a run, for the
+tests. The other parts are the checksums of toolchains and lockfiles, `tt-cache verify`, the generator itself, and the hooks of the .NET cache.
+
 ## 2026-12-26 · The staging code moves to Rust
 
 The last part of the fourth step of the Rust program (2026-12-23). The crate `tt-cache-stage` replaces `stage.py`: the generated tasks call the program, and

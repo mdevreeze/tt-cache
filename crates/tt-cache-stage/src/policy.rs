@@ -17,6 +17,8 @@ pub struct Policy {
     pub output_content: Vec<Pattern>,
     /// Packages that nobody can open here, but that somebody has looked at: the checksum, and what it is.
     opaque_allow: BTreeMap<String, String>,
+    /// Names of files that are never in a cache key.
+    never_input: Vec<String>,
 }
 
 /// For text in any encoding that has the ASCII characters.
@@ -55,6 +57,11 @@ impl Policy {
     /// For a name such as `.npmrc`: what makes the file a secret.
     pub fn content_rule(&self, path: &str) -> Option<&Regex> {
         self.content_checked.get(&crate::dir::split(path).1.to_lowercase()).map(|pattern| &pattern.0)
+    }
+
+    pub fn is_never_input(&self, path: &str) -> bool {
+        let name = crate::dir::split(path).1.to_lowercase();
+        self.never_input.contains(&name)
     }
 
     pub fn allows_opaque(&self, digest: &Digest) -> bool {

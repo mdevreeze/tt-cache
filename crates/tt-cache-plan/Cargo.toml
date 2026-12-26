@@ -1,0 +1,20 @@
+[package]
+name = "tt-cache-plan"
+description = "What a run may cache: which tasks run uncached, and whether the run may write."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+regex = "1"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+tt-cache-run = { path = "../tt-cache-run" }
+tt-cache-stage = { path = "../tt-cache-stage" }
+
+[dev-dependencies]
+tempfile = "3"

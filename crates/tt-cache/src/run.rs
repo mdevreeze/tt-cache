@@ -16,6 +16,7 @@ use tokio::{
     signal::unix::{SignalKind, signal},
     task::JoinHandle,
 };
+use tt_cache_plan::Decisions;
 use tt_cache_run::{Folder, Scripts, Turbo, Vars};
 use tt_cache_stage::{Checkout, Error};
 
@@ -230,10 +231,8 @@ impl Run<'_> {
     /// After the installs, because an install script can leave files that no task may read or that make the checkout unclean.
     async fn decide(&mut self) -> Result<(), Failed> {
         self.folder.mark("tt-cache: taint + clean-checkout checks");
-        if !self.scripts.find_uncached(&self.vars).await {
-            return Err(Failed::silently(2));
-        }
-        if !self.scripts.checkout_may_write(&self.vars).await.ok_or(Failed::silently(2))? {
+        let may_write = self.plan(|decisions| decisions.find_uncached().and_then(|()| decisions.may_write())).await;
+        if !may_write.map_err(|why| Failed(2, why))? {
             self.vars.set("TT_CACHE_WRITE", "0");
         }
         Ok(())
@@ -311,7 +310,8 @@ impl Run<'_> {
             eprintln!("tt-cache: turbo --dry failed: remembered refusals not applied (a refusal costs a retry)");
             return Ok(());
         }
-        if self.scripts.recall_refusals(&self.vars, &self.turbo.plan_file()).await { Ok(()) } else { Err(refusal_check_failed()) }
+        let plan = self.turbo.plan_file();
+        self.plan(move |decisions| decisions.recall_refusals(&plan)).await.map_err(refusal_check_failed)
     }
 
     /// Turborepo has one time limit for all its downloads. It follows from the largest one that this run needs.
@@ -341,8 +341,11 @@ impl Run<'_> {
         self.folder.mark("tt-cache: turbo run");
         let (mut code, refused) = self.pass().await?;
         self.folder.mark("tt-cache: artifact check");
-        if refused && self.turbo.plan(&self.vars, PLAN_LIMIT).await && !self.scripts.remember_refusals(&self.vars, &self.turbo.plan_file()).await {
-            eprintln!("tt-cache: could not record the refusals");
+        if refused && self.turbo.plan(&self.vars, PLAN_LIMIT).await {
+            let plan = self.turbo.plan_file();
+            if let Err(why) = self.plan(move |decisions| decisions.remember_refusals(&plan)).await {
+                eprintln!("tt-cache: could not record the refusals: {why}");
+            }
         }
         let mut check = self.check_outputs().await;
         if check == INVALID {
@@ -351,7 +354,7 @@ impl Run<'_> {
                 self.turbo.rebuild(&self.vars, id).await;
             }
             if fs::read_dir(self.folder.state().join("refused")).is_ok_and(|mut refused| refused.next().is_some()) {
-                self.scripts.find_uncached(&self.vars).await;
+                self.plan(Decisions::find_uncached).await.map_err(refusal_check_failed)?;
             }
             code = self.pass().await?.0;
             check = self.check_outputs().await;
@@ -366,13 +369,11 @@ impl Run<'_> {
     /// was handed to those. Returns the exit code, and whether that happened.
     async fn pass(&self) -> Result<(u8, bool), Failed> {
         let code = self.turbo.run(&self.vars).await;
-        if !self.scripts.has_new_refusals(&self.vars).await {
+        if !self.plan(|decisions| Ok(decisions.has_new_refusals())).await.map_err(refusal_check_failed)? {
             return Ok((code, false));
         }
         eprintln!("tt-cache: re-running refused tasks uncached");
-        if !self.scripts.find_uncached(&self.vars).await {
-            return Err(refusal_check_failed());
-        }
+        self.plan(Decisions::find_uncached).await.map_err(refusal_check_failed)?;
         Ok((self.turbo.run(&self.vars).await, true))
     }
 
@@ -383,6 +384,12 @@ impl Run<'_> {
         };
         let publish = self.publish;
         self.staging(move |checkout| tt_cache_stage::check_report(checkout, &report, publish).map(|fine| if fine { 0 } else { INVALID })).await
+    }
+
+    /// A step that decides what this run may cache. It reads many files.
+    async fn plan<T: Send + 'static>(&self, step: impl FnOnce(&Decisions) -> Result<T, String> + Send + 'static) -> Result<T, String> {
+        let decisions = Decisions::of(self.folder.checkout(), self.vars.clone());
+        tokio::task::spawn_blocking(move || step(&decisions)).await.unwrap_or_else(|error| Err(error.to_string()))
     }
 
     /// A step that works on the files of the checkout. Returns the exit code.
@@ -463,8 +470,8 @@ impl Run<'_> {
     }
 }
 
-fn refusal_check_failed() -> Failed {
-    Failed(1, "refusal check failed".to_owned())
+fn refusal_check_failed(why: String) -> Failed {
+    Failed(1, format!("refusal check failed: {why}"))
 }
 
 fn show(log: &Path) {

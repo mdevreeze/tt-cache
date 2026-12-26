@@ -3,7 +3,6 @@
 
 Blockers 1-4 each have their own class; the rest cover findings 5-12.  Tests that need the fixture copy it (without build
 products) into a temp dir, so nothing in the repo is touched."""
-import codecs
 import contextlib
 import fcntl
 import hashlib
@@ -134,6 +133,11 @@ def fixture_copy():
 
 def gen_cli(root, *a, env=None):
     return run(sys.executable, "-I", str(REPO / "tt-gen" / "gen.py"), "--root", str(root), *a, env=env)
+
+
+def decide(root, env=None):
+    """what a run would decide about this checkout: the uncached tasks, and whether it may write (exit code 10: not)"""
+    return run(str(PROGRAM), "decide", cwd=root, env=dict(env or os.environ, TT_CACHE_HOME=str(REPO)))
 
 
 class Findings4to12(unittest.TestCase):
@@ -743,7 +747,7 @@ class B2_PolicyAtRunTime(unittest.TestCase):
             "Lib/C.cs": "class C{}", "config/a.txt": "a",
             "App/App.csproj": proj % '<ItemGroup><ProjectReference Include="../Lib/Lib.csproj" /></ItemGroup>', "App/D.cs": "class D{}"})
         before = gen_into(self, r)
-        taint = lambda: (self.assertEqual(gen_cli(r, "taint").returncode, 0),
+        taint = lambda: (self.assertEqual(decide(r).returncode, 0),
                          json.loads((r / ".turboturbo/local/node_modules/state/uncached.json").read_text())
                          if (r / ".turboturbo/local/node_modules/state/uncached.json").exists() else {})[1]
         write_tree(r, {".env.example": "A=", "Lib/credentials.ts": "x", "config/.npmrc": "registry=https://r.example/\n"})
@@ -846,10 +850,11 @@ class B7_BenchWithoutRemote(unittest.TestCase):
 CSPROJ = ('<Project Sdk="Microsoft.NET.Sdk"><PropertyGroup><TargetFramework>net9.0</TargetFramework>%s</PropertyGroup>%s</Project>')
 BIN = REPO / "bin" / "tt-cache"
 PROGRAM = REPO / "crates/target/release/tt-cache"
+CI_VARS = ("CI", "TF_BUILD", "GITHUB_ACTIONS", "JENKINS_URL", "TEAMCITY_VERSION")
 
 
-def uncached_after_taint(case, r):
-    res = gen_cli(r, "taint")
+def uncached_after_decide(case, r):
+    res = decide(r)
     case.assertEqual(res.returncode, 0, res.stderr)
     f = r / ".turboturbo/local/node_modules/state/uncached.json"
     return (json.loads(f.read_text()) if f.exists() else {}), res.stderr
@@ -924,7 +929,7 @@ class R5_4_SecretPolicyAndOutputContent(unittest.TestCase):
             "a": {"lang": "py", "dir": "a", "package": "@tt-cache/a", "tasks": ["build"], "closure": [], "links": [], "sharedInputs": []},
             "b": {"lang": "py", "dir": "b", "package": "@tt-cache/b", "tasks": ["build"], "closure": ["a"], "links": [], "sharedInputs": []}}}),
             ".turboturbo/turbo.json": '{"tasks":{"@tt-cache/a#build":{},"@tt-cache/b#build":{}}}', ".turboturbo/local/node_modules/state/refused/a.build": "key inside\n"})
-        unc, _ = uncached_after_taint(self, r)
+        unc, _ = uncached_after_decide(self, r)
         self.assertEqual(sorted(unc), ["@tt-cache/a#build", "@tt-cache/b#build"])
         self.assertIn("key inside", unc["@tt-cache/a#build"])
 
@@ -2192,36 +2197,13 @@ class P3_RefusalMemoryAndSummary(unittest.TestCase):
         """A tracked appsettings.json holds a PEM key and is copied into bin, so each capture is refused."""
         r = temp_repo(self, {".turboturbo/manifest.json": json.dumps(self.MAN), ".turboturbo/turbo.json": self.TJ,
                              "a/appsettings.json": '{"Pem": "-----BEGIN RSA PRIVATE KEY-----\\nMII\\n"}', "b/x.cs": ""})
-        unc, _ = uncached_after_taint(self, r)
+        unc, _ = uncached_after_decide(self, r)
         self.assertEqual(sorted(unc), ["@tt-cache/a#build", "@tt-cache/b#build", "@tt-cache/b#test"])
         self.assertIn("a/appsettings.json", unc["@tt-cache/a#build"])
         (r / "a/appsettings.json").write_text('{"Pem": "none"}')
         (r / "a/notes.cs").write_text('// -----BEGIN RSA PRIVATE KEY----- in source is not a copied config file')
-        unc, _ = uncached_after_taint(self, r)
+        unc, _ = uncached_after_decide(self, r)
         self.assertEqual(unc, {})
-
-    def test_a_refusal_is_remembered_by_the_tasks_own_input_hash(self):
-        r = temp_repo(self, {".turboturbo/manifest.json": json.dumps(self.MAN), ".turboturbo/turbo.json": self.TJ, "a/x.cs": ""})
-        st = r / ".turboturbo/local/node_modules/state"
-        dry = r / "dry.json"
-
-        def write_dry(a_inputs):
-            dry.write_text(json.dumps({"tasks": [
-                {"taskId": "@tt-cache/a#build", "inputs": a_inputs, "hashOfExternalDependencies": "e"},
-                {"taskId": "@tt-cache/b#build", "inputs": {"b/x.cs": "1"}, "hashOfExternalDependencies": "e"}]}))
-        write_dry({"a/x.cs": "1"})
-        (st / "refused").mkdir(parents=True)
-        (st / "refused/a.build").write_text("a/bin/appsettings.json contains credentials\n")
-        self.assertEqual(gen_cli(r, "memorize", str(dry)).returncode, 0)
-        shutil.rmtree(st / "refused")                                  # the next tt-cache run starts without this run's refusals
-        res = gen_cli(r, "recall", str(dry))
-        self.assertEqual(res.returncode, 0, res.stderr)
-        unc = json.loads((st / "uncached.json").read_text())
-        self.assertEqual(sorted(unc), ["@tt-cache/a#build", "@tt-cache/b#build", "@tt-cache/b#test"], "known before Turbo, consumers included")
-        self.assertIn("earlier run with the same inputs", unc["@tt-cache/a#build"])
-        write_dry({"a/x.cs": "2"})                                     # its own inputs changed: forgotten (maybe fixed)
-        gen_cli(r, "recall", str(dry))
-        self.assertFalse((st / "uncached.json").exists())
 
     def test_e2e_a_new_refusal_retries_once_then_is_remembered_and_runs_in_one_pass(self):
         root = fixture_repo(self, prefix="tt-p3-")
@@ -2358,7 +2340,7 @@ class PublicEnv(unittest.TestCase):
     @unittest.skipUnless(shutil.which("pnpm"), "no pnpm")
     def test_it_is_cached_and_keyed_by_content_and_a_credential_added_later_makes_it_uncached(self):
         def taint(r):
-            self.assertEqual(gen_cli(r, "taint").returncode, 0)
+            self.assertEqual(decide(r).returncode, 0)
             f = r / ".turboturbo/local/node_modules/state/uncached.json"
             return json.loads(f.read_text()) if f.exists() else {}
 
@@ -2443,7 +2425,7 @@ class P3_DotnetOverridesAndSolution(unittest.TestCase):
         self.assertIn("!$TURBO_ROOT$/../Svc/server.key", tj["tasks"]["@tt-cache/dotnet-svc#build"]["inputs"])
         pj = json.loads(files["pkgs/dotnet-svc.tests/package.json"])["tt"]
         self.assertEqual(pj["secretSources"]["build"], ["Svc/server.key"], "a consumer may copy it too")
-        unc, _ = uncached_after_taint(self, r)
+        unc, _ = uncached_after_decide(self, r)
         self.assertNotIn("@tt-cache/dotnet-svc#build", unc, "an overridden key file is allowed")
         self.assertTrue(any("OVERRIDE: dotnet-svc secrets=exclude" in x for x in gen_report(r)))
 
@@ -2461,7 +2443,7 @@ class P3_DotnetOverridesAndSolution(unittest.TestCase):
                 self.assertNotIn(bad, json.loads(files["manifest.json"])["secretFiles"], "never excluded, never keyed")
                 self.assertTrue(any(bad in w and "no pure key file" in w for w in ctx.warnings), ctx.warnings)
                 gen_into(self, r)
-                unc, err = uncached_after_taint(self, r)
+                unc, err = uncached_after_decide(self, r)
                 self.assertIn(bad, unc.get("@tt-cache/dotnet-svc#build", ""), "visible reason")
                 self.assertIn("@tt-cache/dotnet-svc.tests#build", unc, "its consumers follow")
         self.assertTrue(gen.is_key_file("a/localhost.key") and gen.is_key_file("a/x.p12"))
@@ -2935,20 +2917,6 @@ class R_OldNames(unittest.TestCase):
             self.assertEqual(gen.written_by_tt("pkgs/js-gone/package.json", data, {}), ours, name)
 
 
-class F9_StaticUncachedNeedsNoRetry(unittest.TestCase):
-    def test_a_refusal_of_a_statically_uncached_task_is_no_new_refusal(self):
-        with tempfile.TemporaryDirectory() as td:
-            g = Path(td)
-            (g / "local/node_modules/state" / "refused").mkdir(parents=True)
-            (g / "manifest.json").write_text(json.dumps({"projects": {
-                "s": {"package": "@tt-cache/s", "uncached": {"build": "no packages.lock.json"}}, "c": {"package": "@tt-cache/c"},
-                "r": {"package": "@tt-cache/r"}}}))
-            (g / "local/node_modules/state" / "uncached.json").write_text(json.dumps({"@tt-cache/r#build": "tainted"}))
-            for n in ("s.build", "c.build", "r.build"):
-                (g / "local/node_modules/state" / "refused" / n).write_text("why")
-            self.assertEqual(gen.new_refusals(g), ["c.build"])
-
-
 @unittest.skipUnless(shutil.which("dotnet"), "no dotnet")
 class F5_OutOfTreeCompileItems(unittest.TestCase):
     def repo(self, include):
@@ -2973,47 +2941,6 @@ class G_ExtMembershipIgnoresIgnoredFiles(unittest.TestCase):
         self.assertEqual(gen.ext_membership(r, {"Shared": [".cs", ".json"]}), h)
         write_tree(r, {"Shared/b.cs": "y"})                                  # a new untracked source still counts
         self.assertNotEqual(gen.ext_membership(r, {"Shared": [".cs", ".json"]}), h)
-
-
-# ------------------------------------------------------------------------------------------ redesign: clean-CI write boundary
-class D1_CleanCheckoutWriteBoundary(unittest.TestCase):
-    def repo(self):
-        r = temp_repo(self, {".gitignore": "dist/\nbin/\nnode_modules/\n", "src/a.cs": "x", ".turboturbo/manifest.json": json.dumps(
-            {"projects": {"a": {"package": "@tt-cache/a", "tasks": ["build"], "outputs": {"build": ["src/bin/Release/net10.0/**"]}}}})})
-        run("git", "rm", "-q", "--cached", ".turboturbo/manifest.json", cwd=r)
-        write_tree(r, {"src/bin/Release/net10.0/a.dll": "out", "src/node_modules/x/i.js": "", ".turboturbo/local/node_modules/state/x": ""})
-        return r
-
-    def check(self, r, write):
-        env = {k: v for k, v in os.environ.items() if k != "TT_CACHE_WRITE"}
-        if write:
-            env["TT_CACHE_WRITE"] = "1"
-        res = run(sys.executable, "-I", str(REPO / "tt-gen" / "gen.py"), "--root", str(r), "clean-check", env=env)
-        return res, json.loads((r / ".turboturbo/local/node_modules/state/clean.json").read_text())
-
-    def test_a_clean_tree_keeps_writes_on(self):
-        res, cl = self.check(self.repo(), True)
-        self.assertEqual(res.returncode, 0, res.stderr)
-        self.assertEqual((cl["clean"], cl["writes"]), (True, True), "declared outputs, node_modules and .turboturbo are tt-cache's")
-
-    def test_an_untracked_or_ignored_input_file_disables_ci_writes(self):
-        for f in ("src/new.cs", "src/dist/gen.js"):                       # untracked / git-ignored
-            with self.subTest(f=f):
-                r = self.repo()
-                write_tree(r, {f: "x"})
-                res, cl = self.check(r, True)
-                self.assertEqual(res.returncode, 10, res.stderr)
-                self.assertEqual((cl["clean"], cl["writes"], cl["paths"]), (False, False, [f]))
-                self.assertIn("cache WRITES DISABLED", res.stderr)
-                self.assertIn(f, res.stderr)
-
-    def test_locally_it_only_warns(self):
-        r = self.repo()
-        write_tree(r, {"src/dist/gen.js": "x"})
-        res, cl = self.check(r, False)
-        self.assertEqual(res.returncode, 0)
-        self.assertIn("warning: the checkout is not clean", res.stderr)
-        self.assertFalse(cl["writes"])
 
 
 # ------------------------------------------------------------------------------------------ review round 6 (2026-12-10)
@@ -3047,7 +2974,7 @@ class R6_2_ChecksAfterTheWorkspaceInstall(unittest.TestCase):
     def test_what_an_install_script_leaves_counts_for_this_run(self):
         """the workspace install drops a .env into a project: its tasks run uncached and the run may not write"""
         r = js_repo(self, {}, {".gitignore": "node_modules/\ndist/\n.env\n"})
-        env = {k: v for k, v in tt_env().items() if k not in gen.CI_VARS}
+        env = {k: v for k, v in tt_env().items() if k not in CI_VARS}
         env.update(TT_CACHE_WRITE="1", TT_CACHE_PNPM_VERSION="10.0.0")
         res = gen_cli(r, env=env)
         self.assertEqual(res.returncode, 0, res.stderr)
@@ -3073,58 +3000,8 @@ class R6_2_ChecksAfterTheWorkspaceInstall(unittest.TestCase):
             {"projects": {"a": {"package": "@tt-cache/a", "lang": "js", "dir": "src", "tasks": ["build"], "sharedInputs": [],
                                 "outputs": {"build": []}}}}), ".turboturbo/turbo.json": json.dumps({"tasks": {"@tt-cache/a#build": {}}})})
         write_tree(r, {"src/.env.production": "API=1"})                  # what a postinstall script might drop
-        res = run(sys.executable, "-I", str(REPO / "tt-gen" / "gen.py"), "--root", str(r), "clean-check",
-                  env=dict(os.environ, TT_CACHE_WRITE="1"))
-        self.assertEqual(res.returncode, 10, res.stderr)
-        self.assertEqual(gen_cli(r, "taint").returncode, 0)
+        self.assertEqual(decide(r, env=dict(os.environ, TT_CACHE_WRITE="1")).returncode, 10)
         self.assertIn("@tt-cache/a#build", json.loads((r / ".turboturbo/local/node_modules/state/uncached.json").read_text()))
-
-
-class R6_3_NestedRootCleanCheck(unittest.TestCase):
-    def test_paths_are_relative_to_the_tt_root(self):
-        top = temp_repo(self, {".gitignore": "dist/\n", "app/src/a.js": "x", "app/.turboturbo/manifest.json": json.dumps(
-            {"projects": {"a": {"package": "@tt-cache/a", "tasks": ["build"], "outputs": {"build": ["dist/**"]}}}})})
-        r = top / "app"
-        write_tree(r, {"dist/output.js": "out"})
-        self.assertEqual(gen.unclean_paths(r, ["dist/**"]), [])
-        write_tree(r, {"src/new.js": "x"})
-        self.assertEqual(gen.unclean_paths(r, ["dist/**"]), ["src/new.js"])
-
-
-class R6_4_SecondRunKeepsWrites(unittest.TestCase):
-    def test_restore_intermediates_of_tts_own_restore_do_not_make_the_tree_unclean(self):
-        r = temp_repo(self, {".gitignore": "obj/\nbin/\n", "Svc/C.cs": "x", ".turboturbo/manifest.json": json.dumps(
-            {"projects": {"svc": {"package": "@tt-cache/svc", "lang": "dotnet", "dir": "Svc", "tasks": ["build"],
-                                  "outputs": {"build": ["Svc/bin/Release/**"]}}}})})
-        write_tree(r, {f"Svc/obj/{n}": "{}" for n in ("project.assets.json", "project.nuget.cache", "Svc.csproj.nuget.dgspec.json",
-                                                     "Svc.csproj.nuget.g.props", "Svc.csproj.nuget.g.targets")})
-        res = run(sys.executable, "-I", str(REPO / "tt-gen" / "gen.py"), "--root", str(r), "clean-check",
-                  env=dict(os.environ, TT_CACHE_WRITE="1"))
-        self.assertEqual(res.returncode, 0, res.stderr)
-        write_tree(r, {"Svc/obj/Release/Other.cs": "x"})                # anything else in obj/ still counts
-        res = run(sys.executable, "-I", str(REPO / "tt-gen" / "gen.py"), "--root", str(r), "clean-check",
-                  env=dict(os.environ, TT_CACHE_WRITE="1"))
-        self.assertEqual(res.returncode, 10, res.stderr)
-        self.assertIn("Svc/obj/Release/Other.cs", res.stderr)
-
-
-class R7_ReviewShouldFixes(unittest.TestCase):
-    def test_a_repo_local_pnpm_store_is_exempt_but_other_ignored_files_are_not(self):
-        r = temp_repo(self, {".gitignore": ".pnpm-store/\nscratch/\n", "pnpm-workspace.yaml": "packages: ['web']\nstoreDir: .pnpm-store\n",
-                             "web/package.json": '{"name":"web"}', ".turboturbo/manifest.json": json.dumps(
-            {"projects": {"web": {"package": "@tt-cache/web", "lang": "js", "dir": "web", "tasks": ["build"],
-                                  "outputs": {"build": ["web/dist/**"]}}}})})
-        store = run("pnpm", "store", "path", cwd=r).stdout.strip()
-        self.assertTrue(store.startswith(str(r)), store)
-        write_tree(r, {str(Path(store).relative_to(r) / "files/00/abc"): "x"})
-        res = run(sys.executable, "-I", str(REPO / "tt-gen" / "gen.py"), "--root", str(r), "clean-check",
-                  env=dict(os.environ, TT_CACHE_WRITE="1"))
-        self.assertEqual(res.returncode, 0, res.stderr)
-        write_tree(r, {"scratch/note.txt": "x"})
-        res = run(sys.executable, "-I", str(REPO / "tt-gen" / "gen.py"), "--root", str(r), "clean-check",
-                  env=dict(os.environ, TT_CACHE_WRITE="1"))
-        self.assertEqual(res.returncode, 10, res.stderr)
-        self.assertIn("scratch/note.txt", res.stderr)
 
 
 class R6_6_KeyFileAllowlist(unittest.TestCase):
@@ -4522,16 +4399,6 @@ class P5_LedgerIdentity(unittest.TestCase):
         self.assertTrue((self.t.root / "p/dist/p.js").exists())
 
 
-class P5_GlobMatcher(unittest.TestCase):
-    def test_same_answers_as_matching_every_glob(self):
-        globs = ["src/A/bin/Release/net10.0/**", "src/A/obj/project.assets.json", "**/dist/**", "x/*/out/**", "top.txt", "a/**/b.c"]
-        m = gen.glob_matcher(globs)
-        for rel in ["src/A/bin/Release/net10.0/A.dll", "src/A/bin/Release/net9.0/A.dll", "src/A/obj/project.assets.json",
-                    "src/A/obj/x.json", "q/dist/z.js", "dist/a", "x/y/out/f", "x/out/f", "top.txt", "top.txtx", "a/b.c", "a/q/r/b.c",
-                    "src/B/bin/Release/net10.0/B.dll"]:
-            self.assertEqual(m(rel), any(gen.glob_re(g).fullmatch(rel) for g in globs), rel)
-
-
 # ------------------------------------------------------------------------------------------------ phase 5: Umbraco findings
 CFG_SLN = SLN + (
     'Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "Tool", "Tool\\Tool.csproj", "{55555555-5555-5555-5555-555555555555}"\nEndProject\n'
@@ -4722,13 +4589,13 @@ class P5_IncludeResolution(unittest.TestCase):
         gen_into(self, r)
         man = json.loads((r / ".turboturbo/manifest.json").read_text())
         self.assertFalse(man["projects"]["dotnet-app"]["unresolvedInclude"])
-        unc, _ = uncached_after_taint(self, r)
+        unc, _ = uncached_after_decide(self, r)
         self.assertNotIn("@tt-cache/dotnet-app#build", unc, "web/.env is no input of App")
         # the project DOES include it: still refused
         files["App/App.csproj"] = proj.replace("<S>", "<Cfg>../web/.env</Cfg><S>")
         r = temp_repo(self, files)
         gen_into(self, r)
-        unc, _ = uncached_after_taint(self, r)
+        unc, _ = uncached_after_decide(self, r)
         self.assertIn("web/.env", unc.get("@tt-cache/dotnet-app#build", ""))
 
 
@@ -4846,7 +4713,7 @@ class P5b_TargetTimeProperties(unittest.TestCase):
         gen_into(self, r)
         man = json.loads((r / ".turboturbo/manifest.json").read_text())
         self.assertTrue(man["projects"]["dotnet-app"]["unresolvedInclude"])
-        unc, _ = uncached_after_taint(self, r)
+        unc, _ = uncached_after_decide(self, r)
         self.assertIn("web/.env", unc.get("@tt-cache/dotnet-app#build", ""))
         # the target only uses a property it does not change: web/.env is no input
         files["App/App.csproj"] = proj % (self.RESET % '<ItemGroup><None Include="$(S)" /></ItemGroup>')
@@ -4854,7 +4721,7 @@ class P5b_TargetTimeProperties(unittest.TestCase):
         gen_into(self, r)
         man = json.loads((r / ".turboturbo/manifest.json").read_text())
         self.assertFalse(man["projects"]["dotnet-app"]["unresolvedInclude"])
-        unc, _ = uncached_after_taint(self, r)
+        unc, _ = uncached_after_decide(self, r)
         self.assertNotIn("@tt-cache/dotnet-app#build", unc)
 
 
@@ -5186,17 +5053,6 @@ class P6_TrackedCompilerOutputs(unittest.TestCase):
         self.assertEqual(r.returncode, 0, r.stderr)
         return r.stdout.strip()
 
-    def test_marked_for_every_local_run_and_never_in_ci(self):
-        f = self.t.gen / "local/node_modules/state/protect-tracked"
-        for env in ({}, {"TT_CACHE_DEV": "0"}, {"TT_CACHE_OFF": "1"}, {"TT_CACHE_DNCACHE": "0"}, {"TT_CACHE_WRITE": "1"}):
-            gen.mark_protected(self.t.gen, env)
-            self.assertTrue(self.dn.protects(self.t.gen), env)
-        for env in ({"CI": "true"}, {"TF_BUILD": "True", "SYSTEM_PULLREQUEST_ISFORK": "True"}, {"GITHUB_ACTIONS": "true"}, {"TT_CACHE_VERIFY_COPY": "1"}):
-            f.write_text("")
-            gen.mark_protected(self.t.gen, env)
-            self.assertFalse(self.dn.protects(self.t.gen), env)
-        self.assertIn('TT_CACHE_VERIFY_COPY="1"', (REPO / "tt-gen/verify.py").read_text(), "every file of verify's copy is in a new index")
-
     def test_the_tracked_files_include_the_whole_repository_and_submodules(self):
         sub = self.t.root.parent / f"{self.t.root.name}-sub"
         self.addCleanup(shutil.rmtree, sub, True)
@@ -5223,7 +5079,7 @@ class P6_TrackedCompilerOutputs(unittest.TestCase):
                 self.assertNotIn("<_TtDncTracked>", Path(t).read_text())
             else:
                 self.assertEqual(t, "", "CI: as before")
-        gen.mark_protected(self.t.gen, {})
+        (self.t.gen / "local/node_modules/state/protect-tracked").write_text("")
         for a, env in off:
             t = Path(self.prepare(*a, **env)).read_text()
             self.assertRegex(t, "<_TtDncOff>.+</_TtDncOff>")
@@ -5233,7 +5089,7 @@ class P6_TrackedCompilerOutputs(unittest.TestCase):
         self.assertIn("<_TtDncOff></_TtDncOff>", Path(self.prepare()).read_text())
 
     def test_without_the_sdk_the_plain_check_is_used_and_it_refuses_when_git_fails(self):
-        gen.mark_protected(self.t.gen, {})
+        (self.t.gen / "local/node_modules/state/protect-tracked").write_text("")
         with tempfile.TemporaryDirectory(prefix="tt-p6-") as td:
             os.symlink(shutil.which("git"), Path(td) / "git")
             hook = Path(self.prepare(PATH=td))
@@ -5247,7 +5103,7 @@ class P6_TrackedCompilerOutputs(unittest.TestCase):
 
     @unittest.skipUnless(shutil.which("dotnet"), "no dotnet")
     def test_without_the_task_the_check_runs_inside_a_copy_of_the_sdks_core_compile(self):
-        gen.mark_protected(self.t.gen, {})
+        (self.t.gen / "local/node_modules/state/protect-tracked").write_text("")
         hook = Path(self.prepare(XDG_CACHE_HOME="/dev/null"))
         self.assertTrue(hook.name.startswith("protect-tracked."), hook)
         before = hook.with_suffix(".before.targets")
@@ -5542,38 +5398,15 @@ class P6_DeveloperMode(unittest.TestCase):
         self.assertEqual(tables, ["PathArgs", "KnownGenerators", "Implicit", "EmbeddedSource"])
         self.assertNotRegex(src, r"(?:PathArgs|KnownGenerators|Implicit)\.(?!Contains\()")
 
-    # ---- the decision (gen.py)
-    def test_never_in_ci_or_without_the_cache_or_when_switched_off(self):
-        self.assertTrue(gen.dev_allowed({}))
-        self.assertTrue(gen.dev_allowed({"CI": "false", "TT_CACHE_WRITE": "1", "TT_CACHE_DEV": "1"}), "a developer shell is never the writer")
-        for env in ({"CI": "true"}, {"CI": "1"}, {"TF_BUILD": "True"}, {"TF_BUILD": "True", "SYSTEM_PULLREQUEST_ISFORK": "True"},
-                    {"GITHUB_ACTIONS": "true", "TT_CACHE_DEV": "1"}, {"JENKINS_URL": "http://j"}, {"TT_CACHE_OFF": "1"}, {"TT_CACHE_DEV": "0"}):
-            self.assertFalse(gen.dev_allowed(env), env)
-
-    def test_what_counts_as_an_existing_build(self):
-        t = Tree({})
-        self.addCleanup(t.close)
-        pr = {"intermediates": ["A/obj/Release/net10.0"], "outputs": {"build": ["A/bin/Release/net10.0/**"]}}
-        self.assertFalse(gen.existing_build(t.root, pr, {}))
-        t.w("A/obj/project.assets.json")
-        t.w("A/obj/Debug/net10.0/A.dll")
-        self.assertFalse(gen.existing_build(t.root, pr, {}), "a restore or another configuration is no Release build")
-        f = t.w("A/bin/Release/net10.0/A.dll")
-        st = f.stat()
-        mine = {"A/bin/Release/net10.0/A.dll": {"ino": st.st_ino, "size": st.st_size, "mtime_ns": st.st_mtime_ns}}
-        self.assertFalse(gen.existing_build(t.root, pr, mine), "outputs tt-cache placed from its artifact are not a build")
-        self.assertTrue(gen.existing_build(t.root, pr, {}), "a plain build whose obj/ was deleted")
-        f.unlink()
-        t.w("A/obj/Release/net10.0/A.dll")
-        self.assertTrue(gen.existing_build(t.root, pr, mine))
-
+    # ---- the decision (crates/tt-cache-plan)
     def taint(self, r, **env):
-        e = {k: v for k, v in os.environ.items() if k not in (*gen.CI_VARS, "TT_CACHE_DEV", "TT_CACHE_OFF", "TT_CACHE_WRITE")}
+        e = {k: v for k, v in os.environ.items() if k not in (*CI_VARS, "TT_CACHE_DEV", "TT_CACHE_OFF", "TT_CACHE_WRITE")}
         (r / ".turboturbo/local/node_modules/state/dev.json").unlink(missing_ok=True)
-        res = gen_cli(r, "taint", env=dict(e, **env))
+        res = decide(r, env=dict(e, **env))
         self.assertEqual(res.returncode, 0, res.stderr)
         s = r / ".turboturbo/local/node_modules/state"
-        return gen.load_json(s / "dev.json"), gen.load_json(s / "uncached.json"), gen.load_json(s / "run.turbo.json").get("tasks", {}), res.stderr
+        load = lambda name: json.loads((s / name).read_text()) if (s / name).exists() else {}
+        return load("dev.json"), load("uncached.json"), load("run.turbo.json").get("tasks", {}), res.stderr
 
     def solution(self):
         r = P3_DotnetOverridesAndSolution.repo(self, '[dotnet]\nsolution = "All.sln"\n\n[[override]]\nproject = "Svc"\nsecrets = "exclude"\n')
@@ -5603,34 +5436,10 @@ class P6_DeveloperMode(unittest.TestCase):
         self.assertIn("Svc/.env", unc["@tt-cache/dotnet-sln-all#build"])
         self.assertIn("developer mode", unc["@tt-cache/dotnet-sln-all#build"])
 
-    def test_the_decision_holds_for_the_whole_run(self):
-        r, man = self.solution()
-        self.assertEqual(self.taint(r)[0], {})
-        write_tree(r, {"Svc/obj/Release/net9.0/Svc.dll": "x"})              # this run's own first pass
-        self.assertEqual(gen.dev_builds(r, man["projects"]), {})
-        self.assertIn('TT_CACHE_DEV="0"', (REPO / "tt-gen/verify.py").read_text(), "verify needs a cached result")
-
-    def test_a_tree_stamped_by_a_plain_build(self):
-        r, man = self.solution()
-        run("git", "-c", "user.name=t", "-c", "user.email=t@example.invalid", "commit", "-qm", "x", cwd=r)
-        head = run("git", "rev-parse", "HEAD", cwd=r).stdout.strip()
-        self.assertEqual(len(head), 40)
-        line = '[assembly: System.Reflection.AssemblyInformationalVersionAttribute("1.0.0%s")]\n'
-        pr = man["projects"]["dotnet-sln-all"]
-        for sha, want in ((head, True), ("0" * 40, False), (None, False)):
-            write_tree(r, {f"{p}/obj/Release/net9.0/{p}.AssemblyInfo.cs": line % (f"+{sha}" if sha else "") for p in ("Svc", "Svc.Tests")})
-            self.assertIs(gen.stamped_with_head(r, pr), want, sha)
-
-    def test_kept_obj_dirs_are_no_unclean_checkout_for_a_reader_and_still_are_for_a_writer(self):
-        r, man = self.solution()
-        write_tree(r, {".gitignore": "bin/\nobj/\n.turboturbo/\n", "Svc/obj/Release/net9.0/Svc.dll": "x"})
-        run("git", "add", ".gitignore", cwd=r)
-        env = {k: v for k, v in os.environ.items() if k not in gen.CI_VARS + ("TT_CACHE_WRITE",)}
-        self.assertTrue(self.taint(r)[0])
-        res = gen_cli(r, "clean-check", env=env)
-        self.assertEqual((res.returncode, "not clean" in res.stderr), (0, False), res.stderr)
-        res = gen_cli(r, "clean-check", env=dict(env, TT_CACHE_WRITE="1"))
-        self.assertEqual(res.returncode, 10, "leftover intermediates disable a writer")
+    def test_the_private_copy_of_verify_is_no_developer_build(self):
+        text = (REPO / "tt-gen/verify.py").read_text()
+        self.assertIn('TT_CACHE_DEV="0"', text, "verify needs a cached result")
+        self.assertIn('TT_CACHE_VERIFY_COPY="1"', text, "every file of the copy is in a new index")
 
     @unittest.skipUnless(shutil.which("dotnet"), "no dotnet")
     def test_the_hook_of_a_developer_build(self):
@@ -5681,7 +5490,7 @@ class P7_DocIncludeScan(unittest.TestCase):
                                 "src/App/B.cs": "class B {}\n", "Plain/P.cs": '/// <summary/><includes file="x"/>\n// <include file="gone.xml"/>\n', **files})
 
     def scan(self, r):
-        unc, err = uncached_after_taint(self, r)
+        unc, err = uncached_after_decide(self, r)
         docs = {n: json.loads((r / f".turboturbo/state/docs/{n}.json").read_text()) for n in ("lib", "app", "plain")}
         self.assertEqual(docs["plain"], {"files": {}, "sources": {}}, "another project is not affected")
         self.assertNotIn("@tt-cache/plain#build", unc)
@@ -5734,35 +5543,6 @@ class P7_DocIncludeScan(unittest.TestCase):
         r = self.repo({"src/Lib/A.cs.in": "/// " + xinc("l.xml"), "src/Lib/l.xml": xdoc("l")}, sourceSuffixes=[".in"])
         self.assertEqual(list(self.scan(r)[0]), ["src/Lib/l.xml"])
 
-    def test_the_names_the_compiler_sees(self):
-        n = gen.docinclude.names
-        line = "/// " + xinc("d.xml")
-        for enc in ("utf-8", "utf-8-sig", "utf-16", "utf-16-le", "utf-16-be", "utf-32", "utf-32-le"):
-            self.assertEqual(n(line.encode(enc)), ["d.xml"], enc)
-        self.assertEqual(n(b"/** x\n * <INCLUDE\n * path='a[b>1]' file = 'a&amp;b&#46;xml'/> */"), ["a&b.xml"])
-        self.assertEqual(n(b"/// <include path='x'/>\n// <include file='x'/>\n/// <includes file='x'/>"), [])
-        self.assertEqual(n(line.encode("cp037")), [None], "EBCDIC")
-        self.assertEqual(n(b"<d><include file='x.xml'/></d>", source=False), ["x.xml"])
-
-    def test_a_file_name_in_an_uncertain_encoding_is_not_guessed(self):
-        n, line = gen.docinclude.names, "/// " + xinc("caf\u00e9.xml")
-        self.assertEqual(n(line.encode("cp1252")), [None], "no UTF-8 and no mark")
-        self.assertEqual(n(("// \u00e9\n/// " + xinc("caf\u00c3\u00a9.xml")).encode("cp1252")), [None], "the name alone would be valid UTF-8")
-        self.assertEqual(n(("// \u00e9\n/// " + xinc("caf&#233;.xml")).encode("cp1252")), ["caf\u00e9.xml"], "ASCII means the same in each")
-        self.assertEqual(n(line.encode()), ["caf\u00e9.xml"])
-        self.assertEqual(n(line.encode(), page=True), [None], "valid UTF-8, but the project has a CodePage")
-        self.assertEqual(n(("/// " + xinc("d+e.xml")).encode(), page=True), [None], "+ starts an escape in UTF-7")
-        for enc in ("utf-8-sig", "utf-16", "utf-32"):
-            self.assertEqual(n(line.encode(enc), page=True), ["caf\u00e9.xml"], "a mark comes before the CodePage")
-        self.assertEqual(n(("/// " + xinc("caf\ufffd.xml")).encode()), ["caf\ufffd.xml"], "a file can have that name")
-        self.assertEqual(n(codecs.BOM_UTF8 + line.encode("cp1252")), [None], "damaged")
-        for enc in ("utf-16-le", "utf-16-be", "utf-32-le", "utf-32-be"):
-            self.assertEqual(n(("/// " + xinc("\u6361.xml")).encode(enc)), ["\u6361.xml"], enc + ": its bytes are `ac`")
-        x = lambda enc, name: f'<?xml version="1.0" encoding="{enc}"?><d>{xinc(name)}</d>'
-        for enc, name, want in (("windows-1252", "caf\u00e9.xml", None), ("windows-1252", "d.xml", "d.xml"), ("UTF-8", "caf\u00e9.xml", "caf\u00e9.xml")):
-            self.assertEqual(n(x(enc, name).encode(), source=False), [want], (enc, name))
-        self.assertEqual(n(x("windows-1252", "caf\u00e9.xml").encode("cp1252"), source=False), [None])
-
     def test_both_possible_files_of_a_name_exist(self):
         both = {"docs/caf\u00e9.xml": xdoc("right"), "docs/caf\ufffd.xml": xdoc("decoy"), "docs/caf\u00c3\u00a9.xml": xdoc("other decoy")}
         src = "/// " + xinc("../../docs/caf\u00e9.xml") + "\n"
@@ -5779,17 +5559,6 @@ class P7_DocIncludeScan(unittest.TestCase):
         r = self.repo({"src/Lib/A.cs": "/// " + xinc("../../docs/api.xml"), "docs/api.xml": "", **both})
         (r / "docs/api.xml").write_bytes(('<?xml version="1.0" encoding="windows-1252"?><d>' + xinc("caf\u00e9.xml") + "</d>").encode("cp1252"))
         self.assertIn("docs/api.xml (its file name cannot be read", self.scan(r)[1], "a nested file")
-
-    def test_a_generated_source_needs_an_encoding_that_can_be_nothing_else(self):
-        g, inc, plain = gen.docinclude.generated, "/// " + xinc("d.xml") + "\nclass C { }", "/// <summary>caf\u00e9</summary>\nclass C { }"
-        for enc in ("utf-8", "utf-8-sig", "utf-16", "utf-32"):
-            self.assertEqual((g(inc.encode(enc)), g(plain.encode(enc))), ("has an <include> documentation comment", None), enc)
-        for enc in ("utf-16-le", "utf-16-be", "utf-32-le", "utf-32-be", "cp037"):
-            self.assertIn("cannot establish", g(inc.encode(enc)), enc)
-        self.assertIn("cannot establish", g(plain.encode("latin-1")))
-        self.assertIn("cannot establish", g(b"/// +ADw-include file+AD0AIg-d.xml+ACI-/+AD4-"), "UTF-7")
-        self.assertIsNone(g(b"// a+b-c -include x+y"))
-
 
 @unittest.skipUnless(shutil.which("dotnet"), "no dotnet")
 class P7_DocIncludeRuns(unittest.TestCase):
@@ -5823,7 +5592,7 @@ class P7_DocIncludeRuns(unittest.TestCase):
             "Plain/Plain.csproj": netlib % (self.DOC, ""), "Plain/P.cs": "/// <summary>p</summary>\npublic class P {}\n", "Plain/packages.lock.json": lock,
             **(files or {})})
         git_commit(self.r)
-        self.env = {k: v for k, v in os.environ.items() if k not in ("TT_CACHE_LOCKED", "TT_CACHE_OFF", "TT_CACHE_WRITE", *gen.CI_VARS) and not k.startswith("TT_CACHE_STORAGE_")}
+        self.env = {k: v for k, v in os.environ.items() if k not in ("TT_CACHE_LOCKED", "TT_CACHE_OFF", "TT_CACHE_WRITE", *CI_VARS) and not k.startswith("TT_CACHE_STORAGE_")}
         self.env.update(TT_CACHE_STORAGE_FILE="/nonexistent", TT_CACHE_STORE_RESTORE_BUDGET="0", TT_CACHE_DEV="0")
 
     def gen(self):

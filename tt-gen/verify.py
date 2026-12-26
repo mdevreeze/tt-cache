@@ -178,7 +178,7 @@ def noise(rel: str, rules, roots=None):
 
 
 def runtime_uncached(gen: Path) -> dict:
-    """{package#task: why} that `tt-cache run` ran uncached this run (gen.py taint_run writes state/uncached.json)"""
+    """{package#task: why} that `tt-cache run` ran uncached this run (crates/tt-cache-plan writes state/uncached.json)"""
     try:
         return json.loads((gen / LOCAL / "state" / "uncached.json").read_text("utf-8"))
     except (OSError, ValueError):
