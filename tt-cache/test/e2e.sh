@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Local e2e for tt-cache against a mock Azure Blob and S3 server (no real storage, dummy credentials).
 #   TT_CACHE_E2E_BACKEND=azure (default) | s3 | r2 (s3 with the limits of Cloudflare R2, see mock_s3.py): the storage the scopes run on (infra always tests both providers' scripts)
-#   tt-cache/test/e2e.sh [store|nuget|buildkit|timeouts|service|sccache|infra|dotnet|all]      (store, nuget, buildkit, timeouts, service and sccache need crates/ built;
+#   tt-cache/test/e2e.sh [store|nuget|buildkit|timeouts|service|sccache|run|infra|dotnet|all]      (all but infra and dotnet need crates/ built;
 #   dotnet needs mise with dotnet@10 - TT_CACHE_E2E_DOTNET="9 10 11" for more SDKs - and Microsoft.CodeAnalysis.CSharp 4.0.0 from NuGet)
 set -uo pipefail
 HERE=$(cd "$(dirname "$0")" && pwd); TT=$(cd "$HERE/.." && pwd); REPO=$(cd "$TT/.." && pwd)
@@ -554,8 +554,6 @@ printf '%s\n' "$small" "$miss" > "$hf"; check "only small hits and misses => 3 s
 ctl slow_head=4; for i in $(seq 1 33); do printf '%064x\n' "$i"; done > "$hf"; s0=$(date +%s%3N)
 out=$(TT_CACHE_SIZE_BUDGET=1 sizes); el=$(( $(date +%s%3N) - s0 ))
 check "33 stalled lookups, 1 s budget => one deadline (${el} ms <= 1800), defaults kept" bash -c 'test "$2" -le 1800 && ! grep -q "^export" <<<"$1" && grep -q "deadline reached" <<<"$1"' _ "$out" "$el"
-s0=$(date +%s%3N); out=$(TT_CACHE_SIZE_DEADLINE_MS=$(( s0 - 1 )) sizes); el=$(( $(date +%s%3N) - s0 ))
-check "a deadline already spent => defaults (${el} ms)" bash -c 'test "$2" -le 500 && ! grep -q "^export" <<<"$1"' _ "$out" "$el"
 ctl slow_head=0; check "no hash file => nothing, rc 0" bash -c 'out=$("$1" service sizes /nonexistent 2>/dev/null); test $? = 0 -a -z "$out"' _ "$SERVICE"
 "$SERVICE" service stop >/dev/null; for v in API TOKEN TEAM CACHE REMOTE_CACHE_TIMEOUT REMOTE_CACHE_UPLOAD_TIMEOUT; do unset "TURBO_$v"; done; unset TT_CACHE_TURBO_NAME
 clearjob
@@ -637,6 +635,53 @@ check "key: bad image name => nothing" test -z "$(k 'a/b' base-a stable)"
 clearjob; unset TT_CACHE_BUILDKIT_DISK_RESERVE
 }
 
+run_run() {
+echo "== tt-cache run (a small Rust workspace, real Turborepo and sccache)"
+[ -x "$SERVICE" ] || { bad "run: build it first (cargo build --release --locked --manifest-path crates/Cargo.toml)"; return; }
+local w=$T/run out rc pid v
+for v in $(compgen -e | grep -E '^(TURBO_|TT_CACHE_(TURBO|SCCACHE|DNCACHE|STORE|PAR)_)'); do unset "$v"; done
+unset "$KEY" RUSTC_WRAPPER npm_config_store_dir pnpm_config_store_dir UV_CACHE_DIR; ctl reset=1
+TT_CACHE_TOOLS_DIR=$(unset TT_CACHE_TOOLS_DIR; "$TT/install-sccache.sh") || { bad "run: no sccache"; return; }; export TT_CACHE_TOOLS_DIR
+export TMPDIR=$w/tmp; mkdir -p "$TMPDIR" "$w/new/a/src"
+printf '[workspace]\nmembers = ["a"]\nresolver = "2"\n' > "$w/new/Cargo.toml"; printf '/target/\n*.local\n' > "$w/new/.gitignore"
+printf '[package]\nname = "a"\nversion = "0.1.0"\nedition = "2021"\n' > "$w/new/a/Cargo.toml"; echo 'fn main() { println!("one {}", a::X); }' > "$w/new/a/src/main.rs"; echo 'pub const X: u8 = 1;' > "$w/new/a/src/lib.rs"
+commit() { git -C "$1" add -A; git -C "$1" -c user.name=t -c user.email=t@example.invalid commit -qm x; }
+tt() { (cd "$w/$1" && shift && TT_CACHE_HOME=$REPO exec "$SERVICE" "$@"); }
+(cd "$w/new" && cargo generate-lockfile --offline -q && git init -q)
+out=$(tt new gen 2>&1) || { bad "run: gen: $out"; unset TMPDIR; return; }
+commit "$w/new"
+checkout() { git clone -q "$w/new" "$w/$1"; }
+# <checkout> <job> [VAR=value...]: a run, with a job folder and a local sccache of its own. Sets out and rc
+job() { local dir=$1; newjob "$2"; shift 2; : > "$MOCK_LOG"; out=$(export "$@" SCCACHE_DIR="$TT_CACHE_JOB_DIR.disk"; tt "$dir" run build 2>&1); rc=$?; }
+turbo_puts() { grep -c '^PUT[^ ]* /cache/turbo/' "$MOCK_LOG"; }
+nothing_left() { ! compgen -G "$TMPDIR/tt-sccache.*" >/dev/null && ! compgen -G "$TT_CACHE_JOB_DIR/service-*" >/dev/null; }
+checkout ci; job ci run1 TT_CACHE_WRITE=1 "$KEY=$RW"
+check "trusted CI, clean checkout: the build succeeds" test "$rc" = 0; [ "$rc" = 0 ] || echo "$out" | tail -40
+check "  the summary says that it writes" grep -q 'CACHE WRITES enabled, remote reads on: checkout clean' <<<"$out"
+check "  the task and its compile are stored" bash -c 'grep -q "^PUT[^ ]* /cache/turbo/" "$1" && grep -q "^PUT[^ ]* /cache/sccache/" "$1"' _ "$MOCK_LOG"
+check "  the service and the sccache server are gone" nothing_left
+checkout reader; job reader run2
+check "a reader in another folder: a hit from the shared cache" bash -c 'test "$2" = 0 && grep -Eq "HIT  rust-a#build +remote" <<<"$1"' _ "$out" "$rc"
+check "  time limits from the planned artifacts" grep -Eq 'remote request timeout [0-9]+s, upload [0-9]+s \(sized in' <<<"$out"
+check "  nothing written" test "$(puts)" = 0
+git -C "$w/ci" reset -q --hard; echo 'fn main() { println!("two"); }' > "$w/ci/a/src/main.rs"; commit "$w/ci"; echo x > "$w/ci/a/note.local"
+job ci run3 TT_CACHE_WRITE=1 "$KEY=$RW"
+check "trusted CI, a file that Git ignores: built, but nothing written" bash -c 'test "$2" = 0 -a "$3" = 0 && grep -q "CACHE WRITES DISABLED (checkout not clean), remote reads on" <<<"$1"' _ "$out" "$rc" "$(puts)"
+job reader run4 TT_CACHE_STORAGE_URL=http://127.0.0.1:1/cache
+check "storage that is down: the run goes on with the local cache" bash -c 'test "$2" = 0 && grep -q "remote reads OFF" <<<"$1" && grep -Eq "HIT  rust-a#build +local" <<<"$1"' _ "$out" "$rc"
+job reader run5 TT_CACHE_OFF=1
+check "TT_CACHE_OFF=1: no caches but the local one" bash -c 'test "$2" = 0 && grep -q "remote reads off (TT_CACHE_OFF=1" <<<"$1" && ! grep -q cache/ "$3"' _ "$out" "$rc" "$MOCK_LOG"
+# a run that somebody stops while it builds
+printf 'fn main() { std::thread::sleep(std::time::Duration::from_secs(60)); }\n' > "$w/reader/a/build.rs"; commit "$w/reader"
+out=$(tt reader gen 2>&1); commit "$w/reader"; newjob run6
+(cd "$w/reader" && TT_CACHE_HOME=$REPO SCCACHE_DIR=$T/run6.disk exec "$SERVICE" run build > "$w/stopped.log" 2>&1) & pid=$!
+for _ in $(seq 100); do pgrep -f "$w/reader/.*build-script-build" >/dev/null && break; sleep 0.2; done
+check "stopped while it builds: it was building" test -n "$(pgrep -f "$w/reader/.*build-script-build")"; kill -TERM "$pid"; wait "$pid"; rc=$?
+check "  ends with an error, and leaves no server and no build ($rc)" bash -c 'test "$1" != 0 && ! pgrep -f "$2/reader/.*build-script-build"' _ "$rc" "$w"
+check "  the service and the sccache server are gone" nothing_left
+export TMPDIR=${T%/*}; clearjob
+}
+
 run_dotnet() {
 echo "== dotnet compile cache"
 if ! command -v mise >/dev/null 2>&1; then echo "  skip (no mise)"; return; fi
@@ -673,7 +718,7 @@ done
 }
 
 case $SCOPE in
-  store) run_store ;; nuget) run_nuget ;; buildkit) run_buildkit ;; timeouts) run_timeouts ;; service) run_service ;; sccache) run_sccache ;; infra) run_infra ;; dotnet) run_dotnet ;;
-  all) run_store; run_nuget; run_buildkit; run_timeouts; run_service; run_sccache; run_infra; run_dotnet ;;
+  store) run_store ;; nuget) run_nuget ;; buildkit) run_buildkit ;; timeouts) run_timeouts ;; service) run_service ;; sccache) run_sccache ;; run) run_run ;; infra) run_infra ;; dotnet) run_dotnet ;;
+  all) run_store; run_nuget; run_buildkit; run_timeouts; run_service; run_sccache; run_run; run_infra; run_dotnet ;;
 esac
 echo "== $PASS passed, $FAILS failed"; [ "$FAILS" = 0 ]

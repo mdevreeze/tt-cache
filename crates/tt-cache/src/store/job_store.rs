@@ -9,6 +9,7 @@ use std::{
 use serde_json::json;
 use tokio_util::sync::CancellationToken;
 use tt_cache_model::{ObjectName, PackageTool, StoreKey};
+use tt_cache_run::Change;
 use tt_cache_storage::{Storage, StorageError, Writer};
 use tt_cache_stores::{Manifest, NotRestored, NotSaved, Private, Saved, StoreDir, Toolchain, pack, restore, save};
 
@@ -17,7 +18,6 @@ use crate::{
     job::Job,
     remote::{self, NoStorage},
     repository::{self, line_of},
-    shell::quoted,
 };
 
 /// Settings that change what a package manager puts in its store.
@@ -74,8 +74,8 @@ impl<'a> Report<'a> {
 }
 
 impl JobStore<'_> {
-    /// Returns the shell exports for the package manager. `None` leaves it with its own store.
-    pub async fn restore(&self, stop: &CancellationToken) -> Option<String> {
+    /// Returns the settings for the package manager. `None` leaves it with its own store.
+    pub async fn restore(&self, stop: &CancellationToken) -> Option<Vec<Change>> {
         if !self.lockfiles_exist() || !self.enabled() {
             return None;
         }
@@ -89,7 +89,9 @@ impl JobStore<'_> {
             Some(chosen) => StoreDir::chosen(chosen),
             None => {
                 let folder = Toolchain { dir: self.dir() }.store_folder(self.tool).await;
-                StoreDir::make(&job.dir, self.tool, &folder).map_err(|e| self.log.say(&format!("cannot create a private store dir ({e}); skipping"))).ok()?
+                StoreDir::make(&job.dir, self.tool, &folder)
+                    .map_err(|e| self.log.say(&format!("cannot create a private store dir ({e}); skipping")))
+                    .ok()?
             }
         };
         let place = (self.tool == PackageTool::Nuget && !store.is_chosen()).then_some(store.usual_place);
@@ -128,10 +130,9 @@ impl JobStore<'_> {
         store.forget(&job.dir, self.tool, &key);
         match store.record(&job.dir, self.tool, &key) {
             Ok(exported) => {
-                let value = quoted(&exported);
-                let export = format!("export {}={value}", self.variable());
                 // pnpm reads its settings from `pnpm_config_*` since version 11, and from `npm_config_*` before
-                Some(if self.tool == PackageTool::Pnpm { format!("{export}\nexport pnpm_config_store_dir={value}") } else { export })
+                let newer = (self.tool == PackageTool::Pnpm).then_some("pnpm_config_store_dir");
+                Some([self.variable()].into_iter().chain(newer).map(|name| Change::set(name, &exported)).collect())
             }
             Err(error) => {
                 self.log.say(&format!("cannot write the restore marker ({error}); store not exported"));

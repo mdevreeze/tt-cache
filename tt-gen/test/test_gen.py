@@ -5,6 +5,7 @@ Blockers 1-4 each have their own class; the rest cover findings 5-12.  Tests tha
 products) into a temp dir, so nothing in the repo is touched."""
 import codecs
 import contextlib
+import fcntl
 import hashlib
 import importlib.util
 import io
@@ -463,11 +464,6 @@ class R7_DotnetRefsAndCollisions(unittest.TestCase):
 
 
 class R8_StoresAndRepairOrder(unittest.TestCase):
-    def test_bin_tt_uses_the_shared_restore_and_never_serial_per_tool_timeouts(self):
-        text = (REPO / "bin/tt-cache").read_text()
-        self.assertEqual(text.count("store restore-all "), 1)
-        self.assertNotIn("$(store restore ", text)
-
     def test_invalid_artifacts_are_listed_prerequisites_first(self):
         # consumer "aaa" sorts BEFORE its producer "zzz": name order would repair the consumer first and fail on the corrupt producer
         cfgs = {"aaa": {"lang": "js", "dir": "aaa", "outputs": {"build": ["out/aaa/**"]}, "restores": {"build": [["mid", "build"]]}},
@@ -991,14 +987,6 @@ class P6_OutputsThatNameTheCheckout(unittest.TestCase):
             r = self.t.stage("check", "--run", hit)
             self.assertEqual(r.returncode, rc, r.stderr)
         self.assertIn("names that folder: rebuilt here", r.stderr)
-
-
-class P6_SameKeysInAnotherFolder(unittest.TestCase):
-    def test_turbo_does_not_run_through_the_pnpm_shim(self):
-        """.bin/turbo exports a NODE_PATH with the checkout's path, and NODE_PATH is part of every JS task's key"""
-        text = (REPO / "bin/tt-cache").read_text()
-        self.assertNotIn(".bin/turbo", text)
-        self.assertIn("node_modules/turbo/bin/turbo", text)
 
 
 class R5_9_BenchAndE2E(unittest.TestCase):
@@ -1612,12 +1600,16 @@ class R6_Locks(unittest.TestCase):
         self.assertLess(time.time() - t0, 5)
         self.assertEqual(t.gen.stat().st_ino, ino)
 
-    def test_bin_tt_takes_the_lock_for_gen_run_and_verify_and_never_wipes_shared_dirs(self):
-        text = (REPO / "bin/tt-cache").read_text()
-        for c in ("gen)", "verify)", "run)"):
-            self.assertRegex(text, rf"\n  {re.escape(c)} .*locked ")
-        self.assertNotIn("shared-wipe", text)
-        self.assertNotRegex(text, r"rm -rf [^\n]*/shared")
+    def test_gen_run_and_verify_wait_for_the_lock(self):
+        r = temp_repo(self, {".turboturbo/turbo.json": "{}"})
+        env = {k: v for k, v in os.environ.items() if k != "TT_CACHE_LOCKED"}
+        fd = os.open(r / ".turboturbo", os.O_RDONLY)
+        self.addCleanup(os.close, fd)
+        fcntl.flock(fd, fcntl.LOCK_EX)
+        for args in (["gen"], ["run", "build"], ["verify"]):
+            with self.subTest(args=args), subprocess.Popen([str(BIN), *args], cwd=r, env=env, stderr=subprocess.PIPE, text=True) as p:
+                self.assertIn("another tt-cache run holds", p.stderr.readline())
+                p.kill()
 
     def test_a_shared_build_dir_is_handed_on_only_after_every_writer_of_the_last_task_exited(self):
         t = Tree({"x": {"lang": "rust", "dir": "x", "outputs": {"build": []}, "restores": {"build": []}},
@@ -1877,7 +1869,7 @@ class R7_Fixes(unittest.TestCase):
         self.assertIn("baseline was a cache MISS", (REPO / "tt-gen/verify.py").read_text())
 
     # 9. optional hardening
-    def test_9_verify_copy_skips_escaping_symlinks_and_bin_tt_refuses_a_symlinked_state(self):
+    def test_9_verify_copy_skips_escaping_symlinks(self):
         t = self.tree(CFG)
         os.symlink("/etc", t.root / "abs")
         os.symlink("../../outside", t.root / "a_esc")
@@ -1891,7 +1883,6 @@ class R7_Fixes(unittest.TestCase):
             self.assertFalse(os.path.lexists(Path(d) / "abs"))
             self.assertFalse(os.path.lexists(Path(d) / "a_esc"))
             self.assertTrue((Path(d) / "sub/in").is_symlink())
-        self.assertIn('[ ! -L "$d" ]', (REPO / "bin/tt-cache").read_text())
 
 
 def fixture_repo(case, prefix="tt-r8-"):
@@ -2646,12 +2637,6 @@ def gen_report(r):
     return ctx.report
 
 
-class P3_TtRunSeveralTasks(unittest.TestCase):
-    def test_comma_separated_tasks_are_one_turbo_run(self):
-        src = (REPO / "bin" / "tt-cache").read_text()
-        self.assertIn('IFS=, read -ra tasks <<< "$task"', src)
-
-
 @unittest.skipUnless(shutil.which("dotnet"), "no dotnet")
 class EvaluationsSkipTheMSBuildServer(unittest.TestCase):
     """evaluations run side by side, and clients that reach one MSBuild server together can fail: neither kind may use it"""
@@ -3052,15 +3037,6 @@ class F6_LockfileGuard(unittest.TestCase):
             self.assertNotIn("git -C", " ".join(steps))
 
 
-class F7_SizingDeadline(unittest.TestCase):
-    def test_bin_tt_bounds_the_whole_sizing_step(self):
-        src = BIN.read_text()
-        sz = src[src.index("size-aware remote timeouts"):src.index("# 4. turbo")]
-        self.assertIn("TT_CACHE_SIZE_DEADLINE_MS", sz)
-        self.assertIn('timeout "$SB"', sz, "the sizing dry run shares the deadline (was 120 s)")
-        self.assertNotIn("dry_run \"$@\"", sz)
-
-
 class T10_DotnetBuildsDoNotEmbedTheCommit(unittest.TestCase):
     def test_every_dotnet_build_turns_source_control_queries_off(self):
         # tester: assemblies carried the commit SHA (InformationalVersion / SourceLink): a hit returned an older commit's stamp
@@ -3167,7 +3143,6 @@ class F9_StaticUncachedNeedsNoRetry(unittest.TestCase):
             for n in ("s.build", "c.build", "r.build"):
                 (g / "local/node_modules/state" / "refused" / n).write_text("why")
             self.assertEqual(gen.new_refusals(g), ["c.build"])
-        self.assertIn('gen.py" --root "$ROOT" new-refusals', BIN.read_text())
 
 
 @unittest.skipUnless(shutil.which("dotnet"), "no dotnet")
@@ -3236,13 +3211,6 @@ class D1_CleanCheckoutWriteBoundary(unittest.TestCase):
         self.assertIn("warning: the checkout is not clean", res.stderr)
         self.assertFalse(cl["writes"])
 
-    def test_bin_tt_turns_writes_off_before_any_writer_starts(self):
-        src = BIN.read_text()
-        i = src.index('gen.py" --root "$ROOT" clean-check')
-        self.assertIn("10) export TT_CACHE_WRITE=0", src[i:i + 200])
-        self.assertIn('[ "${TT_CACHE_WRITE:-0}" != 1 ]; then\n  sidecar_start', src[:i])
-        self.assertLess(i, src.index('[ -n "$SIDECAR_PID" ] || sidecar_start'))
-
 
 class D2_GzipHeaderName(unittest.TestCase):
     def test_the_original_name_in_a_gzip_header_is_held_to_the_name_policy(self):
@@ -3287,16 +3255,29 @@ class R6_1_ManifestFromAnotherTt(unittest.TestCase):
 
 
 class R6_2_ChecksAfterTheWorkspaceInstall(unittest.TestCase):
-    def test_secret_and_clean_checks_run_after_pnpm_install_and_before_cache_use(self):
-        src = BIN.read_text()
-        inst = src.index('pnpm install --frozen-lockfile >"$STATE/pnpm-install.log"')
-        taint = src.index('gen.py" --root "$ROOT" taint || exit 2')
-        clean = src.index('gen.py" --root "$ROOT" clean-check')
-        for later in ('[ -n "$SIDECAR_PID" ] || sidecar_start', '  sidecar_collect\n  export TT_CACHE_DEADLINE', '"$SERVICE" sccache start', "--dry=json", "run_all \"$@\""):
-            self.assertLess(max(taint, clean), src.index(later), later)
-        self.assertLess(inst, taint)
-        self.assertLess(inst, clean)
-        self.assertNotIn("taint", src[:inst].split("# 1. turbo itself")[-1], "no secret check before the install")
+    def test_what_an_install_script_leaves_counts_for_this_run(self):
+        """the workspace install drops a .env into a project: its tasks run uncached and the run may not write"""
+        r = js_repo(self, {}, {".gitignore": "node_modules/\ndist/\n.env\n"})
+        env = {k: v for k, v in tt_env().items() if k not in gen.CI_VARS}
+        env.update(TT_CACHE_WRITE="1", TT_CACHE_PNPM_VERSION="10.0.0")
+        res = gen_cli(r, env=env)
+        self.assertEqual(res.returncode, 0, res.stderr)
+        git_commit(r)
+        td = tempfile.TemporaryDirectory(prefix="tt-r6-")
+        self.addCleanup(td.cleanup)
+        tools = Path(td.name)
+        turbo = r / ".turboturbo/node_modules/turbo/bin/turbo"
+        write_tree(r, {".turboturbo/node_modules/turbo/bin/turbo": f'#!/bin/sh\necho "write=$TT_CACHE_WRITE $*" >> {tools}/turbo.log\n'})
+        write_tree(tools, {"pnpm": f'#!/bin/sh\ncase $1 in install) echo TOKEN=x > p/app/.env ;; *) exec {shutil.which("pnpm")} "$@" ;; esac\n'})
+        for f in (turbo, tools / "pnpm"):
+            f.chmod(0o755)
+        res = run(str(BIN), "run", "build,test", cwd=r, env=dict(env, PATH=f"{tools}:{env['PATH']}"))
+        log = (tools / "turbo.log").read_text()
+        self.assertRegex(log, r"^write=0 run build test .*--root-turbo-json local/node_modules/state/run\.turbo\.json", res.stdout + res.stderr)
+        self.assertEqual(log.count("\n"), 1, "several tasks are one run of Turborepo")
+        self.assertIn("p/app/.env", (r / ".turboturbo/local/node_modules/state/uncached.json").read_text())
+        self.assertEqual(res.returncode, 1, "no report of Turborepo: nothing was checked")
+        self.assertIn("outputs not checked", res.stderr)
 
     def test_a_postinstall_dotenv_disables_writes_and_uncaches(self):
         r = temp_repo(self, {".gitignore": ".env.production\n", "src/a.cs": "x", ".turboturbo/manifest.json": json.dumps(
@@ -3339,11 +3320,6 @@ class R6_4_SecondRunKeepsWrites(unittest.TestCase):
 
 
 class R7_ReviewShouldFixes(unittest.TestCase):
-    def test_the_run_records_its_cache_mode_at_the_start_and_at_the_end(self):
-        """`tt-cache summary` then tells a remote that was off from one that failed during the run"""
-        self.assertIn('> "$STATE/cache-mode-start"', BIN.read_text())
-        self.assertIn('> "$STATE/cache-mode"', BIN.read_text())
-
     def test_a_repo_local_pnpm_store_is_exempt_but_other_ignored_files_are_not(self):
         r = temp_repo(self, {".gitignore": ".pnpm-store/\nscratch/\n", "pnpm-workspace.yaml": "packages: ['web']\nstoreDir: .pnpm-store\n",
                              "web/package.json": '{"name":"web"}', ".turboturbo/manifest.json": json.dumps(
@@ -3670,8 +3646,7 @@ class P4_6_SccacheStatsInTheSummary(unittest.TestCase):
 
     @unittest.skipUnless(shutil.which("cargo"), "needs cargo")
     def test_tt_run_records_this_runs_stats_and_never_an_earlier_runs(self):
-        """the real bin/tt-cache and summary with stand-ins for the rest of the Rust program, turbo and sccache: a good answer, then a hanging
-        one over the previous run's file"""
+        """a real run with stand-ins for turbo and sccache: a good answer, then a hanging one over the previous run's file"""
         td = tempfile.TemporaryDirectory(prefix="tt-p4-")
         self.addCleanup(td.cleanup)
         r = Path(td.name).resolve() / "repo"
@@ -3684,25 +3659,18 @@ class P4_6_SccacheStatsInTheSummary(unittest.TestCase):
         turbo = r / ".turboturbo/node_modules/turbo/bin/turbo"
         write_tree(r, {".turboturbo/node_modules/turbo/bin/turbo": f"#!/bin/sh\nmkdir -p .turbo/runs; echo '{run_json}' > .turbo/runs/1.json; exit 7\n"})
         write_tree(r.parent, {"tools/stats.json": json.dumps(self.STATS), "tools/sccache":
-                   '#!/bin/sh\ncase "$*" in *json*) [ -z "$SC_HANG" ] || exec sleep 60; '
-                   'cat "$(dirname "$0")/stats.json";; esac\n'})
-        home = r.parent / "home"                    # an install of its own
-        write_tree(home, {"bin/tt-cache": BIN.read_text(), "libexec/tt-cache":
-                          f'#!/bin/sh\ncase "$*" in summary) exec {REPO}/crates/target/release/tt-cache summary ;; "sccache start") '
-                          f'echo "export RUSTC_WRAPPER=sccache TT_CACHE_SCCACHE_DIR=x SCCACHE_SERVER_UDS=x PATH={tools}:$PATH" ;; esac\n'})
-        for d in ("tt-gen", "tt-cache", "tt-dotnet"):
-            (home / d).symlink_to(REPO / d)
-        tt = home / "bin/tt-cache"
-        for f in (turbo, tools / "sccache", tt, home / "libexec/tt-cache"):
+                   '#!/bin/sh\ncase "$*" in --version) echo "sccache 0.21.0" ;; *json*) [ -z "$SC_HANG" ] || exec sleep 60; '
+                   'cat "$(dirname "$0")/stats.json" ;; esac\n'})
+        for f in (turbo, tools / "sccache"):
             f.chmod(0o755)
         env = {k: v for k, v in os.environ.items() if not k.startswith(("TT_", "SCCACHE_", "TURBO_")) and k != "RUSTC_WRAPPER"}
-        env.update(TT_CACHE_STORAGE_FILE="/nonexistent")
-        res = run("bash", str(tt), "run", "build", cwd=r, env=env)
+        env.update(TT_CACHE_STORAGE_FILE="/nonexistent", TT_CACHE_TOOLS_DIR=str(tools))
+        res = run("bash", str(BIN), "run", "build", cwd=r, env=env)
         self.assertEqual(res.returncode, 7, res.stderr)
         self.assertIn("Rust 90 hit / 10 miss", res.stdout, res.stderr)
         self.assertIn("Rust 90 hit / 10 miss", run("bash", str(BIN), "summary", cwd=r).stdout)      # a later CI step
         t0 = time.time()
-        res = run("bash", str(tt), "run", "build", cwd=r, env=dict(env, SC_HANG="1"))
+        res = run("bash", str(BIN), "run", "build", cwd=r, env=dict(env, SC_HANG="1"))
         self.assertLess(time.time() - t0, 40)
         self.assertEqual(res.returncode, 7, res.stderr)
         self.assertNotIn("Rust 90", res.stdout)
@@ -4483,18 +4451,6 @@ class P5_CompileCacheStatsAndScan(unittest.TestCase):
         ok = self.entry("ok.zip", {"0-OutputAssembly": b"MZ\x00"}, {"0-OutputAssembly": "generated.dll"})
         r = run(sys.executable, "-I", str(REPO / "tt-gen/dncache.py"), "scan", str(pem), str(noname), str(extra), str(ok))
         self.assertEqual(r.stdout.splitlines(), [f"ok\t{ok}", "done\t4"])
-
-
-class P5_CompileCacheWiring(unittest.TestCase):
-    """bin/tt-cache: the cache env is set up only after the decisive checks; uploads are a writer's, off the critical path"""
-
-    def test_bin_tt(self):
-        t = (REPO / "bin/tt-cache").read_text()
-        self.assertLess(t.index("unset TT_CACHE_DNCACHE_REMOTE"), t.index("sidecar_start"), "only the service of this run sets them")
-        self.assertIn('"$STATE/dncache"', t.split("prerun")[0], "a run never reports an earlier run's events")
-        up = t[t.index("dotnet save") - 300:t.index("dotnet save")]
-        self.assertIn('"${TT_CACHE_DNCACHE_WRITER:-0}" = 1', up)
-        self.assertIn('TT_CACHE_WRITE:-0}" = 1', t[t.index("# 5. saves"):t.index("dotnet save")])
 
 
 def find_turbo():
@@ -5496,44 +5452,6 @@ class P5_FlushAndDigestMemo(unittest.TestCase):
         self.assertRegex(cs, r"if \(InRepo\(path\)\)\s+return program\.File\(path\);", "only files outside the repo are memoised")
 
 
-class P5_SidecarStartsEarly(unittest.TestCase):
-    """Only readers may overlap preflight. A requested writer waits for the decisive clean check."""
-
-    def test_sidecar_lifecycle_with_a_fake_server(self):
-        """the early start's exports reach turbo; revocation never even starts a writer"""
-        td = tempfile.TemporaryDirectory(prefix="tt-sc-")
-        self.addCleanup(td.cleanup)
-        d = Path(td.name)
-        log = d / "calls"
-        fake = d / "libexec/tt-cache"
-        fake.parent.mkdir()
-        fake.write_text(f'''#!/usr/bin/env bash
-echo "$2 ${{TT_CACHE_WRITE:-0}} ${{TT_CACHE_TURBO_NAME:-}}" >> {log}
-case $2 in start) w=${{TT_CACHE_WRITE:-0}}; c=remote:r,local:rw; [ "$w" = 1 ] && c=remote:rw,local:rw
-  echo "export TURBO_CACHE=$c"; echo "export TT_CACHE_TURBO_NAME=n$w" ;; esac
-''')
-        fake.chmod(0o755)
-        t = (REPO / "bin/tt-cache").read_text()
-        a = t.index("STARTED_SERVER=0 STARTED_SCCACHE=0 SIDECAR_PID=")
-        b = t.index("decide() {", a)
-        c = t.index('  [ -n "$SIDECAR_PID" ] || sidecar_start', t.index("clean-check;"))
-        e = t.index("  export TT_CACHE_DEADLINE=", c)
-        body = (t[a:b] + 'echo "CHECK $SIDECAR_PID"\n[ "$REVOKE" = 1 ] && export TT_CACHE_WRITE=0\n'
-                + t[c:e] + 'echo "USE $TURBO_CACHE $TT_CACHE_TURBO_NAME"\n')
-        (d / "gen/local/node_modules/state").mkdir(parents=True)
-        for writer, revoke in (("0", "0"), ("1", "0"), ("1", "1")):
-            with self.subTest(writer=writer, revoke=revoke):
-                log.write_text("")
-                w = "0" if revoke == "1" else writer
-                cache = "remote:rw" if w == "1" else "remote:r"
-                r = run("bash", "-uc", f"GEN={d}/gen STATE={d}/gen/local/node_modules/state SERVICE={fake}\n" + body,
-                        env=dict(os.environ, TT_CACHE_WRITE=writer, REVOKE=revoke, TT_CACHE_HOME=td.name))
-                self.assertEqual(r.returncode, 0, r.stderr)
-                self.assertRegex(r.stdout, r"CHECK [0-9]+\n" if writer == "0" else "CHECK \n")
-                self.assertIn(f"USE {cache},local:rw n{w}", r.stdout)
-                self.assertEqual(log.read_text().splitlines(), [f"start {w} ", f"stop {w} n{w}"])
-
-
 class P5_OutputDigest(unittest.TestCase):
     def test_digest_covers_only_project_bins_and_changes_with_their_bytes(self):
         r = temp_repo(self, {"App/App.csproj": "<Project/>", "Other/readme": "x"})
@@ -6025,8 +5943,6 @@ class P6_DeveloperMode(unittest.TestCase):
         self.assertEqual(self.taint(r)[0], {})
         write_tree(r, {"Svc/obj/Release/net9.0/Svc.dll": "x"})              # this run's own first pass
         self.assertEqual(gen.dev_builds(r, man["projects"]), {})
-        src = BIN.read_text()
-        self.assertLess(src.index('"$STATE/dev.json"'), src.index(" taint || exit 2"))
         self.assertIn('TT_CACHE_DEV="0"', (REPO / "tt-gen/verify.py").read_text(), "verify needs a cached result")
 
     def test_a_tree_stamped_by_a_plain_build(self):

@@ -1,6 +1,6 @@
 # Generator and task runner
 
-Follow a task from [bin/tt-cache](../bin/tt-cache) through these files.
+[`tt-cache run`](../crates/tt-cache/src/run.rs) calls these files, and the generated tasks call `stage.py`.
 
 | Question | Entry point |
 | --- | --- |

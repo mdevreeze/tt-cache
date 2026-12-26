@@ -30,7 +30,7 @@ pub struct Options {
 
 /// `None` when there was no run.
 pub fn summary(folder: &Folder, options: &Options) -> Option<String> {
-    let passes = folder.passes();
+    let passes: Vec<_> = folder.reports().iter().map(|file| json(file)).collect();
     if passes.is_empty() {
         return None;
     }

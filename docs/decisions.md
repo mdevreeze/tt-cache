@@ -2,6 +2,14 @@
 
 One entry per decision, newest first. Each entry says what was decided, why, and what it changes. Superseded entries stay, marked as such.
 
+## 2026-12-26 · `tt-cache run` moves to Rust
+
+The second part of the fourth step of the Rust program (2026-12-23). `bin/tt-cache` only finds and starts the program, so every checkout has to build it
+once, and nothing works without it. The program calls the generator, the staging code and the lock in Python until those move too. The caches of a run are
+started in the same process, not through shell code. Uploads at the end stay processes of their own, so that a slow one cannot hold the run. Our own
+arguments for Turborepo now come before those of the user, so `-- <arguments for the task>` works. The tests of the old script's text are replaced by a
+scope that runs `tt-cache run` against the mock storage.
+
 ## 2026-12-26 · The summary of a run moves to Rust
 
 The first of three parts of the fourth step of the Rust program (2026-12-23), before `tt-cache run` itself and the staging code. `tt-cache summary` replaces

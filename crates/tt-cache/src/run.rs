@@ -1,0 +1,473 @@
+//! `tt-cache run`: starts the caches, restores the package stores, runs Turborepo, checks the outputs and prints the summary.
+//!
+//! The order matters. Nothing may be read from or written to a cache before the last install step has run and the checks after it have decided
+//! which tasks are cached and whether this run may write. Only a service that cannot write starts earlier, to save time.
+
+use std::{
+    fs::{self, File},
+    io,
+    path::{Path, PathBuf},
+    process::Stdio,
+    time::{Duration, Instant},
+};
+
+use tokio::{
+    process::{Child, Command},
+    signal::unix::{SignalKind, signal},
+    task::JoinHandle,
+};
+use tt_cache_run::{Folder, Scripts, Turbo, Vars, exit_code};
+
+use crate::{
+    env::Env,
+    job::now,
+    sccache,
+    service::{self, Started},
+    stop::within,
+    store, summary,
+};
+
+/// Only the service of this run sets these.
+const OF_THE_SERVICE: [&str; 7] = [
+    "TT_CACHE_DNCACHE_REMOTE",
+    "TT_CACHE_DNCACHE_TOKEN_FILE",
+    "TT_CACHE_DNCACHE_DIR",
+    "TT_CACHE_DNCACHE_WRITER",
+    "TT_CACHE_SCCACHE_REMOTE",
+    "TT_CACHE_SCCACHE_TOKEN",
+    "TT_CACHE_SCCACHE_WRITER",
+];
+/// The exit code of the output check when `invalid.txt` lists tasks to build again, one per line, what others need first.
+const INVALID: u8 = 3;
+/// For a plan of all tasks, when nothing else limits it.
+const PLAN_LIMIT: Duration = Duration::from_secs(120);
+
+/// Why the run ends early: the exit code, and what the user must know, when nobody has said it yet.
+struct Failed(u8, String);
+
+impl Failed {
+    /// The step printed its own message.
+    fn silently(code: u8) -> Self {
+        Self(code, String::new())
+    }
+}
+
+/// Returns the exit code. `args` are those after `tt-cache run`.
+pub async fn run(home: &Path, folder: &Folder, args: &[String]) -> u8 {
+    let (publish, args) = match args {
+        [first, rest @ ..] if first == "--materialize" => (true, rest),
+        _ => (false, args),
+    };
+    let Some((tasks, args)) = args.split_first() else {
+        eprintln!("usage: tt-cache run [--materialize] <task> [turbo args]");
+        return 2;
+    };
+    let tasks: Vec<_> = if tasks == "all" { "build,test,bundle" } else { tasks }.split(',').map(str::to_owned).collect();
+
+    let mut run = Run {
+        folder,
+        scripts: Scripts { home: home.to_owned(), folder },
+        turbo: Turbo { folder, tasks, args: args.to_vec() },
+        publish,
+        vars: Vars::inherited(),
+        local_only: std::env::var("TT_CACHE_OFF").is_ok_and(|off| off == "1"),
+        started: Instant::now(),
+        service: Service::Off,
+        has_sccache: false,
+        fingerprint: None,
+    };
+    let code = tokio::select! {
+        result = run.everything() => result.unwrap_or_else(|Failed(code, why)| {
+            if !why.is_empty() {
+                eprintln!("tt-cache run: {why}");
+            }
+            code
+        }),
+        code = ended() => code,
+    };
+    run.stop_caches().await;
+    code
+}
+
+/// Completes when somebody ends this process.
+async fn ended() -> u8 {
+    let wait = async |kind: SignalKind| match signal(kind) {
+        Ok(mut signal) => {
+            signal.recv().await;
+        }
+        Err(_) => std::future::pending().await,
+    };
+    let kind = tokio::select! {
+        () = wait(SignalKind::terminate()) => SignalKind::terminate(),
+        () = wait(SignalKind::interrupt()) => SignalKind::interrupt(),
+        () = wait(SignalKind::hangup()) => SignalKind::hangup(),
+    };
+    u8::try_from(128 + kind.as_raw_value()).unwrap_or(1)
+}
+
+enum Service {
+    Off,
+    /// It has until this time, in seconds since 1970. The other caches share that limit.
+    Starting(JoinHandle<Started>, u64),
+    On,
+}
+
+struct Run<'a> {
+    folder: &'a Folder,
+    scripts: Scripts<'a>,
+    turbo: Turbo<'a>,
+    /// Copy the outputs to their real places.
+    publish: bool,
+    /// For every program that this run starts.
+    vars: Vars,
+    local_only: bool,
+    started: Instant,
+    service: Service,
+    has_sccache: bool,
+    fingerprint: Option<Child>,
+}
+
+impl Run<'_> {
+    async fn everything(&mut self) -> Result<u8, Failed> {
+        self.prepare().await?;
+        self.install().await?;
+        self.decide().await?;
+        self.start_caches().await;
+        self.fingerprints_are_ready().await?;
+        self.recall_refusals().await?;
+        self.fit_time_limits().await;
+        let code = self.build().await?;
+        Ok(self.finish(code).await)
+    }
+
+    fn env(&self) -> Env {
+        Env::from_vars(self.vars.iter())
+    }
+
+    async fn prepare(&mut self) -> Result<(), Failed> {
+        self.folder.start_run().map_err(|why| Failed(2, why))?;
+        self.folder.mark("graph check");
+        for (name, value) in [("TURBO_TELEMETRY_DISABLED", "1"), ("DO_NOT_TRACK", "1"), ("TURBO_NO_UPDATE_NOTIFIER", "1")] {
+            self.vars.set(name, value);
+        }
+        self.vars.set("TURBO_CACHE_DIR", self.folder.local().join("turbo-cache"));
+        self.vars.set("TT_CACHE_TIMINGS_DIR", self.folder.timings());
+        // in the key of the Rust tasks. sccache cannot cache incremental builds anyway
+        self.vars.set("CARGO_INCREMENTAL", "0");
+        OF_THE_SERVICE.iter().for_each(|name| self.vars.unset(name));
+        let env = self.env();
+        let settings = env.path("TT_CACHE_STORAGE_FILE").unwrap_or_else(|| env.config_file("storage"));
+        if env.get("TT_CACHE_STORAGE_URL").is_none() && File::open(settings).is_err() {
+            eprintln!("tt-cache run: no TT_CACHE_STORAGE_URL -> local caches only");
+        }
+        if !self.scripts.check_graph(&self.vars).await {
+            return Err(Failed::silently(2));
+        }
+        self.folder.prune_dotnet_entries();
+        if env.get("TT_CACHE_WRITE") != Some("1") {
+            self.start_service();
+        }
+        Ok(())
+    }
+
+    /// Turborepo, the package stores, and the JavaScript packages of the repository.
+    async fn install(&mut self) -> Result<(), Failed> {
+        self.folder.mark("turbo install check");
+        if !self.turbo.is_installed() {
+            eprintln!("tt-cache: installing turbo into .turboturbo/ ...");
+            if !self.folder.path().join("pnpm-lock.yaml").is_file() {
+                return Err(Failed(2, format!("{}/pnpm-lock.yaml missing - run 'tt-cache gen'", self.folder.path().display())));
+            }
+            if !self.turbo.install(&self.vars).await {
+                return Err(Failed(1, "turbo install failed".to_owned()));
+            }
+        }
+
+        self.folder.mark("package store restores");
+        let env = self.env();
+        if let Some(budget) = store::budget_for_all(&env).filter(|_| !self.local_only) {
+            let (manifest, logs) = (self.folder.path().join("manifest.json"), self.folder.state());
+            let restores = within(budget, |stop| async move { store::restore_all(&env, &manifest, &logs, &stop).await }).await;
+            self.vars.apply(restores.unwrap_or_default());
+        }
+
+        // while pnpm installs, but not before the stores: a toolchain is looked up as the build will see it
+        self.fingerprint = self.scripts.fingerprint(&self.vars, &self.fingerprint_log()).ok();
+
+        self.folder.mark("js install");
+        if self.folder.checkout().join("pnpm-lock.yaml").is_file() {
+            self.install_packages().await?;
+        }
+        Ok(())
+    }
+
+    /// Never changes the lockfile.
+    async fn install_packages(&self) -> Result<(), Failed> {
+        let start = Instant::now();
+        let log = self.folder.state().join("pnpm-install.log");
+        let note = async |when| {
+            if !self.scripts.note_installed(&self.vars, when).await {
+                eprintln!("tt-cache: cannot tell what pnpm install built");
+            }
+        };
+        note("before").await;
+        let mut pnpm = self.vars.command("pnpm", self.folder.checkout());
+        let status = match File::create(&log).and_then(|output| Ok((output.try_clone()?, output))) {
+            Ok((out, err)) => pnpm.args(["install", "--frozen-lockfile"]).stdout(out).stderr(err).status().await,
+            Err(error) => Err(error),
+        };
+        if !status.is_ok_and(|status| status.success()) {
+            show(&log);
+            return Err(Failed(1, "pnpm install failed".to_owned()));
+        }
+        note("after").await;
+        let _ = fs::write(self.folder.state().join("pnpm-install.sec"), format!("{:.2}", start.elapsed().as_secs_f64()));
+        Ok(())
+    }
+
+    /// After the installs, because an install script can leave files that no task may read or that make the checkout unclean.
+    async fn decide(&mut self) -> Result<(), Failed> {
+        self.folder.mark("taint + clean-checkout checks");
+        if !self.scripts.find_uncached(&self.vars).await {
+            return Err(Failed::silently(2));
+        }
+        if !self.scripts.checkout_may_write(&self.vars).await.ok_or(Failed::silently(2))? {
+            self.vars.set("TT_CACHE_WRITE", "0");
+        }
+        Ok(())
+    }
+
+    /// In the background, at most once.
+    fn start_service(&mut self) {
+        if self.local_only || !matches!(self.service, Service::Off) {
+            return;
+        }
+        let env = self.env();
+        let deadline = now() + env.number("TT_CACHE_BUDGET", 10);
+        let env = env.with("TT_CACHE_OWNER_PID", std::process::id()).with("TT_CACHE_DEADLINE", deadline);
+        self.service = Service::Starting(tokio::task::spawn_blocking(move || service::start(&env)), deadline);
+    }
+
+    /// Waits for the service. Returns the time limit that the other caches share with it.
+    async fn service_is_ready(&mut self) -> Option<u64> {
+        let Service::Starting(starting, deadline) = &mut self.service else { return None };
+        let (started, deadline) = (starting.await.unwrap_or_default(), *deadline);
+        let _ = fs::write(self.service_log(), started.said.iter().map(|line| format!("{line}\n")).collect::<String>());
+        self.service = if started.changes.is_empty() { Service::Off } else { Service::On };
+        self.vars.apply(started.changes);
+        Some(deadline)
+    }
+
+    fn service_log(&self) -> PathBuf {
+        self.folder.state().join("turbo-server.log")
+    }
+
+    async fn start_caches(&mut self) {
+        self.folder.mark("cache start-up");
+        if self.local_only {
+            self.vars.set("TURBO_CACHE", "local:rw");
+            return;
+        }
+        self.start_service();
+        let deadline = self.service_is_ready().await.unwrap_or_else(now);
+        self.leave_failed_storage();
+        // what the Rust tasks replace in their paths
+        self.vars.set("TT_CACHE_CHECKOUT", self.folder.checkout());
+        self.has_sccache = true;
+        let changes = sccache::start(&self.env().with("TT_CACHE_DEADLINE", deadline)).await;
+        self.vars.apply(changes);
+    }
+
+    fn leave_failed_storage(&mut self) {
+        if service::storage_is_down(&self.env()) {
+            self.vars.set("TURBO_CACHE", "local:rw");
+        }
+    }
+
+    fn fingerprint_log(&self) -> PathBuf {
+        self.folder.state().join("fingerprint.log")
+    }
+
+    async fn fingerprints_are_ready(&mut self) -> Result<(), Failed> {
+        self.folder.mark("fingerprint wait");
+        let done = match &mut self.fingerprint {
+            Some(child) => child.wait().await.is_ok_and(|status| status.success()),
+            None => false,
+        };
+        show(&self.fingerprint_log());
+        if done { Ok(()) } else { Err(Failed(1, "fingerprinting failed".to_owned())) }
+    }
+
+    /// A task whose outputs were refused before, with the same inputs, runs uncached from the start. That saves a second pass.
+    async fn recall_refusals(&self) -> Result<(), Failed> {
+        self.folder.mark("dry runs (refusals, remote sizes)");
+        let known = fs::read_to_string(self.folder.state().join("refusals.json")).unwrap_or_default();
+        if matches!(known.trim(), "" | "{}") {
+            return Ok(());
+        }
+        if !self.turbo.plan(&self.vars, PLAN_LIMIT).await {
+            eprintln!("tt-cache: turbo --dry failed: remembered refusals not applied (a refusal costs a retry)");
+            return Ok(());
+        }
+        if self.scripts.recall_refusals(&self.vars, &self.turbo.plan_file()).await { Ok(()) } else { Err(refusal_check_failed()) }
+    }
+
+    /// Turborepo has one time limit for all its downloads. It follows from the largest one that this run needs.
+    async fn fit_time_limits(&mut self) {
+        if !matches!(self.service, Service::On) || self.vars.get("TURBO_CACHE") == Some("local:rw") {
+            return;
+        }
+        let (start, env) = (Instant::now(), self.env());
+        let limit = Duration::from_secs(Some(env.number("TT_CACHE_SIZE_BUDGET", 8)).filter(|seconds| *seconds > 0).unwrap_or(8));
+        if self.turbo.has_plan() || self.turbo.plan(&self.vars, limit).await {
+            let sizes = service::sizes(&env, &self.turbo.planned_hashes(), limit.saturating_sub(start.elapsed())).await;
+            append(&self.service_log(), &format!("tt-cache service: {}\n", sizes.said));
+            self.vars.apply(sizes.changes);
+        }
+        let limit_of = |name| self.vars.get(name).unwrap_or("?");
+        eprintln!(
+            "tt-cache: remote request timeout {}s, upload {}s (sized in {:.1}s)",
+            limit_of("TURBO_REMOTE_CACHE_TIMEOUT"),
+            limit_of("TURBO_REMOTE_CACHE_UPLOAD_TIMEOUT"),
+            start.elapsed().as_secs_f64()
+        );
+    }
+
+    async fn build(&mut self) -> Result<u8, Failed> {
+        self.folder.clear_reports().map_err(|e| Failed(1, format!("cannot clear the reports of Turborepo: {e}")))?;
+        self.note_cache_mode("cache-mode-start");
+        self.folder.mark("turbo run");
+        let (mut code, refused) = self.pass().await?;
+        self.folder.mark("artifact check");
+        if refused && self.turbo.plan(&self.vars, PLAN_LIMIT).await && !self.scripts.remember_refusals(&self.vars, &self.turbo.plan_file()).await {
+            eprintln!("tt-cache: could not record the refusals");
+        }
+        let mut check = self.check_outputs().await;
+        if check == INVALID {
+            eprintln!("tt-cache: rebuilding invalid artifact(s) once with --force (prerequisites first)");
+            for id in fs::read_to_string(self.folder.state().join("invalid.txt")).unwrap_or_default().lines() {
+                self.turbo.rebuild(&self.vars, id).await;
+            }
+            if fs::read_dir(self.folder.state().join("refused")).is_ok_and(|mut refused| refused.next().is_some()) {
+                self.scripts.find_uncached(&self.vars).await;
+            }
+            code = self.pass().await?.0;
+            check = self.check_outputs().await;
+        }
+        if check != 0 {
+            eprintln!("tt-cache: artifact check failed (rc={check}): the run is NOT successful");
+        }
+        Ok(if code == 0 { check.min(1) } else { code })
+    }
+
+    /// Runs the tasks. When the outputs of some may not be stored, a second time without the cache for these and what depends on them: nothing
+    /// was handed to those. Returns the exit code, and whether that happened.
+    async fn pass(&self) -> Result<(u8, bool), Failed> {
+        let code = self.turbo.run(&self.vars).await;
+        if !self.scripts.has_new_refusals(&self.vars).await {
+            return Ok((code, false));
+        }
+        eprintln!("tt-cache: re-running refused tasks uncached");
+        if !self.scripts.find_uncached(&self.vars).await {
+            return Err(refusal_check_failed());
+        }
+        Ok((self.turbo.run(&self.vars).await, true))
+    }
+
+    async fn check_outputs(&self) -> u8 {
+        let Some(report) = self.folder.reports().pop() else {
+            eprintln!("tt-cache: no turbo run summary: outputs not checked");
+            return 1;
+        };
+        self.scripts.check_outputs(&self.vars, &report, self.publish).await.map_or(1, exit_code)
+    }
+
+    /// The summary, and the uploads next to it. They never change the exit code.
+    async fn finish(&mut self, code: u8) -> u8 {
+        let stats = if self.has_sccache { sccache::stats(&self.env()).await } else { None };
+        if let Some(stats) = stats {
+            let _ = fs::write(self.folder.state().join("sccache-stats.json"), stats);
+        }
+        self.folder.mark("saves (start)");
+        let saves = self.start_saves();
+        let wall = self.started.elapsed().as_secs_f64();
+        self.leave_failed_storage();
+        self.note_cache_mode("cache-mode");
+        self.folder.mark("summary");
+        let env = self.env();
+        summary::print(&env, self.folder, Some(wall));
+        if !saves.is_empty() {
+            eprintln!("tt-cache: waiting (<= {}s) for the background saves ...", env.number("TT_CACHE_BACKGROUND_SAVE_BUDGET", 30));
+        }
+        for mut save in saves {
+            let _ = save.wait().await;
+        }
+        code
+    }
+
+    /// Processes of their own, which end themselves in time.
+    fn start_saves(&self) -> Vec<Child> {
+        if self.local_only || self.vars.get("TT_CACHE_WRITE") != Some("1") {
+            return Vec::new();
+        }
+        let (Ok(program), state) = (std::env::current_exe(), self.folder.state()) else {
+            return Vec::new();
+        };
+        let own = |action: [&str; 2]| {
+            let mut command = self.vars.command(&program, self.folder.checkout());
+            command.args(action).stdin(Stdio::null());
+            command
+        };
+        let mut stores = own(["store", "save-all"]);
+        stores.arg(self.folder.checkout()).arg(self.folder.path().join("manifest.json")).arg(&state);
+        let mut saves = vec![stores];
+        // the new entries of the .NET compile cache. Only a solution build that is cached lists some
+        let has_entries = fs::read_dir(state.join("dncache/spool")).is_ok_and(|mut entries| entries.next().is_some());
+        if let Some(entries) = self.vars.get("TT_CACHE_DNCACHE_DIR").filter(|_| has_entries && self.vars.get("TT_CACHE_DNCACHE_WRITER") == Some("1"))
+        {
+            let mut dotnet = own(["dotnet", "save"]);
+            dotnet.arg(state.join("dncache")).arg(entries);
+            log_to(&mut dotnet, &state.join("dncache-save.log"));
+            saves.push(dotnet);
+        }
+        saves.into_iter().filter_map(|mut save| save.spawn().ok()).collect()
+    }
+
+    /// What Turborepo really uses, for the summary.
+    fn note_cache_mode(&self, name: &str) {
+        let mode = if self.local_only { "off" } else { self.vars.get("TURBO_CACHE").unwrap_or("local:rw") };
+        let _ = fs::write(self.folder.state().join(name), format!("{mode}\n"));
+    }
+
+    async fn stop_caches(&mut self) {
+        self.service_is_ready().await;
+        // before the service, which its uploads need
+        if self.has_sccache {
+            sccache::stop(&self.env()).await;
+        }
+        if matches!(self.service, Service::On) {
+            service::stop(&self.env().with("TT_CACHE_SIDECAR_LOG", self.folder.state().join("turbo-server-errors.log").display()));
+        }
+    }
+}
+
+fn refusal_check_failed() -> Failed {
+    Failed(1, "refusal check failed".to_owned())
+}
+
+fn show(log: &Path) {
+    if let Ok(mut file) = File::open(log) {
+        let _ = io::copy(&mut file, &mut io::stderr());
+    }
+}
+
+fn append(log: &Path, text: &str) {
+    let _ = File::options().create(true).append(true).open(log).and_then(|mut file| io::Write::write_all(&mut file, text.as_bytes()));
+}
+
+fn log_to(command: &mut Command, log: &Path) {
+    let file = File::options().create(true).append(true).open(log).and_then(|file| Ok((file.try_clone()?, file)));
+    if let Ok((out, err)) = file {
+        command.stdout(out).stderr(err);
+    }
+}

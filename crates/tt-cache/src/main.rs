@@ -1,16 +1,16 @@
-//! `tt-cache`: for now its cache service, the package stores, the Docker layers, .NET uploads, the start of sccache and the summary
-//! of a run. `bin/tt-cache` still plans and runs, and calls this program.
+//! The command `tt-cache`. `bin/tt-cache` finds this program and starts it.
 //!
-//! A cache that cannot be used is a warning, never a failed build: every command here succeeds unless it was called the wrong way, or there is
-//! no run to summarize.
+//! A cache that cannot be used is a warning, never a failed build: the commands for one cache succeed unless they were called the wrong way.
 
 mod access;
 mod dotnet;
 mod env;
 mod job;
 mod layers;
+mod lock;
 mod remote;
 mod repository;
+mod run;
 mod sccache;
 mod service;
 mod shell;
@@ -19,32 +19,97 @@ mod storage_settings;
 mod store;
 mod summary;
 
-use std::process::ExitCode;
+use std::{
+    fs,
+    os::unix::process::CommandExt,
+    path::{Path, PathBuf},
+    process::{Command, ExitCode},
+    time::Duration,
+};
 
-const USAGE: &str = "usage: tt-cache service start|stop|env|sizes <hash-file>
-       tt-cache store restore|save|bench pnpm|uv|nuget <lockfile>...
-       tt-cache store restore-all|save-all <repository> <manifest.json> <log folder>
-       tt-cache layers key <image> <base-image> [word]...
-       tt-cache layers restore|save <name> <folder>
-       tt-cache dotnet save <run folder> <entries folder>
-       tt-cache sccache start|stop
-       tt-cache summary";
+use tt_cache_run::Folder;
+
+use env::Env;
+
+const USAGE: &str = "tt-cache - runs builds through Turborepo with a shared cache. Call it in the root of a repository.
+
+  tt-cache gen [--check]          write .turboturbo/ (turbo.json and wrappers) from the metadata of the projects.
+                                  --check only compares, for CI
+  tt-cache run [--materialize] <task> [turbo args]
+                                  start the caches, restore the package stores, run Turborepo, upload, print a summary.
+                                  Tasks: build | test | bundle | lint | all (build,test,bundle) | a,b (several in one run).
+                                  tt-cache never writes a file that you own. --materialize also copies the cached outputs
+                                  to their real places, and never over your files
+  tt-cache verify [--sample N] [--seed S] [--keep]
+                                  build N random tasks again without the cache, in a copy, and compare. A difference is an
+                                  input that nobody declared (exit 1). By hand, when a repository starts to use tt-cache
+  tt-cache summary                print the summary of the last run
+
+One cache without a run (tt-cache/README.md):
+  tt-cache store restore|save|bench pnpm|uv|nuget <lockfile>...
+  tt-cache layers key <image> <base-image> [word]...
+  tt-cache layers restore|save <name> <folder>
+  tt-cache service start|env|stop
+  tt-cache sccache start|stop
+
+Settings (more in docs/reference.md and tt-cache/README.md):
+  TT_CACHE_STORAGE_URL, TT_CACHE_STORAGE_KEY_ID, TT_CACHE_STORAGE_KEY_SECRET
+                                  the shared storage and its key, on any provider
+  TT_CACHE_STORAGE_READ_KEY_ID, TT_CACHE_STORAGE_READ_KEY_SECRET
+                                  the read-only key. CI needs it next to the other: a run that may not write reads with it
+  TT_CACHE_STORAGE_FILE           a file with these settings (~/.config/turboturbo/storage)
+  TT_CACHE_WRITE=1                also write. Only trusted CI can
+  TT_CACHE_OFF=1                  local caches only
+  TT_CACHE_AUTO_GEN=1             write an outdated .turboturbo/ again instead of refusing to run
+  TT_CACHE_DEV=0                  build a .NET solution from clean outputs, as CI does, and not on top of bin/ and obj/
+  TT_CACHE_DNCACHE=0              no compile cache for each project in a .NET solution build
+  TT_CACHE_BUDGET (10), TT_CACHE_STORE_RESTORE_BUDGET (30, at most 30, 0: no restores), TT_CACHE_BACKGROUND_SAVE_BUDGET (30)
+                                  seconds for the start of the caches, all restores and all uploads";
 
 #[tokio::main]
 async fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
     match args.iter().map(String::as_str).collect::<Vec<_>>()[..] {
-        ["service", "start"] => service::start(&env::Env::read()),
+        ["run", ..] => {
+            return with_checkout(async |home, folder| {
+                if !folder.is_generated() {
+                    return Err(format!("{} missing - run 'tt-cache gen' first", folder.path().display()));
+                }
+                lock::under_lock(home, folder, &args)?;
+                Ok(run::run(home, folder, &args[1..]).await)
+            })
+            .await;
+        }
+        ["gen", "--check", ..] => return with_checkout(async |home, folder| Err(python(home, "gen.py", folder, &args[1..]))).await,
+        [command @ ("gen" | "verify"), ..] => {
+            return with_checkout(async |home, folder| {
+                lock::under_lock(home, folder, &args)?;
+                Err(python(home, &format!("{command}.py"), folder, &args[1..]))
+            })
+            .await;
+        }
+        ["summary"] if !summary::print(&Env::read(), &Folder::of(Path::new(".")), None) => return ExitCode::FAILURE,
+        ["summary"] => {}
+        ["service", "start"] => {
+            let started = service::start(&Env::read());
+            started.said.iter().for_each(|line| eprintln!("{line}"));
+            shell::print(&started.changes);
+        }
         ["service", "serve"] => service::serve().await,
-        ["service", "stop"] => service::stop(&env::Env::read()),
-        ["service", "env"] => service::env(&env::Env::read()),
-        ["service", "sizes", file] => service::sizes(&env::Env::read(), file.as_ref()).await,
+        ["service", "stop"] => println!("tt-cache service: {}", service::stop(&Env::read())),
+        ["service", "env"] if service::storage_is_down(&Env::read()) => println!("export TURBO_CACHE=local:rw"),
+        ["service", "env"] => {}
+        ["service", "sizes", file] => {
+            let (env, Ok(list)) = (Env::read(), fs::read_to_string(file)) else { return ExitCode::SUCCESS };
+            let hashes: Vec<_> = list.lines().map(str::to_owned).collect();
+            let sizes = service::sizes(&env, &hashes, Duration::from_secs(env.number("TT_CACHE_SIZE_BUDGET", 5))).await;
+            eprintln!("tt-cache service: {}", sizes.said);
+            shell::print(&sizes.changes);
+        }
         ["store", action, ..] if store::run(action, &args[2..]).await => {}
-        ["dotnet", "save", run, entries] => dotnet::save(&env::Env::read(), run.as_ref(), entries.as_ref()).await,
-        ["sccache", "start"] => sccache::start(&env::Env::read()).await,
-        ["sccache", "stop"] => sccache::stop(&env::Env::read()).await,
-        ["summary"] if summary::run(&env::Env::read()) => {}
-        ["summary"] => return ExitCode::FAILURE,
+        ["dotnet", "save", run, entries] => dotnet::save(&Env::read(), run.as_ref(), entries.as_ref()).await,
+        ["sccache", "start"] => shell::print(&sccache::start(&Env::read()).await),
+        ["sccache", "stop"] => sccache::stop(&Env::read()).await,
         ["layers", action, ..] if layers::run(action, &args[2..]).await => {}
         _ => {
             eprintln!("{USAGE}");
@@ -52,4 +117,28 @@ async fn main() -> ExitCode {
         }
     }
     ExitCode::SUCCESS
+}
+
+/// For a command that works on the whole checkout: the installation of tt-cache and the current folder. An error is a wrong set-up.
+async fn with_checkout(command: impl AsyncFnOnce(&Path, &Folder) -> Result<u8, String>) -> ExitCode {
+    let home = std::env::var_os("TT_CACHE_HOME").map(PathBuf::from).ok_or("TT_CACHE_HOME is not set, call it as bin/tt-cache".to_owned());
+    let checkout = std::env::current_dir().map_err(|e| format!("no current folder: {e}"));
+    let result = match home.and_then(|home| Ok((home, checkout?))) {
+        Ok((home, checkout)) => command(&home, &Folder::of(&checkout)).await,
+        Err(why) => Err(why),
+    };
+    result.map_or_else(
+        |why| {
+            eprintln!("tt-cache: {why}");
+            ExitCode::from(2)
+        },
+        ExitCode::from,
+    )
+}
+
+/// Goes on as a script of tt-gen. Returns only when that fails.
+fn python(home: &Path, script: &str, folder: &Folder, args: &[String]) -> String {
+    let mut command = Command::new("python3");
+    command.arg("-I").arg(home.join("tt-gen").join(script)).arg("--root").arg(folder.checkout()).args(args);
+    format!("cannot start python3: {}", command.exec())
 }

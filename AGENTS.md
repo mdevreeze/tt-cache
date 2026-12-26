@@ -2,14 +2,14 @@
 
 Turbo Turbo (`tt-cache`) runs Linux builds through Turborepo. It discovers projects from their
 native metadata and generates a separate workspace in the consuming repo’s `.turboturbo/`.
-Start with [bin/tt-cache](bin/tt-cache) to follow a command from the CLI.
+Start with [main.rs](crates/tt-cache/src/main.rs) to follow a command from the CLI; [bin/tt-cache](bin/tt-cache) only starts that program.
 
 ## Where to start
 
 | If you’re working on… | Start here |
 | --- | --- |
 | Project discovery, task dependencies, hashes, outputs, verification or summaries | [Generator and task runner](tt-gen/AGENTS.md) |
-| The Rust program that replaces the scripts step by step: the caches and the summary of a run | [Rust crates](crates/AGENTS.md) |
+| The Rust program that replaces the scripts step by step: `tt-cache run` and the caches | [Rust crates](crates/AGENTS.md) |
 | Remote cache access, dependency stores, Rust compilation or Docker layers | [Cache scripts](tt-cache/AGENTS.md) |
 | MSBuild hooks, incremental builds or per-project C# cache hits | [.NET compile cache](tt-dotnet/AGENTS.md) |
 | A small reproduction across JS, Python, Rust and .NET | [Mock monorepo](fixtures/mock-monorepo/README.md) |

@@ -1,6 +1,6 @@
-//! `tt-cache sccache start|stop`: the sccache server of one run, for Rust compiles.
+//! The sccache server of one run, for Rust compiles.
 //!
-//! `start` prints shell code. Only the server gets the address and the token of the cache service: a build asks the server through a socket and
+//! Only the server gets the address and the token of the cache service: a build asks the server through a socket and
 //! cannot upload what it likes. A server that somebody else started is never used or stopped.
 
 use std::{
@@ -14,7 +14,9 @@ use std::{
 
 use tokio::{process::Command, time::timeout};
 
-use crate::{env::Env, job::now, shell::quoted};
+use tt_cache_run::Change;
+
+use crate::{env::Env, job::now};
 
 const VERSION: &str = "0.21.0";
 const SOCKET_DIR: &str = "tt-sccache.";
@@ -27,28 +29,36 @@ const PROXIES: [&str; 6] = ["HTTP_PROXY", "http_proxy", "ALL_PROXY", "all_proxy"
 /// the run was killed.
 const IDLE_SECONDS: &str = "7200";
 
-pub async fn start(env: &Env) {
-    println!("unset TT_CACHE_SCCACHE_REMOTE TT_CACHE_SCCACHE_TOKEN TT_CACHE_SCCACHE_WRITER");
+/// Returns what the build must have in its environment, and takes the settings of the service out of it.
+pub async fn start(env: &Env) -> Vec<Change> {
     stop(env).await;
-    match try_start(env).await {
-        Ok(lines) => print!("{lines}"),
-        Err(why) => {
-            say(&format!("{why} -> not using sccache"));
-            println!("unset TT_CACHE_SCCACHE_DIR SCCACHE_SERVER_UDS");
-            if env.get("RUSTC_WRAPPER") == Some("sccache") {
-                println!("unset RUSTC_WRAPPER");
-            }
-        }
-    }
+    let started = try_start(env).await.unwrap_or_else(|why| {
+        say(&format!("{why} -> not using sccache"));
+        let wrapper = (env.get("RUSTC_WRAPPER") == Some("sccache")).then_some("RUSTC_WRAPPER");
+        ["TT_CACHE_SCCACHE_DIR", "SCCACHE_SERVER_UDS"].into_iter().chain(wrapper).map(Change::unset).collect()
+    });
+    ["TT_CACHE_SCCACHE_REMOTE", "TT_CACHE_SCCACHE_TOKEN", "TT_CACHE_SCCACHE_WRITER"].map(Change::unset).into_iter().chain(started).collect()
 }
 
 /// Waits for uploads that are under way.
 pub async fn stop(env: &Env) {
-    let Some(dir) = env.path("TT_CACHE_SCCACHE_DIR").filter(|dir| is_ours(dir)) else { return };
-    if let Some(program) = env.path("TT_CACHE_SCCACHE_BIN") {
-        let _ = succeeds(Server { program, socket: dir.join("s") }.command(None).arg("--stop-server"), Duration::from_secs(12)).await;
+    if let Some(server) = running(env) {
+        let _ = succeeds(server.command(None).arg("--stop-server"), Duration::from_secs(12)).await;
     }
-    let _ = fs::remove_dir_all(dir);
+    if let Some(dir) = env.path("TT_CACHE_SCCACHE_DIR").filter(|dir| is_ours(dir)) {
+        let _ = fs::remove_dir_all(dir);
+    }
+}
+
+/// What the server of this run did, as JSON. `None` when it does not answer.
+pub async fn stats(env: &Env) -> Option<String> {
+    output(running(env)?.command(None).args(["--show-stats", "--stats-format=json"]), Duration::from_secs(5)).await
+}
+
+/// The server that an earlier `start` of this user left in the environment.
+fn running(env: &Env) -> Option<Server> {
+    let dir = env.path("TT_CACHE_SCCACHE_DIR").filter(|dir| is_ours(dir))?;
+    Some(Server { program: env.path("TT_CACHE_SCCACHE_BIN")?, socket: dir.join("s") })
 }
 
 fn say(text: &str) {
@@ -121,8 +131,8 @@ impl Server {
     }
 }
 
-/// Shell code for the caller, or why there is no server.
-async fn try_start(env: &Env) -> Result<String, String> {
+/// `Err` says why there is no server.
+async fn try_start(env: &Env) -> Result<Vec<Change>, String> {
     let budget = Budget(env.get("TT_CACHE_DEADLINE").and_then(|end| end.parse().ok()));
     if budget.is_spent() {
         return Err("no time left to start".to_owned());
@@ -159,8 +169,8 @@ async fn try_start(env: &Env) -> Result<String, String> {
         }
     }
 
-    let mut lines = String::from("unset SCCACHE_SERVER_PORT\n");
-    let mut export = |name: &str, value: &str| lines.push_str(&format!("export {name}={}\n", quoted(value)));
+    let mut changes = vec![Change::unset("SCCACHE_SERVER_PORT")];
+    let mut export = |name: &str, value: &str| changes.push(Change::set(name, value));
     export("SCCACHE_SERVER_UDS", &server.socket.to_string_lossy());
     export("TT_CACHE_SCCACHE_BIN", &server.program.to_string_lossy());
     // cargo runs sccache through the wrapper, which decides what a build in another folder may use
@@ -170,7 +180,7 @@ async fn try_start(env: &Env) -> Result<String, String> {
         export("CARGO_INCREMENTAL", "0");
     }
     export("TT_CACHE_SCCACHE_DIR", &dir.keep().to_string_lossy());
-    Ok(lines)
+    Ok(changes)
 }
 
 /// The pinned sccache: from the tools folder, from `PATH` when it is that very version, or a verified download when the settings allow one.

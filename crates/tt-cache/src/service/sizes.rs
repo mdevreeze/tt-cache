@@ -1,17 +1,14 @@
 //! Turborepo has one time limit for all downloads of a run and one for all uploads. A short one is right for a lookup and wrong for an
 //! artifact of 600 MB, so both follow from the largest artifact that this run will fetch.
 
-use std::{
-    fs,
-    path::Path,
-    time::{Duration, SystemTime, UNIX_EPOCH},
-};
+use std::time::Duration;
 
 use futures_util::{StreamExt, stream};
 use reqwest::{Client, StatusCode, header::CONTENT_LENGTH};
 use tt_cache_model::TurboHash;
 
-use super::say;
+use tt_cache_run::Change;
+
 use crate::env::Env;
 
 /// Seconds, plus the time the largest artifact takes at the slowest speed that is still worth it.
@@ -48,32 +45,37 @@ impl TimeLimits {
     }
 }
 
-/// Looks up every planned task in the running service, all within one deadline. Whatever goes wrong, the limits from `start` stay.
-pub async fn sizes(env: &Env, file: &Path) {
-    let (Some(api), Some(token), Ok(list)) = (env.get("TURBO_API"), env.get("TURBO_TOKEN"), fs::read_to_string(file)) else { return };
-    let hashes: Vec<_> = list.lines().filter_map(|line| TurboHash::parse(line.trim()).ok()).collect();
-    let now = SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default();
-    let budget = Duration::from_secs(env.number("TT_CACHE_SIZE_BUDGET", 5));
-    let left = env
-        .get("TT_CACHE_SIZE_DEADLINE_MS")
-        .and_then(|end| end.parse().ok())
-        .map_or(budget, |end| Duration::from_millis(end).saturating_sub(now));
+/// New limits. Whatever goes wrong, there are none, and those from `start` stay.
+#[derive(Default)]
+pub struct Sizes {
+    pub said: String,
+    pub changes: Vec<Change>,
+}
 
-    let Ok(client) = Client::builder().no_proxy().build() else { return };
+/// Looks up every planned task in the running service, all together for at most `limit`.
+pub async fn sizes(env: &Env, hashes: &[String], limit: Duration) -> Sizes {
+    let (Some(api), Some(token)) = (env.get("TURBO_API"), env.get("TURBO_TOKEN")) else {
+        return Sizes::default();
+    };
+    let hashes: Vec<_> = hashes.iter().filter_map(|hash| TurboHash::parse(hash.trim()).ok()).collect();
+    let Ok(client) = Client::builder().no_proxy().build() else { return Sizes::default() };
     let size = async |hash: &TurboHash| {
         let answer = client.head(format!("{api}/v8/artifacts/{hash}")).bearer_auth(token).send().await.ok()?;
         (answer.status() == StatusCode::OK).then(|| answer.headers().get(CONTENT_LENGTH)?.to_str().ok()?.parse::<u64>().ok())?
     };
     let lookups = stream::iter(&hashes).map(size).buffer_unordered(16).filter_map(async |size| size).collect::<Vec<_>>();
-    let Ok(found) = tokio::time::timeout(left, lookups).await else {
-        say("sizes: deadline reached, the default time limits stay");
-        return;
+    let Ok(found) = tokio::time::timeout(limit, lookups).await else {
+        return Sizes { said: "sizes: deadline reached, the default time limits stay".to_owned(), changes: Vec::new() };
     };
     let largest = found.iter().copied().max().unwrap_or(0);
     let limits = TimeLimits::new(env);
-    println!("export TURBO_REMOTE_CACHE_TIMEOUT={}", limits.download(largest));
-    println!("export TURBO_REMOTE_CACHE_UPLOAD_TIMEOUT={}", limits.upload(largest));
-    say(&format!("sizes: {} planned, {} remote hits, largest {largest} bytes", hashes.len(), found.len()));
+    Sizes {
+        said: format!("sizes: {} planned, {} remote hits, largest {largest} bytes", hashes.len(), found.len()),
+        changes: vec![
+            Change::set("TURBO_REMOTE_CACHE_TIMEOUT", limits.download(largest)),
+            Change::set("TURBO_REMOTE_CACHE_UPLOAD_TIMEOUT", limits.upload(largest)),
+        ],
+    }
 }
 
 #[cfg(test)]
