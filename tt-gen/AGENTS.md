@@ -7,7 +7,6 @@
 | Why was a project discovered, skipped or rebuilt? | [gen.py](gen.py) reads metadata, builds the graph and writes Turbo config, wrappers and the manifest. |
 | Where are state, logs and scratch files? | [layout.py](layout.py) names the folder and says why it is called `node_modules`. |
 | Which files are excluded? | [policy.json](policy.json) holds the file policy. The Rust program is built with a copy of it. |
-| Why did verification differ? | [verify.py](verify.py) compares sampled rebuilds. |
 | How does .NET fit in? | [redirect.props](redirect.props) redirects project outputs, [no-new-lock.targets](no-new-lock.targets) keeps a restore from creating lockfiles. [dncache.py](dncache.py) prepares [solution compile caching](../tt-dotnet/AGENTS.md). |
 
 Run `tt-gen/test/run.sh`: it tests the generator, and the staging code from the outside, so build the Rust program first. `TT_CACHE_TEST_PART=1/4` runs one of four parts. Use `-k` to select tests

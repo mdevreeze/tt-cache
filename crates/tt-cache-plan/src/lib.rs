@@ -22,7 +22,10 @@ mod uncached;
 
 use std::path::{Path, PathBuf};
 
+pub use files::join;
 pub use fingerprints::write as write_fingerprints;
+pub use manifest::{Manifest, Project};
+pub use secrets::is_secret;
 use tt_cache_run::{Folder, Vars};
 
 /// The steps take what an earlier one left in the state folder. An error is a message for the user.

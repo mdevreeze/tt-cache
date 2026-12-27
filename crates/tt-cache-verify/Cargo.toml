@@ -1,0 +1,22 @@
+[package]
+name = "tt-cache-verify"
+description = "Builds some tasks again without the cache, and compares the outputs with the cached ones."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+regex = "1"
+tempfile = "3"
+tokio = { version = "1.55", features = ["process", "time"] }
+tt-cache-plan = { path = "../tt-cache-plan" }
+tt-cache-run = { path = "../tt-cache-run" }
+tt-cache-stage = { path = "../tt-cache-stage" }
+
+[dev-dependencies]
+serde_json = "1"
+tokio = { version = "1.55", features = ["macros", "rt-multi-thread"] }

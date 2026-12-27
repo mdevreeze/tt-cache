@@ -93,7 +93,7 @@ pub async fn run(home: &Path, folder: &Folder, args: &[String]) -> u8 {
 }
 
 /// Completes when somebody ends this process.
-async fn ended() -> u8 {
+pub async fn ended() -> u8 {
     let wait = async |kind: SignalKind| match signal(kind) {
         Ok(mut signal) => {
             signal.recv().await;
