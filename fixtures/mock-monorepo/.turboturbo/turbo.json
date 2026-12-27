@@ -1,7 +1,6 @@
 {
   "$schema": "https://turborepo.com/schema.json",
   "envMode": "strict",
-  "ui": "stream",
   "globalEnv": [
     "TT_CACHE_SALT",
     "CI_TARGET_PLATFORM"
@@ -63,32 +62,34 @@
     "JAVA_HOME"
   ],
   "tasks": {
-    "build": {
-      "dependsOn": [
-        "^build"
-      ],
-      "outputs": []
-    },
-    "bundle": {
-      "dependsOn": [
-        "^build",
-        "build"
-      ],
-      "outputs": []
-    },
-    "test": {
-      "dependsOn": [
-        "build",
-        "^build"
-      ],
-      "outputs": []
-    },
-    "lint": {
-      "outputs": []
-    },
     "@tt-cache/dotnet-app#build": {
       "dependsOn": [
         "^build"
+      ],
+      "env": [
+        "Configuration",
+        "Platform",
+        "TargetFramework*",
+        "RuntimeIdentifier",
+        "SelfContained",
+        "Version*",
+        "ContinuousIntegrationBuild",
+        "Deterministic",
+        "MSBUILD*",
+        "DOTNET_*",
+        "!DOTNET_ROOT",
+        "!DOTNET_ROOT_*",
+        "!DOTNET_CLI_HOME",
+        "!DOTNET_NOLOGO",
+        "!DOTNET_CLI_TELEMETRY_OPTOUT",
+        "!DOTNET_SKIP_FIRST_TIME_EXPERIENCE",
+        "!DOTNET_MULTILEVEL_LOOKUP",
+        "!DOTNET_GENERATE_ASPNET_CERTIFICATE",
+        "!DOTNET_CLI_UI_LANGUAGE",
+        "!DOTNET_HOST_PATH",
+        "SOURCE_DATE_EPOCH",
+        "UseSharedCompilation",
+        "UseRazorBuildServer"
       ],
       "inputs": [
         "$TURBO_ROOT$/../dotnet/App/**",
@@ -124,6 +125,11 @@
       ],
       "outputs": [
         "out/build/**"
+      ]
+    },
+    "@tt-cache/dotnet-lib#build": {
+      "dependsOn": [
+        "^build"
       ],
       "env": [
         "Configuration",
@@ -149,11 +155,6 @@
         "SOURCE_DATE_EPOCH",
         "UseSharedCompilation",
         "UseRazorBuildServer"
-      ]
-    },
-    "@tt-cache/dotnet-lib#build": {
-      "dependsOn": [
-        "^build"
       ],
       "inputs": [
         "$TURBO_ROOT$/../dotnet/Lib/**",
@@ -189,37 +190,25 @@
       ],
       "outputs": [
         "out/build/**"
-      ],
-      "env": [
-        "Configuration",
-        "Platform",
-        "TargetFramework*",
-        "RuntimeIdentifier",
-        "SelfContained",
-        "Version*",
-        "ContinuousIntegrationBuild",
-        "Deterministic",
-        "MSBUILD*",
-        "DOTNET_*",
-        "!DOTNET_ROOT",
-        "!DOTNET_ROOT_*",
-        "!DOTNET_CLI_HOME",
-        "!DOTNET_NOLOGO",
-        "!DOTNET_CLI_TELEMETRY_OPTOUT",
-        "!DOTNET_SKIP_FIRST_TIME_EXPERIENCE",
-        "!DOTNET_MULTILEVEL_LOOKUP",
-        "!DOTNET_GENERATE_ASPNET_CERTIFICATE",
-        "!DOTNET_CLI_UI_LANGUAGE",
-        "!DOTNET_HOST_PATH",
-        "SOURCE_DATE_EPOCH",
-        "UseSharedCompilation",
-        "UseRazorBuildServer"
       ]
     },
     "@tt-cache/js-mock-ui-lib#build": {
       "dependsOn": [
         "^build"
       ],
+      "env": [
+        "NODE_ENV",
+        "NODE_OPTIONS",
+        "NODE_PATH",
+        "BABEL_ENV",
+        "PNPM_NODE_LINKER",
+        "npm_config_node_linker",
+        "TSC_*",
+        "ESBUILD_*",
+        "VITE_*",
+        "VITEST_*",
+        "SOURCE_DATE_EPOCH"
+      ],
       "inputs": [
         "$TURBO_ROOT$/../packages/ui-lib/**",
         "!$TURBO_ROOT$/../packages/ui-lib/**/node_modules/**",
@@ -255,6 +244,12 @@
       ],
       "outputs": [
         "out/build/**"
+      ]
+    },
+    "@tt-cache/js-mock-ui-lib#test": {
+      "dependsOn": [
+        "^build",
+        "build"
       ],
       "env": [
         "NODE_ENV",
@@ -268,12 +263,6 @@
         "VITE_*",
         "VITEST_*",
         "SOURCE_DATE_EPOCH"
-      ]
-    },
-    "@tt-cache/js-mock-ui-lib#test": {
-      "dependsOn": [
-        "build",
-        "^build"
       ],
       "inputs": [
         "$TURBO_ROOT$/../packages/ui-lib/**",
@@ -310,25 +299,25 @@
       ],
       "outputs": [
         "out/test/**"
-      ],
-      "env": [
-        "NODE_ENV",
-        "NODE_OPTIONS",
-        "NODE_PATH",
-        "BABEL_ENV",
-        "PNPM_NODE_LINKER",
-        "npm_config_node_linker",
-        "TSC_*",
-        "ESBUILD_*",
-        "VITE_*",
-        "VITEST_*",
-        "SOURCE_DATE_EPOCH"
       ]
     },
     "@tt-cache/js-mock-utils#build": {
       "dependsOn": [
         "^build"
       ],
+      "env": [
+        "NODE_ENV",
+        "NODE_OPTIONS",
+        "NODE_PATH",
+        "BABEL_ENV",
+        "PNPM_NODE_LINKER",
+        "npm_config_node_linker",
+        "TSC_*",
+        "ESBUILD_*",
+        "VITE_*",
+        "VITEST_*",
+        "SOURCE_DATE_EPOCH"
+      ],
       "inputs": [
         "$TURBO_ROOT$/../packages/utils/**",
         "!$TURBO_ROOT$/../packages/utils/**/node_modules/**",
@@ -364,6 +353,12 @@
       ],
       "outputs": [
         "out/build/**"
+      ]
+    },
+    "@tt-cache/js-mock-utils#test": {
+      "dependsOn": [
+        "^build",
+        "build"
       ],
       "env": [
         "NODE_ENV",
@@ -377,12 +372,6 @@
         "VITE_*",
         "VITEST_*",
         "SOURCE_DATE_EPOCH"
-      ]
-    },
-    "@tt-cache/js-mock-utils#test": {
-      "dependsOn": [
-        "build",
-        "^build"
       ],
       "inputs": [
         "$TURBO_ROOT$/../packages/utils/**",
@@ -419,6 +408,11 @@
       ],
       "outputs": [
         "out/test/**"
+      ]
+    },
+    "@tt-cache/js-mock-web#build": {
+      "dependsOn": [
+        "^build"
       ],
       "env": [
         "NODE_ENV",
@@ -432,11 +426,6 @@
         "VITE_*",
         "VITEST_*",
         "SOURCE_DATE_EPOCH"
-      ]
-    },
-    "@tt-cache/js-mock-web#build": {
-      "dependsOn": [
-        "^build"
       ],
       "inputs": [
         "$TURBO_ROOT$/../apps/web/**",
@@ -473,6 +462,13 @@
       ],
       "outputs": [
         "out/build/**"
+      ]
+    },
+    "@tt-cache/js-mock-web#bundle": {
+      "dependsOn": [
+        "^build",
+        "build",
+        "@tt-cache/py-analytics#build"
       ],
       "env": [
         "NODE_ENV",
@@ -486,13 +482,6 @@
         "VITE_*",
         "VITEST_*",
         "SOURCE_DATE_EPOCH"
-      ]
-    },
-    "@tt-cache/js-mock-web#bundle": {
-      "dependsOn": [
-        "^build",
-        "build",
-        "@tt-cache/py-analytics#build"
       ],
       "inputs": [
         "$TURBO_ROOT$/../apps/web/**",
@@ -529,6 +518,12 @@
       ],
       "outputs": [
         "out/bundle/**"
+      ]
+    },
+    "@tt-cache/js-mock-web#test": {
+      "dependsOn": [
+        "^build",
+        "build"
       ],
       "env": [
         "NODE_ENV",
@@ -542,12 +537,6 @@
         "VITE_*",
         "VITEST_*",
         "SOURCE_DATE_EPOCH"
-      ]
-    },
-    "@tt-cache/js-mock-web#test": {
-      "dependsOn": [
-        "build",
-        "^build"
       ],
       "inputs": [
         "$TURBO_ROOT$/../apps/web/**",
@@ -584,25 +573,34 @@
       ],
       "outputs": [
         "out/test/**"
-      ],
-      "env": [
-        "NODE_ENV",
-        "NODE_OPTIONS",
-        "NODE_PATH",
-        "BABEL_ENV",
-        "PNPM_NODE_LINKER",
-        "npm_config_node_linker",
-        "TSC_*",
-        "ESBUILD_*",
-        "VITE_*",
-        "VITEST_*",
-        "SOURCE_DATE_EPOCH"
       ]
     },
     "@tt-cache/py-analytics#build": {
       "dependsOn": [
         "^build"
       ],
+      "env": [
+        "UV_PYTHON",
+        "UV_PYTHON_PREFERENCE",
+        "UV_PYTHON_DOWNLOADS",
+        "UV_COMPILE_BYTECODE",
+        "UV_NO_BINARY*",
+        "UV_NO_BUILD*",
+        "UV_CONSTRAINT",
+        "UV_OVERRIDE",
+        "UV_BUILD_CONSTRAINT",
+        "PYTHONHASHSEED",
+        "PYTHONOPTIMIZE",
+        "PYTHONPATH",
+        "SOURCE_DATE_EPOCH",
+        "SETUPTOOLS_*",
+        "HATCH_*",
+        "CFLAGS",
+        "CXXFLAGS",
+        "LDFLAGS",
+        "CC",
+        "CXX"
+      ],
       "inputs": [
         "$TURBO_ROOT$/../py/analytics/**",
         "!$TURBO_ROOT$/../py/analytics/**/.venv/**",
@@ -641,6 +639,12 @@
       ],
       "outputs": [
         "out/build/**"
+      ]
+    },
+    "@tt-cache/py-analytics#test": {
+      "dependsOn": [
+        "^build",
+        "build"
       ],
       "env": [
         "UV_PYTHON",
@@ -663,12 +667,6 @@
         "LDFLAGS",
         "CC",
         "CXX"
-      ]
-    },
-    "@tt-cache/py-analytics#test": {
-      "dependsOn": [
-        "build",
-        "^build"
       ],
       "inputs": [
         "$TURBO_ROOT$/../py/analytics/**",
@@ -708,34 +706,39 @@
       ],
       "outputs": [
         "out/test/**"
-      ],
-      "env": [
-        "UV_PYTHON",
-        "UV_PYTHON_PREFERENCE",
-        "UV_PYTHON_DOWNLOADS",
-        "UV_COMPILE_BYTECODE",
-        "UV_NO_BINARY*",
-        "UV_NO_BUILD*",
-        "UV_CONSTRAINT",
-        "UV_OVERRIDE",
-        "UV_BUILD_CONSTRAINT",
-        "PYTHONHASHSEED",
-        "PYTHONOPTIMIZE",
-        "PYTHONPATH",
-        "SOURCE_DATE_EPOCH",
-        "SETUPTOOLS_*",
-        "HATCH_*",
-        "CFLAGS",
-        "CXXFLAGS",
-        "LDFLAGS",
-        "CC",
-        "CXX"
       ]
     },
     "@tt-cache/rust-mock-cli#build": {
       "dependsOn": [
         "^build"
       ],
+      "env": [
+        "RUSTFLAGS",
+        "CARGO_ENCODED_RUSTFLAGS",
+        "RUSTDOCFLAGS",
+        "RUSTC_BOOTSTRAP",
+        "RUSTC_WORKSPACE_WRAPPER",
+        "RUSTUP_TOOLCHAIN",
+        "CARGO_INCREMENTAL",
+        "CARGO_BUILD_*",
+        "CARGO_PROFILE_*",
+        "CARGO_TARGET_*",
+        "CARGO_CFG_*",
+        "CARGO_ENCODED_*",
+        "CFLAGS",
+        "CXXFLAGS",
+        "CPPFLAGS",
+        "LDFLAGS",
+        "CC",
+        "CXX",
+        "AR",
+        "LD",
+        "CC_*",
+        "CXX_*",
+        "PKG_CONFIG*",
+        "SOURCE_DATE_EPOCH",
+        "MACOSX_DEPLOYMENT_TARGET"
+      ],
       "inputs": [
         "$TURBO_ROOT$/../rust/cli/**",
         "!$TURBO_ROOT$/../rust/cli/**/.tt-cache/**",
@@ -768,6 +771,12 @@
       ],
       "outputs": [
         "out/build/**"
+      ]
+    },
+    "@tt-cache/rust-mock-cli#test": {
+      "dependsOn": [
+        "^build",
+        "build"
       ],
       "env": [
         "RUSTFLAGS",
@@ -795,12 +804,6 @@
         "PKG_CONFIG*",
         "SOURCE_DATE_EPOCH",
         "MACOSX_DEPLOYMENT_TARGET"
-      ]
-    },
-    "@tt-cache/rust-mock-cli#test": {
-      "dependsOn": [
-        "build",
-        "^build"
       ],
       "inputs": [
         "$TURBO_ROOT$/../rust/cli/**",
@@ -834,39 +837,39 @@
       ],
       "outputs": [
         "out/test/**"
-      ],
-      "env": [
-        "RUSTFLAGS",
-        "CARGO_ENCODED_RUSTFLAGS",
-        "RUSTDOCFLAGS",
-        "RUSTC_BOOTSTRAP",
-        "RUSTC_WORKSPACE_WRAPPER",
-        "RUSTUP_TOOLCHAIN",
-        "CARGO_INCREMENTAL",
-        "CARGO_BUILD_*",
-        "CARGO_PROFILE_*",
-        "CARGO_TARGET_*",
-        "CARGO_CFG_*",
-        "CARGO_ENCODED_*",
-        "CFLAGS",
-        "CXXFLAGS",
-        "CPPFLAGS",
-        "LDFLAGS",
-        "CC",
-        "CXX",
-        "AR",
-        "LD",
-        "CC_*",
-        "CXX_*",
-        "PKG_CONFIG*",
-        "SOURCE_DATE_EPOCH",
-        "MACOSX_DEPLOYMENT_TARGET"
       ]
     },
     "@tt-cache/rust-mock-core#build": {
       "dependsOn": [
         "^build"
       ],
+      "env": [
+        "RUSTFLAGS",
+        "CARGO_ENCODED_RUSTFLAGS",
+        "RUSTDOCFLAGS",
+        "RUSTC_BOOTSTRAP",
+        "RUSTC_WORKSPACE_WRAPPER",
+        "RUSTUP_TOOLCHAIN",
+        "CARGO_INCREMENTAL",
+        "CARGO_BUILD_*",
+        "CARGO_PROFILE_*",
+        "CARGO_TARGET_*",
+        "CARGO_CFG_*",
+        "CARGO_ENCODED_*",
+        "CFLAGS",
+        "CXXFLAGS",
+        "CPPFLAGS",
+        "LDFLAGS",
+        "CC",
+        "CXX",
+        "AR",
+        "LD",
+        "CC_*",
+        "CXX_*",
+        "PKG_CONFIG*",
+        "SOURCE_DATE_EPOCH",
+        "MACOSX_DEPLOYMENT_TARGET"
+      ],
       "inputs": [
         "$TURBO_ROOT$/../rust/core/**",
         "!$TURBO_ROOT$/../rust/core/**/.tt-cache/**",
@@ -898,6 +901,12 @@
       ],
       "outputs": [
         "out/build/**"
+      ]
+    },
+    "@tt-cache/rust-mock-core#test": {
+      "dependsOn": [
+        "^build",
+        "build"
       ],
       "env": [
         "RUSTFLAGS",
@@ -925,12 +934,6 @@
         "PKG_CONFIG*",
         "SOURCE_DATE_EPOCH",
         "MACOSX_DEPLOYMENT_TARGET"
-      ]
-    },
-    "@tt-cache/rust-mock-core#test": {
-      "dependsOn": [
-        "build",
-        "^build"
       ],
       "inputs": [
         "$TURBO_ROOT$/../rust/core/**",
@@ -963,34 +966,32 @@
       ],
       "outputs": [
         "out/test/**"
-      ],
-      "env": [
-        "RUSTFLAGS",
-        "CARGO_ENCODED_RUSTFLAGS",
-        "RUSTDOCFLAGS",
-        "RUSTC_BOOTSTRAP",
-        "RUSTC_WORKSPACE_WRAPPER",
-        "RUSTUP_TOOLCHAIN",
-        "CARGO_INCREMENTAL",
-        "CARGO_BUILD_*",
-        "CARGO_PROFILE_*",
-        "CARGO_TARGET_*",
-        "CARGO_CFG_*",
-        "CARGO_ENCODED_*",
-        "CFLAGS",
-        "CXXFLAGS",
-        "CPPFLAGS",
-        "LDFLAGS",
-        "CC",
-        "CXX",
-        "AR",
-        "LD",
-        "CC_*",
-        "CXX_*",
-        "PKG_CONFIG*",
-        "SOURCE_DATE_EPOCH",
-        "MACOSX_DEPLOYMENT_TARGET"
       ]
+    },
+    "build": {
+      "dependsOn": [
+        "^build"
+      ],
+      "outputs": []
+    },
+    "bundle": {
+      "dependsOn": [
+        "^build",
+        "build"
+      ],
+      "outputs": []
+    },
+    "lint": {
+      "dependsOn": [],
+      "outputs": []
+    },
+    "test": {
+      "dependsOn": [
+        "^build",
+        "build"
+      ],
+      "outputs": []
     }
-  }
+  },
+  "ui": "stream"
 }

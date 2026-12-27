@@ -18,9 +18,10 @@ impl Job {
     /// `None` when there is no such folder of this user's own: `/tmp` is shared.
     pub fn open(env: &Env) -> Option<Self> {
         let user = rustix::process::geteuid().as_raw();
-        let dir = env.path("TT_CACHE_JOB_DIR").or_else(|| Some(env.path("RUNNER_TEMP")?.join("tt-cache"))).unwrap_or_else(|| {
-            env.path("TMPDIR").unwrap_or_else(|| "/tmp".into()).join(format!("tt-cache-{user}"))
-        });
+        let dir = env
+            .path("TT_CACHE_JOB_DIR")
+            .or_else(|| Some(env.path("RUNNER_TEMP")?.join("tt-cache")))
+            .unwrap_or_else(|| env.path("TMPDIR").unwrap_or_else(|| "/tmp".into()).join(format!("tt-cache-{user}")));
         if !dir.is_dir() {
             DirBuilder::new().recursive(true).mode(0o700).create(&dir).ok()?;
         }

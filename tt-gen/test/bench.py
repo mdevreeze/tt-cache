@@ -166,8 +166,8 @@ def main():
     with tempfile.TemporaryDirectory(prefix="tt-bench-") as td:
         b = Bench(Path(td).resolve() / "repo")
         projs = json.loads((b.gen / "manifest.json").read_text())["projects"].values()
-        globs = {g for p in projs for gs in p["outputs"].values() for g in gs}
-        inplace = {g for p in projs for t, gs in p["outputs"].items() if p["modes"][t] == "inplace" for g in gs}
+        globs = {g for p in projs for gs in p.get("outputs", {}).values() for g in gs}
+        inplace = {g for p in projs for t, gs in p.get("outputs", {}).items() if p["modes"][t] == "inplace" for g in gs}
         b.plant(g[:-3] + "/tt-user-file.txt" if g.endswith("/**") else g for g in globs if g.endswith("/**") or g not in inplace)
         print("| scenario | hit / miss | wall | notes |\n|---|---|---|---|")
         b.tt(writer, "cold")

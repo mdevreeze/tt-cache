@@ -1,31 +1,37 @@
 {
-  "name": "@tt-cache/rust-mock-cli",
-  "version": "0.0.0",
-  "private": true,
-  "description": "generated wrapper for rust project rust/cli",
   "dependencies": {
     "@tt-cache/rust-mock-core": "workspace:*"
   },
+  "description": "generated wrapper for rust project rust/cli",
+  "name": "@tt-cache/rust-mock-cli",
+  "private": true,
   "scripts": {
     "build": "\"${TT_CACHE_HOME:?run through bin/tt-cache}/bin/tt-cache\" stage ../.. run rust-mock-cli build",
     "test": "\"${TT_CACHE_HOME:?run through bin/tt-cache}/bin/tt-cache\" stage ../.. run rust-mock-cli test"
   },
   "tt": {
-    "lang": "rust",
-    "dir": "rust/cli",
-    "outputs": {
-      "build": [
-        "rust/target/debug/mock-cli"
-      ],
-      "test": []
+    "cwd": {
+      "build": "rust",
+      "test": "rust"
     },
+    "dir": "rust/cli",
+    "lang": "rust",
     "modes": {
       "build": "redirect",
       "test": "redirect"
     },
-    "cwd": {
-      "build": "rust",
-      "test": "rust"
+    "native": {
+      "build": "cargo build -p mock-cli --locked",
+      "test": "cargo test -p mock-cli --locked"
+    },
+    "outputs": {
+      "build": [
+        "rust/target/debug/mock-cli"
+      ]
+    },
+    "shared": {
+      "build": "cargo-521fe5c9-debug",
+      "test": "cargo-521fe5c9-debug"
     },
     "steps": {
       "build": [
@@ -39,19 +45,7 @@
         "printf 'build.rustflags = [\"--remap-path-prefix=%s=/tt\", \"--remap-path-prefix=%s=/cargo\"]\\n' \"$R\" \"${CARGO_HOME:-$HOME/.cargo}\" > \"$W/remap.toml\"",
         "cargo test -p mock-cli --locked --config \"$W/remap.toml\" || { rc=$?; [ \"${RUSTC_WRAPPER:-}\" = sccache ] && ! timeout 5 sccache --show-stats >/dev/null 2>&1 || exit $rc; echo 'tt-cache: sccache unavailable, retrying without it' >&2; env -u RUSTC_WRAPPER cargo test -p mock-cli --locked --config \"$W/remap.toml\"; }"
       ]
-    },
-    "shared": {
-      "build": "cargo-521fe5c9-debug",
-      "test": "cargo-521fe5c9-debug"
-    },
-    "restores": {
-      "build": [],
-      "test": []
-    },
-    "native": {
-      "build": "cargo build -p mock-cli --locked",
-      "test": "cargo test -p mock-cli --locked"
-    },
-    "uncached": {}
-  }
+    }
+  },
+  "version": "0.0.0"
 }

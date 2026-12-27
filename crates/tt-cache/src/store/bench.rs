@@ -135,7 +135,9 @@ impl Install<'_> {
             files.next().filter(|_| files.next().is_none())
         };
         let project = (self.store.lockfiles.len() == 1).then(|| only(self.project, "csproj")).flatten();
-        project.or_else(|| self.project.ancestors().take_while(|dir| dir.starts_with(self.copy)).find_map(|dir| only(dir, "sln").or_else(|| only(dir, "slnx"))))
+        project.or_else(|| {
+            self.project.ancestors().take_while(|dir| dir.starts_with(self.copy)).find_map(|dir| only(dir, "sln").or_else(|| only(dir, "slnx")))
+        })
     }
 }
 

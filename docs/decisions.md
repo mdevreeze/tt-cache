@@ -2,6 +2,14 @@
 
 One entry per decision, newest first. Each entry says what was decided, why, and what it changes. Superseded entries stay, marked as such.
 
+## 2026-12-26 · The generator moves to Rust
+
+The fourth of five parts of the fifth step of the Rust program (2026-12-23). The crate `tt-cache-generate` replaces `gen.py`. Before the switch, both made the
+same graph for 172 test repositories, or both refused. The program knows which sources decided the graph, so `tt-cache run` checks that in its own process.
+pnpm lists the packages of its workspace, also when tt-cache cannot read the patterns itself. `turboturbo.toml` is read strictly: every unknown name is an
+error with its line. The manifest has only fields that something reads, and leaves empty ones out. `exclude` with a package that another one needs is now an
+error also without a `pnpm-workspace.yaml`: before, the key of the other package missed it.
+
 ## 2026-12-26 · `tt-cache verify` moves to Rust
 
 The third of five parts of the fifth step of the Rust program (2026-12-23). The crate `tt-cache-verify` replaces `verify.py`, with the same checks and

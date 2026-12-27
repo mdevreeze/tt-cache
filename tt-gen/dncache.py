@@ -952,7 +952,7 @@ def plain_guard(gen: Path, cwd: str) -> str:
 
 
 def is_dev(gen: Path, slug: str) -> bool:
-    """this build keeps the existing bin/ and obj/ (decided by `tt-cache run`: gen.py dev_builds)"""
+    """this build keeps the existing bin/ and obj/ (decided by `tt-cache run`: crates/tt-cache-plan/src/developer.rs)"""
     try:
         return slug in json.loads((gen / LOCAL / "state" / "dev.json").read_text())
     except (OSError, ValueError, TypeError):

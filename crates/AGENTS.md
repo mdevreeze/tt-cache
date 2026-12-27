@@ -1,13 +1,14 @@
 # The Rust program
 
 It replaces the scripts step by step ([decision](../docs/decisions.md)). It has `tt-cache run`, the cache service with doors for Turborepo, sccache and the .NET
-compile cache, the package stores of pnpm, uv and NuGet, the layer cache of Docker builds, the code that runs one task and stores its outputs, the decisions of a run and its summary.
-[bin/tt-cache](../bin/tt-cache) only finds and starts it. The generator is still Python, in [tt-gen](../tt-gen/AGENTS.md).
+compile cache, the generator of the task graph, the package stores of pnpm, uv and NuGet, the layer cache of Docker builds, the code that runs one task and stores its outputs, the decisions of a run and its summary.
+[bin/tt-cache](../bin/tt-cache) only finds and starts it. Only the hooks of the .NET cache are still Python, in [tt-gen](../tt-gen/AGENTS.md).
 
 | Crate | Job |
 | --- | --- |
 | [tt-cache](tt-cache/src/main.rs) | The command. The only crate that reads the environment, and the one that turns a cache failure into a warning. [run.rs](tt-cache/src/run.rs) has the order of a run. |
-| [tt-cache-run](tt-cache-run/src/lib.rs) | A run of the build, apart from the caches: the state in `.turboturbo/`, the calls of Turborepo and of the generator, and the summary. |
+| [tt-cache-run](tt-cache-run/src/lib.rs) | A run of the build, apart from the caches: the state in `.turboturbo/`, the calls of Turborepo, and the summary. |
+| [tt-cache-generate](tt-cache-generate/src/lib.rs) | `tt-cache gen`: finds the projects, and writes the task graph and wrappers. A module for each language, `inputs.rs` for what goes into the keys, `graph.rs` for what tasks need from each other, and `changes.rs` for when the graph is out of date. |
 | [tt-cache-plan](tt-cache-plan/src/lib.rs) | What a run may cache: which tasks run uncached (secrets, refused outputs, builds of a developer, documentation includes), and whether the run may write. Also what the keys need to know about the tools, lockfiles and NuGet settings (`fingerprints.rs`). |
 | [tt-cache-stage](tt-cache-stage/src/lib.rs) | One task: which outputs it may replace, what it stores, and the check of what was stored. `task.rs` has the order. `leaks.rs` and `archive.rs` search outputs for secrets. |
 | [tt-cache-verify](tt-cache-verify/src/lib.rs) | `tt-cache verify`: builds some tasks again in a copy, without the cache, and compares the outputs. |
@@ -23,7 +24,8 @@ compile cache, the package stores of pnpm, uv and NuGet, the layer cache of Dock
 - Nothing is read from or written to a cache before the checks in `Run::decide`: an install script can leave a secret or make the checkout unclean.
 - `tt-cache-stage` reaches files only from a `Dir`, which follows no link: a build can put one anywhere. It removes and replaces only what the `Ledger` proves
   to be tt-cache's own.
-- A change in `tt-cache-stage` is a change of every task's key, but not in its tests (`build.rs`). Regenerate the fixture after it ([tt-gen](../tt-gen/AGENTS.md)).
+- A change in `tt-cache-stage` is a change of every task's key, but not in its tests (`build.rs`). One in `tt-cache-generate` makes every generated
+  folder out of date. Regenerate the fixture after it ([tt-gen](../tt-gen/AGENTS.md)).
 - Every door has its own token. A build process never gets one that can upload.
 - A new tool gets a door of its own in `tt-cache-service` and a constructor in `ObjectName`.
 - The native library of the .NET cache stays in [tt-dotnet/native](../tt-dotnet/native/): its sources are in every .NET cache key.
