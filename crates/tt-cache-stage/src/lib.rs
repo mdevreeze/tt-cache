@@ -53,7 +53,7 @@ pub use task::run as run_task;
 const FOLDER: &str = ".turboturbo";
 
 /// Changes with every change of this crate or the secret policy. It is a part of every key: what is stored depends on this code.
-pub const VERSION: &str = env!("TT_CACHE_STAGE_VERSION");
+pub const VERSION: &str = env!("TT_CACHE_SOURCES");
 
 fn log(text: &str) {
     eprintln!("tt-stage: {text}");

@@ -170,10 +170,11 @@ class Fx:
                               capture_output=True, text=True, env=dict(env, XDG_CACHE_HOME=str(self.xdg))).stdout.strip()
         if cache and not hook:
             raise RuntimeError("prepare printed no hook")
-        # exactly what the generated build step does with it (gen.py COMPILE_CACHE): inherited values kept, nothing changed without a hook
-        sys.path.insert(0, str(TT / "tt-gen"))
-        import gen
-        out = subprocess.run(["sh", "-c", gen.COMPILE_CACHE[1] + " && env -0"], env=dict(env, DNC=hook), capture_output=True, text=True,
+        # what the generated build step does with it (IMPORT_HOOKS in crates/tt-cache-generate/src/dotnet/steps.rs): inherited values kept,
+        # nothing changed without a hook
+        import_hooks = ('if [ -n "$DNC" ]; then export CustomBeforeMicrosoftCommonTargets="${DNC%.targets}.before.targets" '
+                        'AfterMicrosoftNETSdkTargets="$DNC${AfterMicrosoftNETSdkTargets:+;$AfterMicrosoftNETSdkTargets}"; fi')
+        out = subprocess.run(["sh", "-c", import_hooks + " && env -0"], env=dict(env, DNC=hook), capture_output=True, text=True,
                              check=True).stdout
         env.update(kv.split("=", 1) for kv in out.split("\0") if kv.startswith(("AfterMicrosoftNETSdkTargets=", "CustomBeforeMicrosoft")))
         r = self.dotnet("build", "All.sln", "--no-restore", *self.reuse, "-v:n", check_rc=False, env=env)

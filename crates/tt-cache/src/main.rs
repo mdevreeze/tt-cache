@@ -21,12 +21,12 @@ mod summary;
 
 use std::{
     fs,
-    os::unix::process::CommandExt,
     path::{Path, PathBuf},
-    process::{Command, ExitCode},
+    process::ExitCode,
     time::Duration,
 };
 
+use tt_cache_generate::Generator;
 use tt_cache_plan::Decisions;
 use tt_cache_run::{Folder, Vars};
 use tt_cache_verify::Options;
@@ -87,11 +87,17 @@ async fn main() -> ExitCode {
             })
             .await;
         }
-        ["gen", "--check", ..] => return with_checkout(async |home, folder| Err(python(home, "gen.py", folder, &args[1..]))).await,
-        ["gen", ..] => {
+        ["gen", "--check"] => {
             return with_checkout(async |home, folder| {
-                let done = stage::under_lock(folder, &args)?;
-                done.ok_or_else(|| python(home, "gen.py", folder, &args[1..]))
+                let is_same = Generator { home, folder, vars: &Vars::inherited() }.check().await.map_err(|why| format!("gen --check: {why}"))?;
+                Ok(if is_same { 0 } else { 1 })
+            })
+            .await;
+        }
+        ["gen"] => {
+            return with_checkout(async |home, folder| match stage::under_lock(folder, &args)? {
+                Some(code) => Ok(code),
+                None => Generator { home, folder, vars: &Vars::inherited() }.write().await.map(|()| 0).map_err(|why| format!("gen: {why}")),
             })
             .await;
         }
@@ -129,7 +135,14 @@ async fn main() -> ExitCode {
             })
             .await;
         }
-        // only for the tests, too
+        // only for the tests, too: the check at the start of a run
+        ["is-current"] => {
+            return with_checkout(async |home, folder| {
+                let is_current = Generator { home, folder, vars: &Vars::inherited() }.is_current().await;
+                Ok(if is_current { 0 } else { 1 })
+            })
+            .await;
+        }
         ["fingerprint"] => {
             return with_checkout(async |home, folder| {
                 let changes = tt_cache_plan::write_fingerprints(home, folder, &Vars::inherited()).await?;
@@ -182,11 +195,4 @@ async fn with_checkout(command: impl AsyncFnOnce(&Path, &Folder) -> Result<u8, S
         },
         ExitCode::from,
     )
-}
-
-/// Goes on as a script of tt-gen. Returns only when that fails.
-fn python(home: &Path, script: &str, folder: &Folder, args: &[String]) -> String {
-    let mut command = Command::new("python3");
-    command.arg("-I").arg(home.join("tt-gen").join(script)).arg("--root").arg(folder.checkout()).args(args);
-    format!("cannot start python3: {}", command.exec())
 }

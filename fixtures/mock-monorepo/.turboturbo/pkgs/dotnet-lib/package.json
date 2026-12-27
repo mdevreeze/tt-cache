@@ -1,25 +1,30 @@
 {
-  "name": "@tt-cache/dotnet-lib",
-  "version": "0.0.0",
-  "private": true,
-  "description": "generated wrapper for dotnet project dotnet/Lib/Lib.csproj",
   "dependencies": {},
+  "description": "generated wrapper for dotnet project dotnet/Lib/Lib.csproj",
+  "name": "@tt-cache/dotnet-lib",
+  "private": true,
   "scripts": {
     "build": "\"${TT_CACHE_HOME:?run through bin/tt-cache}/bin/tt-cache\" stage ../.. run dotnet-lib build"
   },
   "tt": {
-    "lang": "dotnet",
+    "cwd": {
+      "build": "dotnet/Lib"
+    },
     "dir": "dotnet/Lib",
+    "lang": "dotnet",
+    "modes": {
+      "build": "redirect"
+    },
+    "native": {
+      "build": "dotnet build Lib.csproj -c Release"
+    },
     "outputs": {
       "build": [
         "dotnet/Lib/bin/Release/net9.0/**"
       ]
     },
-    "modes": {
-      "build": "redirect"
-    },
-    "cwd": {
-      "build": "dotnet/Lib"
+    "shared": {
+      "build": "dotnet-Release"
     },
     "steps": {
       "build": [
@@ -28,16 +33,7 @@
         "mkdir -p \"$W/dotnet/Lib/bin\"",
         "cp -Rp \"$S/dotnet/Lib/bin/.\" \"$W/dotnet/Lib/bin/\""
       ]
-    },
-    "shared": {
-      "build": "dotnet-Release"
-    },
-    "restores": {
-      "build": []
-    },
-    "native": {
-      "build": "dotnet build Lib.csproj -c Release"
-    },
-    "uncached": {}
-  }
+    }
+  },
+  "version": "0.0.0"
 }

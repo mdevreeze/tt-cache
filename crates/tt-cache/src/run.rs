@@ -16,8 +16,9 @@ use tokio::{
     signal::unix::{SignalKind, signal},
     task::JoinHandle,
 };
+use tt_cache_generate::Generator;
 use tt_cache_plan::Decisions;
-use tt_cache_run::{Folder, Scripts, Turbo, Vars};
+use tt_cache_run::{Folder, Turbo, Vars};
 use tt_cache_stage::{Checkout, Error};
 
 use crate::{
@@ -69,7 +70,7 @@ pub async fn run(home: &Path, folder: &Folder, args: &[String]) -> u8 {
 
     let mut run = Run {
         folder,
-        scripts: Scripts { home: home.to_owned(), folder },
+        home,
         turbo: Turbo { folder, tasks, args: args.to_vec() },
         publish,
         vars: Vars::inherited(),
@@ -117,7 +118,8 @@ enum Service {
 
 struct Run<'a> {
     folder: &'a Folder,
-    scripts: Scripts<'a>,
+    /// Where tt-cache is installed.
+    home: &'a Path,
     turbo: Turbo<'a>,
     /// Copy the outputs to their real places.
     publish: bool,
@@ -164,14 +166,29 @@ impl Run<'_> {
         if env.get("TT_CACHE_STORAGE_URL").is_none() && File::open(settings).is_err() {
             eprintln!("tt-cache run: no TT_CACHE_STORAGE_URL -> local caches only");
         }
-        if !self.scripts.check_graph(&self.vars).await {
-            return Err(Failed::silently(2));
-        }
+        self.check_graph(env.get("TT_CACHE_AUTO_GEN") == Some("1")).await?;
         self.folder.prune_dotnet_entries();
         if env.get("TT_CACHE_WRITE") != Some("1") {
             self.start_service();
         }
         Ok(())
+    }
+
+    /// The generated files must fit the sources and this version of tt-cache.
+    async fn check_graph(&self, may_write: bool) -> Result<(), Failed> {
+        let generator = Generator { home: self.home, folder: self.folder, vars: &self.vars };
+        if generator.is_current().await {
+            return Ok(());
+        }
+        if !may_write {
+            eprintln!("tt-cache run: refusing to run on a stale .turboturbo (run `tt-cache gen`, or TT_CACHE_AUTO_GEN=1)");
+            return Err(Failed::silently(2));
+        }
+        eprintln!("tt-cache run: TT_CACHE_AUTO_GEN=1 -> regenerating the stale .turboturbo (review the diff!)");
+        generator.write().await.map_err(|why| {
+            eprintln!("tt-cache gen: {why}");
+            Failed::silently(2)
+        })
     }
 
     /// Turborepo, the package stores, and the JavaScript packages of the repository.
@@ -196,7 +213,7 @@ impl Run<'_> {
         }
 
         // while pnpm installs, but not before the stores: a toolchain is looked up as the build will see it
-        let (home, folder, vars) = (self.scripts.home.clone(), Folder::of(self.folder.checkout()), self.vars.clone());
+        let (home, folder, vars) = (self.home.to_owned(), Folder::of(self.folder.checkout()), self.vars.clone());
         self.fingerprints = Some(tokio::spawn(async move { tt_cache_plan::write_fingerprints(&home, &folder, &vars).await }));
 
         self.folder.mark("tt-cache: js install");

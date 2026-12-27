@@ -86,21 +86,28 @@ pub fn declared(root: &Path, pattern: &str) -> Vec<String> {
 
 /// Whether a `.env` file still has only settings, as the user declared.
 pub fn is_public_env(root: &Path, path: &str) -> bool {
-    let file = root.join(path);
-    let Some(data) = std::fs::read(&file).ok().filter(|data| !file.is_symlink() && !holds_secret(data)) else {
-        return false;
-    };
-    !String::from_utf8_lossy(&data).lines().any(is_credential)
+    why_not_public(root, path).is_none()
 }
 
-/// A line that sets a variable, also one in a comment.
-fn is_credential(line: &str) -> bool {
-    let line = line.trim().trim_start_matches('#').trim();
-    let Some((name, value)) = line.strip_prefix("export ").unwrap_or(line).split_once('=') else {
-        return false;
+/// What makes a `.env` file more than settings. Only the name of a variable, never its value.
+pub fn why_not_public(root: &Path, path: &str) -> Option<String> {
+    let file = root.join(path);
+    let Some(data) = std::fs::read(&file).ok().filter(|_| !file.is_symlink()) else {
+        return Some("is not a regular file that can be read".to_owned());
     };
+    if holds_secret(&data) {
+        return Some("holds a private key or token".to_owned());
+    }
+    let name = String::from_utf8_lossy(&data).lines().find_map(credential);
+    name.map(|name| format!("has {name}, which looks like a credential"))
+}
+
+/// The variable that a line sets, also in a comment.
+fn credential(line: &str) -> Option<String> {
+    let line = line.trim().trim_start_matches('#').trim();
+    let (name, value) = line.strip_prefix("export ").unwrap_or(line).split_once('=')?;
     let is_set = !value.trim().trim_matches(['\'', '"']).is_empty();
-    is_set && (SECRET_NAME.is_match(name) || LOGIN_IN_URL.is_match(value))
+    (is_set && (SECRET_NAME.is_match(name) || LOGIN_IN_URL.is_match(value))).then(|| name.trim().chars().take(60).collect())
 }
 
 #[cfg(test)]
