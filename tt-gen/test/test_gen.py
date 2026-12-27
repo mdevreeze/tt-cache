@@ -140,6 +140,11 @@ def decide(root, env=None):
     return run(str(PROGRAM), "decide", cwd=root, env=dict(env or os.environ, TT_CACHE_HOME=str(REPO)))
 
 
+def write_fingerprints(case, root):
+    res = run(str(PROGRAM), "fingerprint", cwd=root, env=dict(os.environ, TT_CACHE_HOME=str(REPO)))
+    case.assertEqual(res.returncode, 0, res.stderr)
+
+
 class Findings4to12(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
@@ -169,18 +174,6 @@ class Findings4to12(unittest.TestCase):
             self.assertIn(v, rust)
         self.assertIn("DOTNET_*", tj["tasks"]["@tt-cache/dotnet-lib#build"]["env"])
         self.assertIn("SCCACHE_*", tj["globalPassThroughEnv"])
-
-    def test_4_toolchain_probed_per_project_dir(self):
-        py = self.root / "py" / "analytics"
-        (py / ".python-version").write_text("3.12\n")
-        self.addCleanup(lambda: (py / ".python-version").unlink())
-        gen._probe_memo.clear()
-        a = gen.probe("py", py)
-        b = gen.probe("py", self.root / "rust")
-        self.assertIn("python", a)
-        self.assertEqual(set(a), {"uv", "python"})
-        self.assertTrue(any(k[1] == str(py) for k in gen._probe_memo), "probe must run with the project dir as cwd")
-        del b
 
     def test_5_new_parent_msbuild_file_is_noticed_before_cache_lookup(self):
         root = self.fresh()
@@ -330,24 +323,9 @@ class Findings4to12(unittest.TestCase):
         self.assertIn("pnpm-lock.yaml", r.stderr)
         self.assertEqual(json.loads((root / ".turboturbo/package.json").read_text())["packageManager"].split("@")[0], "pnpm")
 
-    def test_12_js_key_uses_only_reachable_lock_entries(self):
-        text = (FIX / "pnpm-lock.yaml").read_text()
-        utils = gen.slice_pnpm_lock(text, ["packages/utils"])
-        web = gen.slice_pnpm_lock(text, ["apps/web", "packages/ui-lib", "packages/utils"])
-        self.assertLess(len(utils), len(web))
-        self.assertLess(len(utils), len(text))
-        self.assertIn("esbuild", web)
-        self.assertNotIn("esbuild@0.24", utils.replace("\n", " ").split("snapshots:")[0] if "esbuild" not in utils else "")
-        # a version bump of something only web reaches does not change utils' slice, but changes web's
-        import re
-        bumped = re.sub(r"(react-dom@18\.\d+\.\d+)", lambda m: m.group(1) + "-x", text, count=1)
-        if bumped != text and "react-dom" not in utils:
-            self.assertEqual(gen.slice_pnpm_lock(bumped, ["packages/utils"]), utils)
-        self.assertEqual(gen.slice_pnpm_lock("lockfileVersion: '9.0'\n", ["x"]), "lockfileVersion: '9.0'\n")   # unknown layout -> whole file
-
     def test_12_fingerprints_are_per_language(self):
         root = self.fresh()
-        gen.write_fingerprints(root)
+        write_fingerprints(self, root)
         fp = lambda s: json.loads((root / f".turboturbo/state/fp/{s}.json").read_text())["tools"]
         self.assertEqual(set(fp("rust-mock-core")), {"rustc", "cargo"})
         self.assertEqual(set(fp("js-mock-utils")), {"node", "pnpm"})
@@ -361,21 +339,16 @@ def sha(text):
     return hashlib.sha256(text.encode()).hexdigest()
 
 
-class R5_ProbeCwd(unittest.TestCase):
-    def test_rust_probe_runs_in_the_workspace_root_like_the_build(self):
+class R5_BuildCwd(unittest.TestCase):
+    def test_rust_builds_in_the_workspace_root(self):
         td, root = fixture_copy()
         self.addCleanup(td.cleanup)
         m = json.loads((root / ".turboturbo/manifest.json").read_text())
         self.assertEqual(m["projects"]["rust-mock-core"]["dir"], "rust/core")
         self.assertEqual(m["projects"]["rust-mock-core"]["cwd"], "rust")
         self.assertEqual(m["projects"]["py-analytics"]["cwd"], "py/analytics")
-        gen._probe_memo.clear()
-        gen.write_fingerprints(root)
-        rust = [k for k in gen._probe_memo if k[0][0] in ("rustc", "cargo")]
-        self.assertTrue(rust)
-        self.assertEqual({k[1] for k in rust}, {str(root / "rust")})
         cfg = json.loads((root / ".turboturbo/pkgs/rust-mock-core/package.json").read_text())["tt"]
-        self.assertEqual(cfg["cwd"]["build"], "rust")                 # the build's cwd == the probe's cwd
+        self.assertEqual(cfg["cwd"]["build"], "rust")                 # where tt-cache-plan asks for the versions
 
 
 class R6_ExternalGlobMembership(unittest.TestCase):
@@ -543,76 +516,6 @@ class R9_PnpmWorkspaces(unittest.TestCase):
         self.assertIn("not only dev-dependencies", warned[0])
 
 
-LOCK_MAIN = """lockfileVersion: '9.0'
-
-importers:
-
-  .:
-    dependencies:
-      left:
-        specifier: ^1
-        version: 1.0.0
-
-  pkgs/a:
-    dependencies:
-      dep:
-        specifier: ^1
-        version: 1.0.0
-      sib:
-        specifier: workspace:*
-        version: link:../b
-
-  pkgs/b:
-    dependencies:
-      other:
-        specifier: ^2
-        version: 2.0.0
-
-packages:
-
-  dep@1.0.0:
-    resolution: {integrity: sha512-aaa}
-
-  left@1.0.0:
-    resolution: {integrity: sha512-lll}
-
-  other@2.0.0:
-    resolution: {integrity: sha512-ooo}
-
-  unrelated@3.0.0:
-    resolution: {integrity: sha512-uuu}
-
-snapshots:
-
-  dep@1.0.0: {}
-
-  left@1.0.0: {}
-
-  other@2.0.0: {}
-
-  unrelated@3.0.0: {}
-"""
-LOCK_ENV = """lockfileVersion: '9.0'
-
-importers:
-
-  .:
-    configDependencies:
-      cfgdep:
-        specifier: 1.0.0
-        version: 1.0.0
-
-packages:
-
-  cfgdep@1.0.0:
-    resolution: {integrity: sha512-ccc}
-
-snapshots:
-
-  cfgdep@1.0.0: {}
-"""
-
-
 class R10_PnpmLockCheckAndSlicing(unittest.TestCase):
     def test_check_fails_when_the_independent_resolution_fails(self):
         td, root = fixture_copy()
@@ -629,34 +532,6 @@ class R10_PnpmLockCheckAndSlicing(unittest.TestCase):
         self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
         self.assertIn("FAILED", r.stderr)
         self.assertNotIn("is up to date", r.stdout)
-
-    def test_multi_document_lock_is_sliced_per_document(self):
-        text = "---\n" + LOCK_ENV + "---\n" + LOCK_MAIN
-        sl = gen.slice_pnpm_lock(text, ["pkgs/a"])
-        docs = gen.split_docs(sl)
-        self.assertEqual(len(docs), 2, "documents must stay documents")
-        self.assertIn("cfgdep", docs[0])                                  # config dependencies kept, root importer not overwritten
-        self.assertNotIn("left", docs[0])
-        self.assertIn("  .:", docs[1])
-        self.assertIn("left@1.0.0", docs[1])                              # the MAIN root importer is intact
-        self.assertIn("pkgs/b:", docs[1])                                 # workspace link followed
-        self.assertIn("other@2.0.0", docs[1])
-        self.assertNotIn("unrelated", sl)
-        self.assertLess(len(sl), len(text))
-        # a change only b reaches does not move a's slice of... but does move the slice that includes b
-        bumped = text.replace("sha512-uuu", "sha512-uuX")
-        self.assertEqual(gen.slice_pnpm_lock(bumped, ["pkgs/a"]), sl)
-
-    def test_incomplete_traversal_falls_back_to_the_whole_lockfile(self):
-        broken_link = LOCK_MAIN.replace("link:../b", "link:../missing")
-        self.assertEqual(gen.slice_pnpm_lock(broken_link, ["pkgs/a"]), broken_link)
-        dangling = LOCK_MAIN.replace("  dep@1.0.0: {}\n", "")
-        self.assertEqual(gen.slice_pnpm_lock(dangling, ["pkgs/a"]), dangling)
-        no_importer = "---\n" + LOCK_ENV + "---\n" + LOCK_MAIN
-        self.assertEqual(gen.slice_pnpm_lock(no_importer, ["pkgs/zzz"]), no_importer)      # requested importer in no document
-        weird = "lockfileVersion: '9.0'\n" + "importers:\n  .:\n    dependencies:\n      x:\n        version: file:../x\n"
-        self.assertEqual(gen.slice_pnpm_lock(weird, ["."]), weird)
-
 
 class R11_NoExecutableGeneratedSource(unittest.TestCase):
     def test_generated_root_has_no_python_and_wrappers_use_the_tt_install(self):
@@ -677,19 +552,20 @@ class R11_NoExecutableGeneratedSource(unittest.TestCase):
     def test_stage_code_version_is_part_of_every_key(self):
         td, root = fixture_copy()
         self.addCleanup(td.cleanup)
-        gen.write_fingerprints(root)
+        write_fingerprints(self, root)
         fp = json.loads((root / ".turboturbo/state/fp/js-mock-utils.json").read_text())
-        self.assertEqual(fp["stage"], gen.stage_version())
+        self.assertRegex(fp["stage"], "^[0-9a-f]{64}$")
         tj = json.loads((root / ".turboturbo/turbo.json").read_text())
         for tid, t in tj["tasks"].items():
             if "#" in tid:
                 self.assertIn(f"$TURBO_ROOT$/state/fp/{tid.split('#')[0].removeprefix('@tt-cache/')}.json", t["inputs"])
         self.assertIn(run(str(BIN), "stage", "version").stdout.strip(), re.findall("[0-9a-f]{16}", run(str(BIN), "stage", "version").stdout))
+        version = gen.stage_version()
         gen.stage_version.cache_clear()
         with mock.patch.object(gen.subprocess, "run", return_value=mock.Mock(stdout="another\n")):
             changed = gen.stage_version()
         gen.stage_version.cache_clear()
-        self.assertNotEqual(changed, fp["stage"], "another program")
+        self.assertNotEqual(changed, version, "another program")
 
 
 def write_tree(root, files):
@@ -1072,79 +948,6 @@ class F3_DeclaredGlobRoots(unittest.TestCase):
         self.assertIn("STALE", res.stderr)
 
 
-class F7_LockSlices(unittest.TestCase):
-    DOC = """lockfileVersion: '9.0'
-
-settings:
-  autoInstallPeers: true
-
-importers:
-
-  .:
-    configDependencies:
-      cfg-pkg:
-        specifier: 1.0.0
-        version: 1.0.0+sha512-%(integ)s
-
-  pkg/a:
-    dependencies:
-      left-pad:
-        specifier: ^1.0.0
-        version: 1.3.0
-
-packages:
-
-  cfg-pkg@1.0.0:
-    resolution: {integrity: sha512-%(integ)s}
-
-  left-pad@1.3.0:
-    resolution: {integrity: sha512-LP}
-
-snapshots:
-
-  cfg-pkg@1.0.0: {}
-
-  left-pad@1.3.0: {}
-"""
-
-    def test_a_reachable_config_dependency_integrity_changes_the_slice(self):
-        a = gen.slice_pnpm_lock(self.DOC % {"integ": "AAAA"}, ["pkg/a"])
-        b = gen.slice_pnpm_lock(self.DOC % {"integ": "BBBB"}, ["pkg/a"])
-        self.assertNotEqual(a, b)
-        self.assertIn("cfg-pkg@1.0.0", a)
-        self.assertNotIn("# tt-cache lock slice", a.replace("# tt-cache lock slice v2", ""))
-
-    def test_a_dangling_config_dependency_falls_back_to_the_whole_lockfile(self):
-        doc = (self.DOC % {"integ": "AAAA"}).replace("  cfg-pkg@1.0.0: {}\n\n", "")
-        self.assertEqual(gen.slice_pnpm_lock(doc, ["pkg/a"]), doc)
-
-    def test_documents_split_on_separator_with_comment_and_never_merge(self):
-        env = ("lockfileVersion: '9.0'\n\nimporters:\n\n  .:\n    configDependencies:\n      cfg-pkg:\n        specifier: 1.0.0\n"
-               "        version: 1.0.0+sha512-%(i)s\n\npackages:\n\n  cfg-pkg@1.0.0:\n    resolution: {integrity: sha512-%(i)s}\n\n"
-               "snapshots:\n\n  cfg-pkg@1.0.0: {}\n")
-        main = ("lockfileVersion: '9.0'\n\nimporters:\n\n  .:\n    dependencies:\n      left-pad:\n        specifier: ^1.0.0\n"
-                "        version: 1.3.0\n\n  pkg/a:\n    dependencies:\n      left-pad:\n        specifier: ^1.0.0\n        version: 1.3.0\n\n"
-                "packages:\n\n  left-pad@1.3.0:\n    resolution: {integrity: sha512-LP}\n\nsnapshots:\n\n  left-pad@1.3.0: {}\n")
-        for sep in ("---\n", "--- # env document\n", "---   #c\n"):
-            with self.subTest(sep=sep):
-                docs = gen.split_docs(env % {"i": "AAAA"} + sep + main)
-                self.assertEqual(len(docs), 2, docs)
-                a = gen.slice_pnpm_lock(env % {"i": "AAAA"} + sep + main, ["pkg/a"])
-                b = gen.slice_pnpm_lock(env % {"i": "BBBB"} + sep + main, ["pkg/a"])
-                self.assertNotEqual(a, b, "the env document's integrity must stay in the slice (not overwritten by the next document)")
-                self.assertIn("left-pad@1.3.0", a)
-                self.assertIn("cfg-pkg@1.0.0", a)
-
-    def test_unexpected_separators_or_duplicate_sections_use_the_whole_lockfile(self):
-        env = "lockfileVersion: '9.0'\nimporters:\n  .: {}\npackages: {}\nsnapshots: {}\n"
-        for bad in ("--- !tag\n", "---  lockfileVersion: x\n", "...\n", "%YAML 1.2\n"):
-            text = env + bad + (self.DOC % {"integ": "A"})
-            self.assertIsNone(gen.split_docs(text), bad)
-            self.assertEqual(gen.slice_pnpm_lock(text, ["pkg/a"]), text)
-        dup = (self.DOC % {"integ": "A"}) + "importers:\n\n  .:\n    dependencies: {}\n"
-        self.assertEqual(gen.slice_pnpm_lock(dup, ["pkg/a"]), dup)
-
-
 class F8_RootPackageWithEmptyWorkspace(unittest.TestCase):
     def test_empty_packages_list_keeps_the_root_package_and_its_scripts(self):
         if not shutil.which("pnpm"):
@@ -1191,32 +994,16 @@ class Tester_NuGetSecretsNeverReachTheKey(unittest.TestCase):
         (r / "App").mkdir()
         f = r / "App/NuGet.Config"
         f.write_text(self.cfg("hunter2", "tok-111"))
-        fp1, g1, text1 = gen.nuget_fp(r, ["App/NuGet.Config"]), gen.graph_files(r), gen.sanitized_nuget(f)
+        g1, text1 = gen.graph_files(r), gen.sanitized_nuget(f)
         f.write_text(self.cfg("correct-horse", "tok-222", user="someone-else"))
-        fp2, g2, text2 = gen.nuget_fp(r, ["App/NuGet.Config"]), gen.graph_files(r), gen.sanitized_nuget(f)
-        self.assertEqual(fp1, fp2)
-        self.assertEqual(g1, g2, "the graph hash may not move with credentials either")
+        g2, text2 = gen.graph_files(r), gen.sanitized_nuget(f)
+        self.assertEqual(g1, g2, "the graph hash may not move with credentials")
         self.assertEqual(text1, text2)
         for leak in ("hunter2", "correct-horse", "tok-111", "tok-222", "someone-else", "svc"):
             self.assertNotIn(leak, text1 + text2)
         self.assertIn("pkgs.example", text1)
         f.write_text(self.cfg("hunter2", "tok-111").replace("https://svc:hunter2@pkgs.example", "https://svc:hunter2@evil.example"))
-        self.assertNotEqual(fp1, gen.nuget_fp(r, ["App/NuGet.Config"]), "a real change (another feed) still changes the key")
-
-    def test_write_fingerprints_reports_no_change_for_a_secret_only_edit(self):
-        td, root = fixture_copy()
-        self.addCleanup(td.cleanup)
-        (root / "dotnet/NuGet.Config").write_text(self.cfg("a", "t1"))
-        man = json.loads((root / ".turboturbo/manifest.json").read_text())
-        for pr in man["projects"].values():
-            if pr["lang"] == "dotnet":
-                pr["nuget"] = ["dotnet/NuGet.Config"]
-        (root / ".turboturbo/manifest.json").write_text(json.dumps(man))
-        gen.write_fingerprints(root)
-        (root / "dotnet/NuGet.Config").write_text(self.cfg("b", "t2", user="u2"))
-        msgs = gen.write_fingerprints(root)
-        self.assertEqual([m for m in msgs if "NuGet" in m], [])
-
+        self.assertNotEqual(text1, gen.sanitized_nuget(f), "a real change (another feed) still counts")
 
 # ================================================================================================================ round 4
 # Tool-owned outputs: build in a wiped tool-owned dir, capture into out/<task>, never write/delete anything the user owns.
@@ -2418,7 +2205,7 @@ class PublicEnv(unittest.TestCase):
             return json.loads(f.read_text()) if f.exists() else {}
 
         def fp(r):
-            gen.write_fingerprints(r)
+            write_fingerprints(self, r)
             return (r / ".turboturbo/state/fp/js-t-a.json").read_text()
         r = self.repo("A=1\n", toml="")
         gen_into(self, r)
@@ -2555,7 +2342,7 @@ class P3_DotnetOverridesAndSolution(unittest.TestCase):
         self.assertIn("$TURBO_ROOT$/../Svc/**", ins)
         self.assertIn("$TURBO_ROOT$/../Svc.Tests/**", ins)
         self.assertIn("!$TURBO_ROOT$/../Svc/server.key", ins)
-        gen.write_fingerprints(r)
+        write_fingerprints(self, r)
         fp = json.loads((r / ".turboturbo/state/fp/dotnet-sln-all.json").read_text())
         self.assertEqual(fp["checkout"], str(r))
         self.assertEqual(fp["secret-files"], {"Svc/server.key": "present"}, "path-only")
@@ -2598,22 +2385,9 @@ class P3_GenIgnoresRestoreState(unittest.TestCase):
 
 
 class P3_AndroidEnv(unittest.TestCase):
-    def test_android_sdk_and_jdk_reach_the_build_and_their_content_is_fingerprinted(self):
+    def test_android_sdk_and_jdk_reach_the_build(self):
         for v in ("ANDROID_HOME", "ANDROID_SDK_ROOT", "AndroidSdkDirectory", "JAVA_HOME"):
             self.assertIn(v, gen.PASS_THROUGH)
-        with tempfile.TemporaryDirectory() as td:
-            (Path(td) / "sdk/platforms/android-36").mkdir(parents=True)
-            (Path(td) / "sdk/build-tools/36.0.0").mkdir(parents=True)
-            (Path(td) / "jdk").mkdir()
-            (Path(td) / "jdk/release").write_text('JAVA_VERSION="21.0.11"\n')
-            env = {k: os.environ.pop(k) for k in ("AndroidSdkDirectory", "ANDROID_HOME", "ANDROID_SDK_ROOT", "JAVA_HOME") if k in os.environ}
-            try:
-                os.environ.update(ANDROID_HOME=f"{td}/sdk", JAVA_HOME=f"{td}/jdk")
-                self.assertEqual(gen.android_sdk(), "platforms=android-36; build-tools=36.0.0; platform-tools=none; jdk=21.0.11")
-            finally:
-                for k in ("ANDROID_HOME", "JAVA_HOME"):
-                    os.environ.pop(k, None)
-                os.environ.update(env)
 
 
 # ------------------------------------------------------------------------------------------ round 4 pilot review (findings 1-9)
@@ -3087,14 +2861,6 @@ class R6_7_FinalizeSignature(unittest.TestCase):
     def test_finalize_takes_only_the_projects(self):
         import inspect
         self.assertEqual(list(inspect.signature(gen.finalize).parameters), ["projects"])
-
-
-class R6_8_ExactDotnetSdkInTheKey(unittest.TestCase):
-    def test_the_full_sdk_version_is_fingerprinted(self):
-        gen._probe_memo.clear()
-        with mock.patch.object(gen, "sh", side_effect=lambda cmd, **k: "10.0.405\n" if cmd[:2] == ["dotnet", "--version"] else ""):
-            self.assertEqual(gen.probe("dotnet", Path("."))["dotnet-sdk"], "10.0.405")
-        gen._probe_memo.clear()
 
 
 # ------------------------------------------------------------------------------------------------ Phase 4 (rollout) regressions

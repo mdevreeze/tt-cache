@@ -1,4 +1,5 @@
 use std::{
+    collections::BTreeSet,
     fs::{self, File},
     io::{self, Read},
     path::{Path, PathBuf},
@@ -85,6 +86,16 @@ pub fn write_json(file: PathBuf, value: &impl Serialize) -> Result<(), String> {
         fs::write(&file, serde_json::to_vec(value)?)
     };
     write().map_err(|e: io::Error| format!("cannot write {}: {e}", file.display()))
+}
+
+/// Removes what an earlier run left in a folder for projects that are gone. `names` are the files that stay.
+pub fn keep_only(folder: &Path, names: &BTreeSet<String>) -> Result<(), String> {
+    for file in fs::read_dir(folder).into_iter().flatten().flatten() {
+        if !file.file_name().to_str().is_some_and(|name| names.contains(name)) {
+            remove(&file.path())?;
+        }
+    }
+    Ok(())
 }
 
 /// Missing is fine.

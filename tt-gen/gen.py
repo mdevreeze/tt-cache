@@ -7,7 +7,7 @@ Everything generated lives in ONE directory, `<repo>/.turboturbo/`, which is its
 Turbo hashes the REAL project files through root-relative globs (`$TURBO_ROOT$/../<dir>/**`), which Turbo
 (2.11.x, verified) resolves outside its root.  Nothing outside `.turboturbo/` is ever created or modified.
 
-Stdlib only (python >= 3.11).  Usage:  gen.py [--root DIR] [--check] | gen.py [--root DIR] fingerprint | verify | prerun
+Stdlib only (python >= 3.11).  Usage:  gen.py [--root DIR] [--check] | gen.py [--root DIR] verify | prerun
 """
 from __future__ import annotations
 
@@ -24,7 +24,6 @@ import shutil
 import subprocess
 import sys
 import tempfile
-import threading
 import tomllib
 import xml.etree.ElementTree as ET
 from pathlib import Path
@@ -87,7 +86,7 @@ PASS_THROUGH = ["HOME", "USER", "LOGNAME", "TMPDIR", "TMP", "TEMP", "LANG", "LAN
                 "UV_NO_PROGRESS", "UV_INDEX*", "UV_DEFAULT_INDEX", "UV_EXTRA_INDEX_URL", "PNPM_HOME", "npm_config_store_dir",
                 "npm_config_cache", "npm_config_registry", "COREPACK_*", "SSL_CERT_FILE", "SSL_CERT_DIR", "HTTP_PROXY",
                 "HTTPS_PROXY", "NO_PROXY", "http_proxy", "https_proxy", "no_proxy", "LD_LIBRARY_PATH", "TT_CACHE_*",
-                # where a .NET Android build finds its SDK and JDK; what is installed there is in the dotnet fingerprint (android_sdk)
+                # where a .NET Android build finds its SDK and JDK; what is installed there is in the fingerprint (crates/tt-cache-plan/src/toolchains.rs)
                 "ANDROID_HOME", "ANDROID_SDK_ROOT", "AndroidSdkDirectory", "JAVA_HOME"]
 
 
@@ -181,13 +180,6 @@ def rjoin(*parts: str) -> str:
     """repo-relative join that never yields a leading './' (the root project's dir is '.'): ('.', './dist') -> 'dist'"""
     j = os.path.normpath("/".join(x for x in parts if x not in ("", ".")))
     return "" if j == "." else j.replace(os.sep, "/")
-
-
-def sha256_bytes(path: Path) -> str:
-    try:
-        return hashlib.sha256(path.read_bytes()).hexdigest()
-    except OSError:
-        return "absent"
 
 
 def sha256_text(s: str) -> str:
@@ -455,7 +447,7 @@ def _decode_loose(data: bytes) -> str:
 
 
 def sanitized_nuget(path: Path) -> str:
-    """NuGet.config minus EVERY credential field: packageSourceCredentials / apikeys / token blocks, Username / Password /
+    """for the graph; the keys use crates/tt-cache-plan/src/nuget.rs.  NuGet.config minus EVERY credential field: packageSourceCredentials / apikeys / token blocks, Username / Password /
     ClearTextPassword in any case and as element or attribute, `config` entries such as http_proxy.user / http_proxy.password,
     secret-looking add/@key entries, user:pass@ and ?sig= in URLs, %ENV% tokens.  The XML is parsed from BYTES (UTF-8, UTF-16 with a
     BOM, an `encoding=` declaration).  Only this canonical text is ever hashed - a secret-only change gives an identical
@@ -471,194 +463,6 @@ def sanitized_nuget(path: Path) -> str:
         return "unparseable:" + sha256_text(re.sub(r"\"[^\"]*\"|'[^']*'|>[^<]+<", "", text))[:16]   # structure only, no values
     _sanitize_tree(root)
     return ET.canonicalize(ET.tostring(root, encoding="unicode"), strip_text=True)
-
-
-def nuget_fp(root: Path, rels: list[str]) -> str:
-    return sha256_text("\n".join(f"{r}\n{sanitized_nuget(root / r)}" for r in sorted(rels)))
-
-
-# ------------------------------------------------------------------------------------------------ pnpm lock slices
-def _unq(s: str) -> str:
-    s = s.strip()
-    return s[1:-1] if len(s) >= 2 and s[0] == s[-1] and s[0] in "'\"" else s
-
-
-def parse_pnpm_lock(text: str):
-    """-> (head_lines, {section: {key: [raw lines]}}) for importers/packages/snapshots; None if the layout is unexpected"""
-    head, secs, cur, key = [], {}, None, None
-    for line in text.splitlines():
-        if line and not line.startswith((" ", "#")):
-            name = line.split(":")[0]
-            if name in ("importers", "packages", "snapshots"):
-                if name in secs:
-                    return None                       # a section twice in one document: not a layout we understand
-                cur, key = secs.setdefault(name, {}), None
-                continue
-            cur, key = None, None
-            head.append(line)
-            continue
-        if cur is None:
-            if line.strip():
-                head.append(line)
-            continue
-        if not line.strip():
-            continue
-        m = re.match(r"^  ('[^']+'|\"[^\"]+\"|[^\s'\":][^\s:]*):(.*)$", line)
-        if m and not line.startswith("   "):
-            key = _unq(m.group(1))
-            if key in cur:
-                return None                           # duplicate key: the last one would silently win
-            cur[key] = [line]
-        elif key is not None:
-            cur[key].append(line)
-        else:
-            return None
-    if "importers" not in secs or "snapshots" not in secs and "packages" not in secs:
-        return None
-    return head, secs
-
-
-DEP_GROUPS = ("dependencies", "devDependencies", "optionalDependencies", "configDependencies")
-
-
-def _importer_deps(lines: list[str]):
-    """(name, version) of every dependency in an importer block (configDependencies included: their integrity lives in
-    packages/snapshots like any other).  ValueError on a shape that is not understood (the caller then keys on the whole lockfile)."""
-    out, group, name = [], None, None
-    for ln in lines[1:]:
-        ind = len(ln) - len(ln.lstrip(" "))
-        s = ln.strip()
-        if ind == 4 and s.endswith(":"):
-            group, name = s[:-1], None
-        elif ind == 6 and group in DEP_GROUPS:
-            if s.endswith(":"):
-                name = _unq(s[:-1])
-            elif group == "configDependencies" and ": " in s:          # inline form `name: version`
-                n, _, v = s.partition(": ")
-                out.append((_unq(n), _unq(v)))
-                name = None
-            else:
-                raise ValueError(f"unexpected importer line {s!r}")
-        elif ind == 8 and name and s.startswith("version:"):
-            out.append((name, _unq(s[len("version:"):])))
-        elif ind == 8 and group == "configDependencies" and not s.startswith(("specifier:", "#")):
-            raise ValueError(f"unexpected configDependencies line {s!r}")
-        elif ind > 8 and group == "configDependencies":
-            raise ValueError(f"unexpected configDependencies line {s!r}")
-    return out
-
-
-def _snapshot_deps(lines: list[str]):
-    out, grp = [], False
-    for ln in lines[1:]:
-        ind = len(ln) - len(ln.lstrip(" "))
-        s = ln.strip()
-        if ind == 4:
-            grp = s in ("dependencies:", "optionalDependencies:")
-        elif ind == 6 and grp and ":" in s:
-            n, _, v = s.partition(": ")
-            out.append((_unq(n), _unq(v)))
-    return out
-
-
-def _dep_key(name: str, ver: str) -> str:
-    return ver if ("@" in ver and not ver[0].isdigit()) else f"{name}@{ver}"
-
-
-def _slice_doc(text: str, importer_dirs: list[str]):
-    """slice of ONE yaml document -> (text, importers kept) or None when the layout is not understood or the traversal is
-    incomplete (a link/snapshot/package it needs is not in this document)"""
-    parsed = parse_pnpm_lock(text)
-    if not parsed:
-        return None
-    head, secs = parsed
-    imps = secs["importers"]
-    snaps, pkgs = secs.get("snapshots", {}), secs.get("packages", {})
-    if not snaps:
-        return None                                   # pre-v9 layout (deps live in `packages`): not sliced, whole file
-    want, todo, seen, keys = [], [d for d in importer_dirs if d in imps] + (["."] if "." in imps else []), set(), []
-    while todo:
-        d = todo.pop()
-        if d in seen:
-            continue
-        seen.add(d)
-        want.append(d)
-        try:
-            deps = _importer_deps(imps[d])
-        except ValueError:
-            return None
-        for name, ver in deps:
-            if ver.startswith("link:"):
-                tgt = os.path.normpath(os.path.join(d, ver[5:])).replace(os.sep, "/")
-                if tgt not in imps:
-                    return None                       # linked outside this document: traversal incomplete
-                todo.append(tgt)
-            elif ver.startswith(("file:", "workspace:", "catalog:")):
-                return None
-            else:
-                keys.append(_dep_key(name, ver))
-    reach, todo = set(), keys
-    while todo:
-        k = todo.pop()
-        if k in reach:
-            continue
-        if k not in snaps and "+" in k:
-            k = k.split("+")[0] if k.split("+")[0] in snaps else k   # configDependencies: `version: 1.0.0+sha512-...`
-        if k not in snaps or k.split("(")[0] not in pkgs:
-            return None                               # dangling reference: do not guess, key on the whole lockfile
-        reach.add(k)
-        for name, ver in _snapshot_deps(snaps[k]):
-            if ver.startswith(("link:", "file:")):
-                return None
-            todo.append(_dep_key(name, ver))
-    out = ["# tt-cache lock slice v2"] + head + ["importers:"]
-    for d in sorted(want):
-        out += imps[d]
-    out.append("packages:")
-    for k in sorted(reach):
-        out += pkgs[k.split("(")[0]]
-    out.append("snapshots:")
-    for k in sorted(reach):
-        out += snaps[k]
-    return "\n".join(out) + "\n", set(want)
-
-
-_SEP = re.compile(r"^---(?:\s*|\s+#.*)$")                 # `---` or `--- # comment`: a plain document separator
-
-
-def split_docs(text: str):
-    """YAML documents of the lockfile, or None when anything but a plain separator is seen (a directive, `...`, `--- content`,
-    a tab...): the caller then keys on the whole lockfile.  Never silently merges two documents."""
-    docs, cur = [], []
-    for line in text.splitlines():
-        if _SEP.match(line):
-            docs.append(cur)
-            cur = []
-        elif line.startswith(("---", "...", "%")) or "\t" in line[:1]:
-            return None
-        else:
-            cur.append(line)
-    docs.append(cur)
-    return ["\n".join(d) + "\n" for d in docs if any(x.strip() for x in d)]
-
-
-def slice_pnpm_lock(text: str, importer_dirs: list[str]) -> str:
-    """the part of pnpm-lock.yaml a package can reach: its importer + workspace-linked importers + the root importer
-    + transitive snapshots/packages, per YAML DOCUMENT (pnpm 10 may prepend an env document with configDependencies; documents
-    are never merged).  Whenever anything is not understood or the traversal is incomplete: the whole lockfile (coarse, honest)."""
-    docs = split_docs(text)
-    if not docs:
-        return text                                   # also: unexpected separators / directives
-    parts, found = [], set()
-    for d in docs:
-        r = _slice_doc(d, importer_dirs)
-        if r is None:
-            return text
-        parts.append(r[0])
-        found |= r[1]
-    if not set(importer_dirs) <= found:
-        return text                                   # a requested importer is in no document
-    return "---\n".join(parts) if len(parts) > 1 else parts[0]
 
 
 # ------------------------------------------------------------------------------------------------- explicit links
@@ -2743,145 +2547,12 @@ def jdump(o) -> str:
     return json.dumps(o, indent=2, sort_keys=False) + "\n"
 
 
-# ------------------------------------------------------------------------------------------ fingerprints (tt-cache run)
-# Written into .turboturbo/state/ by `tt-cache run` immediately before turbo runs (never hand-edited, not generated config, so
-# not part of --check) and listed as `inputs` of exactly the tasks they concern:
-#   state/fp/<slug>.json      platform + the toolchain AS RESOLVED IN THAT PROJECT'S OWN DIRECTORY (rust-toolchain,
-#                             global.json, .python-version, uv's interpreter choice) + sanitized NuGet.config digest
-#   state/locks/<slug>.slice  js only: the pnpm-lock.yaml entries that package can reach
-#   state/docs/<slug>.json    dotnet only: the XML files its <include> documentation comments read (crates/tt-cache-plan/src/includes.rs, after the install)
-_probe_memo: dict = {}
-
-
-def _v(cmd, cwd):
-    k = (tuple(cmd), str(cwd))
-    if k not in _probe_memo:
-        out = sh(cmd, cwd=cwd, timeout=30)
-        _probe_memo[k] = out.strip() if out and out.strip() else "absent"
-    return _probe_memo[k]
-
-
-_PNPM_LOCK = threading.Lock()
-
-
-def probe(lang: str, cwd: Path) -> dict:
-    first = lambda s: s.splitlines()[0] if s else s
-    if lang == "js":
-        with _PNPM_LOCK:                               # never several pnpm processes from tt-cache at once (pnpm/corepack caches)
-            pnpm = first(_v(["pnpm", "--version"], cwd))
-        return {"node": first(_v(["node", "--version"], cwd)), "pnpm": pnpm}
-    if lang == "rust":
-        return {"rustc": " ".join(_v(["rustc", "-vV"], cwd).split()), "cargo": first(_v(["cargo", "--version"], cwd))}
-    if lang == "dotnet":
-        sdk = first(_v(["dotnet", "--version"], cwd))
-        return {"dotnet-sdk": sdk, "workloads": dotnet_workloads(sdk, str(cwd)), "android-sdk": android_sdk()}
-    if lang == "py":
-        py = first(_v(["uv", "python", "find"], cwd))
-        return {"uv": first(_v(["uv", "--version"], cwd)),
-                "python": " ".join(_v([py if py != "absent" else "python3", "-c",
-                                      "import sys;print(sys.implementation.name, sys.version)"], cwd).split())}
-    return {}
-
-
-_WL_LOCK = threading.Lock()
-_WL: dict[str, str] = {}
-
-
-def dotnet_workloads(sdk: str, cwd: str) -> str:
-    """installed workloads + manifest versions of this SDK (maui-android ...): they decide what a net*-android build produces.
-    SDK-global, so probed once per SDK version and not per project"""
-    with _WL_LOCK:
-        if sdk not in _WL:
-            out = _v(["dotnet", "workload", "list"], Path(cwd))
-            rows = []
-            for ln in out.splitlines():
-                ln = " ".join(ln.split())
-                if ln.lower().startswith("workload version"):
-                    rows.append(ln)
-                elif ln and not ln.startswith(("-", "Installed Workload", "Use `dotnet")) and re.match(r"[a-z0-9-]+ \S+/\S+", ln):
-                    rows.append(ln)
-            _WL[sdk] = "; ".join(rows) or "none"
-        return _WL[sdk]
-
-
-def android_sdk() -> str:
-    """the Android SDK a .NET Android build resolves (AndroidSdkDirectory, else ANDROID_HOME / ANDROID_SDK_ROOT): installed platforms,
-    build-tools and the platform-tools revision.  Not the path: a CI agent and a workstation with the same packages agree"""
-    d = next((os.environ[k] for k in ("AndroidSdkDirectory", "ANDROID_HOME", "ANDROID_SDK_ROOT") if os.environ.get(k)), None)
-    if not d or not os.path.isdir(d):
-        return "absent"
-    part = []
-    for sub in ("platforms", "build-tools"):
-        try:
-            part.append(f"{sub}=" + ",".join(sorted(os.listdir(os.path.join(d, sub)))))
-        except OSError:
-            part.append(f"{sub}=none")
-    try:
-        rev = re.search(r"Pkg\.Revision\s*=\s*(\S+)", Path(d, "platform-tools", "source.properties").read_text("utf-8"))
-        part.append("platform-tools=" + (rev.group(1) if rev else "?"))
-    except OSError:
-        part.append("platform-tools=none")
-    try:
-        jv = re.search(r'JAVA_VERSION="([^"]+)"', Path(os.environ.get("JAVA_HOME", ""), "release").read_text("utf-8"))
-        part.append("jdk=" + (jv.group(1) if jv else "?"))
-    except OSError:
-        part.append("jdk=none")
-    return "; ".join(part)
-
-
 def write_if_changed(path: Path, text: str) -> bool:
     path.parent.mkdir(parents=True, exist_ok=True)
     if path.exists() and path.read_text("utf-8", "surrogateescape") == text:      # (a damaged file is not UTF-8: rewritten)
         return False                                   # keep mtime stable when nothing changed
     path.write_text(text, "utf-8")
     return True
-
-
-def write_fingerprints(root: Path) -> list[str]:
-    gen = root / GEN_DIR
-    man = json.loads((gen / "manifest.json").read_text("utf-8"))
-    libc = platform.libc_ver()
-    plat = {"system": platform.system(), "machine": platform.machine(), "libc": f"{libc[0]}-{libc[1]}"}
-    lock = (root / "pnpm-lock.yaml").read_text("utf-8") if (root / "pnpm-lock.yaml").is_file() else None
-    msgs, keep = [], set()
-    projs = man["projects"]
-    public_env = {f: sha256_bytes(root / f) for f in man.get("publicEnv", [])}
-    with concurrent.futures.ThreadPoolExecutor(8) as ex:
-        # probe where (and with the environment) the build runs: rust builds in the cargo workspace root, not in the member dir
-        futs = {slug: ex.submit(probe, pr["lang"], root / pr.get("cwd", pr["dir"])) for slug, pr in projs.items()}
-    for slug, pr in projs.items():
-        fp = {"platform": plat, "tools": futs[slug].result(), "stage": stage_version()}
-        if pr["lang"] == "dotnet":
-            fp["nuget-sanitized"] = nuget_fp(root, pr.get("nuget", []))
-        if pr.get("pathKeyed"):                                 # outputs embed the absolute checkout path (no PathMap)
-            fp["checkout"] = str(root)
-        if pr.get("secretFiles"):
-            fp["secret-files"] = {f: "present" if (root / f).is_file() else "absent" for f in pr["secretFiles"]}   # path-only
-        if public_env:
-            fp["public-env"] = public_env
-        path = gen / "state" / "fp" / f"{slug}.json"
-        old = json.loads(path.read_text("utf-8")) if path.exists() else None
-        if write_if_changed(path, jdump(fp)) and old is not None:
-            for k, v in fp["tools"].items():
-                if old.get("tools", {}).get(k) != v:
-                    msgs.append(f"toolchain changed for {slug}: {k}: {old.get('tools', {}).get(k)!r} -> {v!r} "
-                                f"(its tasks will miss)")
-            if old.get("stage") != fp["stage"]:
-                msgs.append(f"staging code changed for {slug} (its tasks will miss)")
-            if old.get("nuget-sanitized") != fp.get("nuget-sanitized"):
-                msgs.append(f"NuGet.config (sanitized) changed for {slug}")
-        keep.add(f"fp/{slug}.json")
-        if pr["lang"] == "js":
-            dirs = [pr["dir"]] + [projs[c]["dir"] for c in pr["closure"] if projs[c]["lang"] == "js"]
-            text = slice_pnpm_lock(lock, dirs) if lock else "no pnpm-lock.yaml\n"
-            write_if_changed(gen / "state" / "locks" / f"{slug}.slice", text)
-            keep.add(f"locks/{slug}.slice")
-    for sub in ("fp", "locks"):
-        d = gen / "state" / sub
-        for f in d.glob("*") if d.is_dir() else []:
-            if f"{sub}/{f.name}" not in keep:
-                f.unlink()
-    return msgs
 
 
 KEY_MATERIAL_EXTS = (".pem", ".key", ".pfx", ".p12")   # the whole file is the secret: its presence is all a key may carry
@@ -3086,15 +2757,11 @@ def main(argv):
             root = Path(a.pop(0))
         elif x == "--check":
             check = True
-        elif x in ("fingerprint", "verify", "prerun"):
+        elif x in ("verify", "prerun"):
             cmd = x
         else:
             print(f"tt-cache gen: unknown argument {x}", file=sys.stderr)
             return 2
-    if cmd == "fingerprint":
-        for m in write_fingerprints(root.resolve()):
-            print(f"tt-cache: {m}", file=sys.stderr)
-        return 0
     if cmd == "verify":
         return verify(root.resolve())
     if cmd == "prerun":                                # tt-cache run, before anything else: the graph is up to date
