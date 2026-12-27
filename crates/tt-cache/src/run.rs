@@ -77,7 +77,7 @@ pub async fn run(home: &Path, folder: &Folder, args: &[String]) -> u8 {
         started: Instant::now(),
         service: Service::Off,
         has_sccache: false,
-        fingerprint: None,
+        fingerprints: None,
     };
     let code = tokio::select! {
         result = run.everything() => result.unwrap_or_else(|Failed(code, why)| {
@@ -127,7 +127,8 @@ struct Run<'a> {
     started: Instant,
     service: Service,
     has_sccache: bool,
-    fingerprint: Option<Child>,
+    /// Finds the versions of the tools while other things go on. Its result is what changed, for the user.
+    fingerprints: Option<JoinHandle<Result<Vec<String>, String>>>,
 }
 
 impl Run<'_> {
@@ -195,7 +196,8 @@ impl Run<'_> {
         }
 
         // while pnpm installs, but not before the stores: a toolchain is looked up as the build will see it
-        self.fingerprint = self.scripts.fingerprint(&self.vars, &self.fingerprint_log()).ok();
+        let (home, folder, vars) = (self.scripts.home.clone(), Folder::of(self.folder.checkout()), self.vars.clone());
+        self.fingerprints = Some(tokio::spawn(async move { tt_cache_plan::write_fingerprints(&home, &folder, &vars).await }));
 
         self.folder.mark("tt-cache: js install");
         if self.folder.checkout().join("pnpm-lock.yaml").is_file() {
@@ -214,6 +216,7 @@ impl Run<'_> {
             }
         };
         note(tt_cache_stage::before_install).await;
+        self.plan(Decisions::before_install).await.map_err(|why| Failed(2, why))?;
         let mut pnpm = self.vars.command("pnpm", self.folder.checkout());
         let status = match File::create(&log).and_then(|output| Ok((output.try_clone()?, output))) {
             Ok((out, err)) => pnpm.args(["install", "--frozen-lockfile"]).stdout(out).stderr(err).status().await,
@@ -224,6 +227,7 @@ impl Run<'_> {
             return Err(Failed(1, "pnpm install failed".to_owned()));
         }
         note(tt_cache_stage::after_install).await;
+        self.plan(Decisions::after_install).await.map_err(|why| Failed(2, why))?;
         let _ = fs::write(self.folder.state().join("pnpm-install.sec"), format!("{:.2}", start.elapsed().as_secs_f64()));
         Ok(())
     }
@@ -285,18 +289,12 @@ impl Run<'_> {
         }
     }
 
-    fn fingerprint_log(&self) -> PathBuf {
-        self.folder.state().join("fingerprint.log")
-    }
-
     async fn fingerprints_are_ready(&mut self) -> Result<(), Failed> {
         self.folder.mark("tt-cache: fingerprint wait");
-        let done = match &mut self.fingerprint {
-            Some(child) => child.wait().await.is_ok_and(|status| status.success()),
-            None => false,
-        };
-        show(&self.fingerprint_log());
-        if done { Ok(()) } else { Err(Failed(1, "fingerprinting failed".to_owned())) }
+        let Some(fingerprints) = self.fingerprints.take() else { return Ok(()) };
+        let changes = fingerprints.await.unwrap_or_else(|error| Err(error.to_string()));
+        changes.map_err(|why| Failed(1, format!("fingerprinting failed: {why}")))?.iter().for_each(|change| eprintln!("tt-cache: {change}"));
+        Ok(())
     }
 
     /// A task whose outputs were refused before, with the same inputs, runs uncached from the start. That saves a second pass.

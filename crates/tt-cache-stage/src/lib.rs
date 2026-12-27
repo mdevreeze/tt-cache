@@ -35,6 +35,7 @@ mod redact;
 mod signals;
 mod steps;
 mod task;
+mod undeclared;
 
 pub use archive::Limits;
 pub use cargo::take_programs;

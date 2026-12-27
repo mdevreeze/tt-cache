@@ -26,6 +26,7 @@ use crate::{
     processes,
     signals::Signals,
     steps,
+    undeclared::Around,
 };
 
 /// Set for a developer only. The generated steps read them.
@@ -46,6 +47,8 @@ struct Run<'a> {
     work: PathBuf,
     /// What was at the outputs before the steps.
     before: Files,
+    /// What was around them, when the build can write there.
+    around: Option<Around>,
 }
 
 /// Returns the exit code. Turborepo stores the outputs only when it is 0.
@@ -64,6 +67,7 @@ pub fn run(checkout: &Checkout, task: &Task) -> Result<u8> {
         developer: checkout.developer_build(task).filter(|_| in_place),
         work: checkout.folder.local().join("pkgs").join(&task.project).join("work").join(&task.name),
         before: Files::new(),
+        around: None,
         project,
     };
     processes::adopt_orphans();
@@ -116,6 +120,9 @@ impl Run<'_> {
             // what was placed is there now, and is no output of this task
             self.before = inplace::everything_at(checkout, &self.project, &task.name)?;
             inplace::note_start(checkout, task, &self.before)?;
+            if !checkout.was_refused(task) {
+                self.around = Around::note(checkout, &self.project, &task.name)?;
+            }
         }
 
         self.mark("steps");
@@ -233,6 +240,9 @@ impl Run<'_> {
 
     fn store(&self, is_handoff: bool) -> Result<()> {
         let (checkout, task) = (self.checkout, self.task);
+        if let Some(around) = self.around.as_ref().filter(|_| !is_handoff) {
+            around.check(checkout, &self.project, &task.name)?;
+        }
         let root = Dir::open(if self.in_place { checkout.root() } else { &self.work })?;
         let foreign = if self.in_place { Ledger::open(checkout, |ledger| Ok(ledger.foreign(task)))? } else { BTreeSet::new() };
         // everything there is the build of a developer

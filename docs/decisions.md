@@ -2,6 +2,20 @@
 
 One entry per decision, newest first. Each entry says what was decided, why, and what it changes. Superseded entries stay, marked as such.
 
+## 2026-12-26 · The checksums of tools and lockfiles move to Rust
+
+The second of five parts of the fifth step of the Rust program (2026-12-23). `tt-cache-plan` now asks the toolchains for their versions, finds the part of
+`pnpm-lock.yaml` that a package can reach, and takes the credentials out of `NuGet.config` before that goes into a key. `tt-cache run` does this in its own
+process. The generator still has its own copy of the last one, for the graph, until it moves too.
+
+## 2026-12-26 · Outputs that tt-cache does not know stop caching, not the build
+
+The benchmark found a hit that left out 30 of 44 files: tt-cache guessed the output folder of a JavaScript package from `main` alone. It now reads every entry
+of `package.json`, and compares the package folder before and after the build. When the build wrote anything else, the result is not stored and the
+message names the files. Files of install scripts no longer turn off writes: they come from the lockfile and the checkout, so their content goes in the
+key. A `.env` file is still never trusted by itself, but `tt-cache gen` prints the `[[public_env]]` entry for one that shows no credential. A .NET project without
+`packages.lock.json` stays uncached, because nothing pins what its restore takes.
+
 ## 2026-12-26 · The decisions of a run move to Rust
 
 The first of five parts of the fifth step of the Rust program (2026-12-23), which replaces the generator. The crate `tt-cache-plan` decides which tasks of a

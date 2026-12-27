@@ -212,6 +212,8 @@ class Bench:
         """the files that a build left, by name. Bundlers put a hash of the content in names (`home-DE7-7vgP.js`), and it differs from build to build"""
         lines = [x for x in log.read_text("utf-8", "replace").splitlines() if x.startswith("@@outputs ")]
         names = gzip.decompress(base64.b64decode(lines[-1][10:])).decode().splitlines() if lines else []
+        names = [x for x in names if "/.svelte-kit/__package__/" not in x]     # svelte-package works there
+        names = [re.sub(r"[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}", "#", x) for x in names]
         return Counter(re.sub(r"[-.][\w-]{8,10}(?=(\.\w+)+$)", "-#", x) for x in names)
 
     def record(self, row):

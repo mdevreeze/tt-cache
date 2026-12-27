@@ -1,20 +1,28 @@
-//! What a run may cache. A key can only cover what Git knows about the checkout. So a task whose build could read something else runs uncached, with
+//! What the generated files cannot say, because it depends on this machine and on the moment when a run starts.
+//!
+//! First, what a run may cache. A key can only cover what Git knows about the checkout. So a task whose build could read something else runs uncached, with
 //! everything that depends on it, and a checkout with such files does not write to the shared cache.
 //!
-//! The decisions depend on the files on this machine when the run starts. The generated files do not: they are the same everywhere.
+//! Second, what the keys need to know about the tools: their versions, and the parts of lockfiles and settings that a task uses.
 
 mod clean;
 mod developer;
 mod files;
+mod fingerprints;
 mod git;
 mod includes;
+mod installed;
+mod lockfile;
 mod manifest;
+mod nuget;
 mod refusals;
 mod secrets;
+mod toolchains;
 mod uncached;
 
 use std::path::{Path, PathBuf};
 
+pub use fingerprints::write as write_fingerprints;
 use tt_cache_run::{Folder, Vars};
 
 /// The steps take what an earlier one left in the state folder. An error is a message for the user.
@@ -31,6 +39,15 @@ impl Decisions {
     /// Decides which tasks run uncached, says so, and writes the settings that Turborepo gets for this run.
     pub fn find_uncached(&self) -> Result<(), String> {
         uncached::find(self)
+    }
+
+    /// Around the install of the JavaScript packages: which files its scripts make.
+    pub fn before_install(&self) -> Result<(), String> {
+        installed::before_install(self)
+    }
+
+    pub fn after_install(&self) -> Result<(), String> {
+        installed::after_install(self)
     }
 
     /// Whether this run may write: not when the checkout has files that Git does not know.

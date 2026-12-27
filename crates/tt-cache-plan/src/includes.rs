@@ -17,7 +17,7 @@ use tt_cache_stage::{
 
 use crate::{
     Decisions,
-    files::{is_below, join, remove, write_json},
+    files::{is_below, join, keep_only, write_json},
     manifest::{Manifest, Project},
     secrets,
 };
@@ -75,11 +75,7 @@ pub fn find(decisions: &Decisions, manifest: &Manifest, generated: &BTreeSet<Str
         objects.insert(name, parts().flat_map(|part| &part.objects).collect::<BTreeSet<_>>());
     }
     write_json(decisions.state("docobj.json"), &objects)?;
-    for file in fs::read_dir(folder).into_iter().flatten().flatten() {
-        if !file.path().file_stem().and_then(|name| name.to_str()).is_some_and(|name| found.contains_key(name)) {
-            remove(&file.path())?;
-        }
-    }
+    keep_only(&folder, &found.keys().map(|name| format!("{name}.json")).collect())?;
     let with_problems = found.iter().filter(|(_, found)| !found.problems.is_empty());
     Ok(with_problems.map(|(name, found)| ((*name).to_owned(), why(&found.problems))).collect())
 }
