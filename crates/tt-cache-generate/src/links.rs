@@ -88,7 +88,7 @@ fn connect_one(repository: &Repository, link: &settings::Link, projects: &mut [P
         }
     }
     for task in &tasks {
-        let link = Link { project: key.clone(), task: name.clone(), reads: true };
+        let link = Link { project: key.clone(), task: name.clone() };
         projects[to].links.entry(task.clone()).or_default().push(link);
     }
     let (tasks, files) = (tasks.join(","), link.artifacts().join(", "));
@@ -123,8 +123,9 @@ pub fn apply_overrides(repository: &Repository, projects: &mut [Project], findin
 fn exclude_secrets(repository: &Repository, project: &mut Project, reason: &str, findings: &mut Findings) {
     let is_source = |path: &&String| split(path).0.split('/').all(|name| name.is_empty() || !tt_cache_plan::files::is_no_source(name));
     // only what Git has: the files of one developer must not change the graph
+    let tracked: BTreeSet<_> = project.folders().iter().flat_map(|dir| repository.tracked_in(dir)).collect();
     let secrets =
-        repository.tracked_in(&project.dir).filter(is_source).filter(|path| is_secret(&repository.root, path) || has_secret(&repository.root, path));
+        tracked.into_iter().filter(is_source).filter(|path| is_secret(&repository.root, path) || has_secret(&repository.root, path));
     let (files, others): (Vec<_>, Vec<_>) = secrets.cloned().partition(|path| is_key_file(path));
     if !others.is_empty() {
         findings.warnings.push(format!(
@@ -150,9 +151,8 @@ fn is_key_file(path: &str) -> bool {
 pub fn spread_secrets(projects: &mut [Project]) -> Vec<String> {
     let all: BTreeSet<_> = projects.iter().flat_map(|project| project.secret_files.clone()).collect();
     for project in projects.iter_mut() {
-        let dirs = project.dotnet.as_ref().filter(|dotnet| dotnet.is_solution()).map_or(std::slice::from_ref(&project.dir), |dotnet| &dotnet.dirs);
         let shared = project.shared_inputs.iter().filter_map(|input| input.strip_suffix("/**"));
-        let roots: Vec<_> = dirs.iter().map(String::as_str).chain(shared).collect();
+        let roots: Vec<_> = project.folders().iter().map(String::as_str).chain(shared).collect();
         let covered: Vec<_> = all.iter().filter(|file| roots.iter().any(|root| is_below(file, root))).cloned().collect();
         project.secret_files.extend(covered);
     }

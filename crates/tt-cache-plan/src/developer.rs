@@ -46,7 +46,7 @@ pub fn kept_builds(decisions: &Decisions, manifest: &Manifest) -> Result<BTreeMa
     if may_keep_builds(&decisions.vars) {
         let created = json(&decisions.state("created.json"));
         for (name, project) in &manifest.projects {
-            let is_solution = !project.dirs.is_empty() && project.tasks.iter().any(|task| task == "build");
+            let is_solution = project.is_dotnet() && !project.dirs.is_empty() && project.tasks.iter().any(|task| task == "build");
             if is_solution && project.modes.get("build").is_some_and(|mode| mode == "inplace") && has_build(decisions, project, &created) {
                 kept.insert(name.clone(), Kept { stamped: is_stamped(decisions, project) });
             }

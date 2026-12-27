@@ -198,7 +198,7 @@ class Findings4to12(unittest.TestCase):
             slug = tid.split("#")[0].replace("@tt-cache/", "")
             self.assertIn("package.json", t["inputs"], tid)
             self.assertIn(f"$TURBO_ROOT$/state/fp/{slug}.json", t["inputs"], tid)
-        rust = tj["tasks"]["@tt-cache/rust-mock-core#build"]["env"]
+        rust = tj["tasks"]["@tt-cache/rust-rust#build"]["env"]
         for v in ("RUSTFLAGS", "CFLAGS", "CARGO_BUILD_*", "CARGO_INCREMENTAL"):
             self.assertIn(v, rust)
         self.assertIn("DOTNET_*", tj["tasks"]["@tt-cache/dotnet-lib#build"]["env"])
@@ -296,7 +296,7 @@ class Findings4to12(unittest.TestCase):
         # the real fixture is locked everywhere
         m = json.loads((self.root / ".turboturbo/manifest.json").read_text())
         self.assertTrue(all(not p.get("uncached") for p in m["projects"].values()))
-        for slug in ("rust-mock-core", "py-analytics", "dotnet-lib"):
+        for slug in ("rust-rust", "py-analytics", "dotnet-lib"):
             steps = " ".join(json.loads((self.root / f".turboturbo/pkgs/{slug}/package.json").read_text())["tt"]["steps"]["build"])
             self.assertRegex(steps, r"--locked|--check")
 
@@ -319,7 +319,7 @@ class Findings4to12(unittest.TestCase):
         root = self.fresh()
         write_fingerprints(self, root)
         fp = lambda s: json.loads((root / f".turboturbo/state/fp/{s}.json").read_text())["tools"]
-        self.assertEqual(set(fp("rust-mock-core")), {"rustc", "cargo"})
+        self.assertEqual(set(fp("rust-rust")), {"rustc", "cargo"})
         self.assertEqual(set(fp("js-mock-utils")), {"node", "pnpm"})
         self.assertEqual(set(fp("dotnet-lib")), {"dotnet-sdk", "workloads", "android-sdk"})   # workloads + Android SDK decide android builds
         self.assertTrue((root / ".turboturbo/state/locks/js-mock-web.slice").is_file())
@@ -336,10 +336,9 @@ class R5_BuildCwd(unittest.TestCase):
         td, root = fixture_copy()
         self.addCleanup(td.cleanup)
         m = json.loads((root / ".turboturbo/manifest.json").read_text())
-        self.assertEqual(m["projects"]["rust-mock-core"]["dir"], "rust/core")
-        self.assertEqual(m["projects"]["rust-mock-core"]["cwd"], "rust")
-        self.assertNotIn("cwd", m["projects"]["py-analytics"], "its own folder")
-        cfg = json.loads((root / ".turboturbo/pkgs/rust-mock-core/package.json").read_text())["tt"]
+        self.assertEqual(m["projects"]["rust-rust"]["dir"], "rust")
+        self.assertEqual(m["projects"]["rust-rust"]["dirs"], ["rust/cli", "rust/core"])
+        cfg = json.loads((root / ".turboturbo/pkgs/rust-rust/package.json").read_text())["tt"]
         self.assertEqual(cfg["cwd"]["build"], "rust")                 # where tt-cache-plan asks for the versions
 
 
@@ -444,7 +443,7 @@ class R11_NoExecutableGeneratedSource(unittest.TestCase):
         run("git", "add", "-A", cwd=root)
         r = run("git", "ls-files", "*.py", cwd=root)
         self.assertNotIn(".turboturbo", r.stdout)                       # `git ls-files '*.py'` linters see nothing generated
-        for slug in ("js-mock-utils", "rust-mock-core", "py-analytics", "dotnet-lib"):
+        for slug in ("js-mock-utils", "rust-rust", "py-analytics", "dotnet-lib"):
             sc = json.loads((gen_dir / f"pkgs/{slug}/package.json").read_text())["scripts"]
             for v in sc.values():
                 self.assertIn('${TT_CACHE_HOME:?', v)
@@ -1154,12 +1153,12 @@ class R6_Verify(unittest.TestCase):
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr[-3000:])
         self.assertIn("passed (7/7 cache hits verified identical, 0 baseline miss(es)", r.stdout)
         (root / "rust/assets/banner.txt").write_text("v2 banner - nobody declared me\n")    # not an input of any key
-        r = run(str(BIN), "run", "build", "--filter=@tt-cache/rust-mock-cli", cwd=root, env=env)
+        r = run(str(BIN), "run", "build", "--filter=@tt-cache/rust-rust", cwd=root, env=env)
         self.assertIn("HIT", r.stdout)
         r = subprocess.run([str(BIN), "verify", "--sample", "99", "--seed", "7", "--task", "build"], cwd=root, env=env,
                            capture_output=True, text=True, timeout=900)
         self.assertEqual(r.returncode, 1, r.stdout + r.stderr[-3000:])
-        self.assertIn("MISMATCH rust-mock-cli#build", r.stdout)
+        self.assertIn("MISMATCH rust-rust#build", r.stdout)
         self.assertIn("rust/target/debug/mock-cli", r.stdout)
         self.assertNotIn("MISMATCH dotnet", r.stdout)
 
@@ -2224,31 +2223,31 @@ def _cargo_ws(r: Path, members: dict, root_extra: str = ""):
 
 @unittest.skipUnless(shutil.which("cargo"), "needs cargo")
 class P4_3_RustRequiredFeatures(unittest.TestCase):
-    """`[[bin]] required-features = ["server"]` - a plain `cargo build -p` never builds it.  Predicting the binaries from the
+    """`[[bin]] required-features = ["server"]` - a plain `cargo build` never builds it.  Predicting the binaries from the
     manifest stored a wrong set (a bin gated on `default` or `helper/extra` was built but missing from the cache entry); now the list
     comes from cargo itself, so the crate is cacheable and the entry holds exactly what the build produced"""
 
-    def ws(self, x, extra=None, resolver="2"):
+    def ws(self, x, extra=None):
         td = tempfile.TemporaryDirectory(prefix="tt-p4-")
         self.addCleanup(td.cleanup)
         r = Path(td.name).resolve()
         _cargo_ws(r, {"x": x, **(extra or {})})
-        (r / "Cargo.toml").write_text((r / "Cargo.toml").read_text().replace('resolver = "2"\n', f'resolver = "{resolver}"\n' if resolver else ""))
+        self.slug = "rust-workspace" if extra else "rust-x"       # a single crate gives the workspace its name
         for b in ("gated", "bydefault", "bydep", "plain"):
             (r / "x" / "src" / f"{b}.rs").write_text("fn main(){ let unused = 1; }\n")
         run("cargo", "generate-lockfile", "--offline", cwd=r)
         self.assertEqual(gen_cli(r).returncode, 0)
         fp = r / ".turboturbo/state/fp"
         fp.mkdir(parents=True, exist_ok=True)
-        (fp / "rust-x.json").write_text("{}")
+        (fp / f"{self.slug}.json").write_text("{}")
         return r
 
     def build(self, r, task="build"):
         env = {k: v for k, v in os.environ.items() if k not in ("RUSTC_WRAPPER", "CARGO_TARGET_DIR")}
-        return run(*stage_cmd(r / ".turboturbo"), "run", "rust-x", task, cwd=r, env=env)
+        return run(*stage_cmd(r / ".turboturbo"), "run", self.slug, task, cwd=r, env=env)
 
     def stored(self, r):
-        return sorted(json.loads((r / ".turboturbo/pkgs/rust-x/out/build/MANIFEST").read_text())["files"])
+        return sorted(json.loads((r / f".turboturbo/pkgs/{self.slug}/out/build/MANIFEST").read_text())["files"])
 
     BINS = "".join(f'[[bin]]\nname = "{n}"\npath = "src/{n}.rs"\n{q}' for n, q in
                    (("gated", 'required-features = ["server"]\n'), ("bydefault", 'required-features = ["default"]\n'),
@@ -2257,9 +2256,9 @@ class P4_3_RustRequiredFeatures(unittest.TestCase):
     def test_the_entry_holds_exactly_what_cargo_produced_and_no_stale_binary(self):
         r = self.ws('[dependencies]\nhelper = { path = "../helper", features = ["extra"] }\n[features]\ndefault = []\nserver = []\n' + self.BINS,
                     {"helper": "[features]\nextra = []\n"})
-        self.assertNotIn("build", json.loads((r / ".turboturbo/manifest.json").read_text())["projects"]["rust-x"].get("uncached", {}))
+        self.assertNotIn("build", json.loads((r / ".turboturbo/manifest.json").read_text())["projects"][self.slug].get("uncached", {}))
         # a leftover of another build in the shared target dir
-        shared = next(iter({t["shared"]["build"] for t in [json.loads((r / ".turboturbo/pkgs/rust-x/package.json").read_text())["tt"]]}))
+        shared = next(iter({t["shared"]["build"] for t in [json.loads((r / f".turboturbo/pkgs/{self.slug}/package.json").read_text())["tt"]]}))
         old = r / ".turboturbo/local/node_modules/shared" / shared / "debug" / "gated"
         old.parent.mkdir(parents=True)
         old.write_text("STALE")
@@ -2274,7 +2273,7 @@ class P4_3_RustRequiredFeatures(unittest.TestCase):
             self.assertIn("not built, required-features: gated", res.stdout)
         # a restored entry without the optional binary is valid; one without a binary that is always built is not
         self.assertEqual(self.check(r), 0)
-        mf = r / ".turboturbo/pkgs/rust-x/out/build/MANIFEST"
+        mf = r / f".turboturbo/pkgs/{self.slug}/out/build/MANIFEST"
         m = json.loads(mf.read_text())
         del m["files"]["target/debug/plain"]
         mf.write_text(json.dumps(m))
@@ -2282,7 +2281,7 @@ class P4_3_RustRequiredFeatures(unittest.TestCase):
 
     def check(self, r):
         report = r / ".turboturbo/report.json"
-        report.write_text(json.dumps({"tasks": [{"taskId": "@tt-cache/rust-x#build", "cache": {"status": "HIT"}}]}))
+        report.write_text(json.dumps({"tasks": [{"taskId": f"@tt-cache/{self.slug}#build", "cache": {"status": "HIT"}}]}))
         return run(*stage_cmd(r / ".turboturbo"), "check", str(report), cwd=r).returncode
 
     def test_only_gated_bins_none_built_is_an_empty_valid_entry(self):
@@ -2290,7 +2289,7 @@ class P4_3_RustRequiredFeatures(unittest.TestCase):
         r = self.ws('[features]\nserver = []\n[[bin]]\nname = "gated"\npath = "src/gated.rs"\nrequired-features = ["server"]\n'
                     '[[test]]\nname = "box"\npath = "src/plain.rs"\nrequired-features = ["server"]\n')
         tasks = json.loads((r / ".turboturbo/turbo.json").read_text())["tasks"]
-        self.assertTrue(tasks["@tt-cache/rust-x#build"].get("cache", True))
+        self.assertTrue(tasks[f"@tt-cache/{self.slug}#build"].get("cache", True))
         res = self.build(r)
         self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
         self.assertEqual(self.stored(r), [])
@@ -2302,16 +2301,7 @@ class P4_3_RustRequiredFeatures(unittest.TestCase):
         res = self.build(r)
         self.assertEqual(res.returncode, 101, res.stdout + res.stderr)
         self.assertIn("mismatched types", res.stdout)
-        self.assertFalse((r / ".turboturbo/pkgs/rust-x/out/build").exists())
-
-    def test_resolver_1_dev_dependency_also_without_gated_bins(self):
-        """re-review: an ordinary bin printing cfg!(feature = "server") changed with y/Cargo.toml and kept its key"""
-        x = '[features]\nserver = []\n[dev-dependencies]\ny = { path = "../y" }\n[[bin]]\nname = "plain"\npath = "src/plain.rs"\n'
-        r = self.ws(x, {"y": '[dependencies]\nx = { path = "../x" }\n'}, "1")
-        pr = self.man(r)
-        self.assertIn("resolver 1", pr["rust-x"]["uncached"]["build"])
-        r = self.ws('[[bin]]\nname = "plain"\npath = "src/plain.rs"\n', None, "1")      # nothing outside the key: stays cacheable
-        self.assertNotIn("build", self.man(r)["rust-x"].get("uncached", {}))
+        self.assertFalse((r / f".turboturbo/pkgs/{self.slug}/out/build").exists())
 
     def man(self, r):
         return json.loads((r / ".turboturbo/manifest.json").read_text())["projects"]
@@ -2319,9 +2309,8 @@ class P4_3_RustRequiredFeatures(unittest.TestCase):
     def test_same_bin_name_in_another_crate_builds_uncached(self):
         """re-review: `tt-cache gen` refused the workspace (ambiguous output ownership) for a gated bin that is normally not even built"""
         r = self.ws('[features]\nserver = []\n[[bin]]\nname = "plain"\npath = "src/gated.rs"\nrequired-features = ["server"]\n',
-                    {"y": '[[bin]]\nname = "plain"\npath = "src/lib.rs"\n'})
-        self.assertIn("another crate", self.man(r)["rust-x"]["uncached"]["build"])
-        self.assertNotIn("build", self.man(r)["rust-y"].get("uncached", {}))
+                    {"y": '[[bin]]\nname = "plain"\npath = "../x/src/plain.rs"\n'})
+        self.assertIn("more than one crate", self.man(r)[self.slug]["uncached"]["build"])
         res = self.build(r)
         self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
 
@@ -2338,7 +2327,7 @@ class P4_3_RustRequiredFeatures(unittest.TestCase):
         (r / ".cargo").mkdir()
         (r / ".cargo/config.toml").write_text(f'[build]\ntarget = "{host}"\n')
         self.assertEqual(gen_cli(r).returncode, 0)
-        self.assertIn("build.target", self.man(r)["rust-x"]["uncached"]["build"])
+        self.assertIn("build.target", self.man(r)[self.slug]["uncached"]["build"])
         res = self.build(r)
         self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
 
@@ -2352,21 +2341,6 @@ class P4_3_RustRequiredFeatures(unittest.TestCase):
         res = self.build(r)
         self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
         self.assertEqual(self.stored(r), ["target/debug/bydefault"])
-
-    def test_resolver_1_stays_uncached(self):
-        """resolver 1 unifies dev-dependency features into a plain build: y/Cargo.toml, in no input of x's build, decides whether `gated`
-        exists (checked here with cargo itself), so one key could stand for two sets of binaries"""
-        gated = '[[bin]]\nname = "gated"\npath = "src/gated.rs"\nrequired-features = ["server"]\n'
-        x = '[features]\nserver = []\n[dev-dependencies]\ny = { path = "../y" }\n' + gated
-        for res_, y_feat, built in (("1", ', features = ["server"]', True), ("1", "", False), ("2", ', features = ["server"]', False)):
-            with self.subTest(resolver=res_, y=y_feat):
-                r = self.ws(x, {"y": f'[dependencies]\nx = {{ path = "../x"{y_feat} }}\n'}, res_)
-                run("cargo", "build", "--offline", "-q", "-p", "x", cwd=r)
-                self.assertEqual((r / "target/debug/gated").exists(), built)
-                unc = json.loads((r / ".turboturbo/manifest.json").read_text())["projects"]["rust-x"].get("uncached", {})
-                (self.assertIn("resolver 1", unc.get("build", "")) if res_ == "1" else self.assertNotIn("build", unc))
-        r = self.ws(x, {"y": '[dependencies]\nx = { path = "../x" }\n'}, None)      # a virtual workspace without `resolver` = 1
-        self.assertIn("resolver 1", json.loads((r / ".turboturbo/manifest.json").read_text())["projects"]["rust-x"]["uncached"]["build"])
 
 
 class P4_6_SccacheStatsInTheSummary(unittest.TestCase):

@@ -134,7 +134,7 @@ fn solution_project(repository: &Repository, settings: &Solution, file: &str, ta
     let mut shared = BTreeSet::from([file.to_owned()]);
     for one in absorbed {
         let Some(dotnet) = &one.dotnet else { continue };
-        all.dirs.push(one.dir.clone());
+        project.dirs.push(one.dir.clone());
         all.members.push(dotnet.file.clone());
         all.nuget.extend(dotnet.nuget.iter().cloned());
         all.lock_paths.extend(dotnet.lock_paths.iter().cloned());
@@ -153,7 +153,7 @@ fn solution_project(repository: &Repository, settings: &Solution, file: &str, ta
         shared.extend(one.shared_inputs.iter().cloned());
         project.secret_files.extend(one.secret_files.iter().cloned());
     }
-    let is_in_tree = |path: &String| all.dirs.iter().any(|dir| path == dir || tt_cache_plan::files::is_below(path, dir));
+    let is_in_tree = |path: &String| project.dirs.iter().any(|dir| path == dir || tt_cache_plan::files::is_below(path, dir));
     project.shared_inputs = shared.into_iter().filter(|path| path == file || !is_in_tree(path)).collect();
     let cache = match (settings.compile_cache, settings.project_cache) {
         (false, _) => CompileCache::Off,

@@ -33,7 +33,7 @@ Reads that no key covers, unless you declare them:
 `[[link]]` is shown in the [mock monorepo](../fixtures/mock-monorepo/turboturbo.toml). The rest:
 
 ```toml
-exclude = ["examples", "fuzz"]   # folders whose projects are not part of the build
+exclude = ["examples", "fuzz"]   # folders whose projects are not part of the build, also members of a Cargo workspace
 
 [dotnet]
 solution = "All.slnx"        # build the solution as one task, with a compile cache per project
@@ -45,7 +45,7 @@ file = ".env"
 reason = "PYTHONPATH for VS Code"
 
 [[override]]                 # a tracked key file (.pem .key .pfx .p12) that may stay out of the key
-project = "src/rust/grpc_util"
+project = "src/rust"            # for Rust, the folder of the workspace
 secrets = "exclude"
 reason = "self-signed localhost test certificate"
 
@@ -112,6 +112,14 @@ The [install package](../tt-dotnet/packaging/README.md) contains one.
 `project_cache = true` also restores whole projects, for deterministic `Microsoft.NET.Sdk` libraries on SDK 10 in clean solution builds. Entries are local
 and tied to the folder. The solution must support graph builds. Web projects, custom targets and copied content fall back to the
 compile cache. Try it with `TT_CACHE_DEV=0 tt-cache run build --force`, twice, and compare the outputs before you rely on it.
+
+## Rust workspaces
+
+A Cargo workspace is one project: `build` runs `cargo build --workspace` and `test` runs `cargo test --workspace`. Any change in a member runs both again,
+and sccache then supplies the crates that did not change. The key has the folders of the members, the manifests and lockfile, and crates with a path outside
+the workspace. When the workspace folder is a crate itself, the key has everything in it. A crate that cannot build with the others, for example because it is
+for another platform, goes in `exclude`: tt-cache passes it to Cargo as `--exclude`. The project has the name of the crate in the workspace folder, else of
+that folder.
 
 ## Rust and JavaScript in other folders
 

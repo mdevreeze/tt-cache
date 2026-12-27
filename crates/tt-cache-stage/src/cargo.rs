@@ -14,7 +14,6 @@ use crate::{
 struct Message {
     reason: String,
     executable: Option<String>,
-    manifest_path: String,
     target: Target,
 }
 
@@ -23,7 +22,7 @@ struct Target {
     kind: Vec<String>,
 }
 
-/// A step of a cargo build whose programs need features. Copies the programs that this build made from the shared build folder to the folder of the
+/// A step of a cargo build. Copies the programs that this build made from the shared build folder to the folder of the
 /// task. Cargo names them in `cargo.json`, so an old program of another build is not taken. One that is no declared output is an error: it would be missing
 /// in the cache.
 pub fn take_programs(checkout: &Checkout, work: &Path, shared: &Path) -> Result<()> {
@@ -33,7 +32,6 @@ pub fn take_programs(checkout: &Checkout, work: &Path, shared: &Path) -> Result<
     let task = Task::new(name, "build")?;
     let project = checkout.project(name)?;
     let outputs: Vec<_> = project.outputs(&task.name).iter().map(|glob| glob.text.as_str()).collect();
-    let manifest = checkout.root().join(&project.dir).join("Cargo.toml").canonicalize()?;
     let shared = shared.canonicalize()?;
     let file_name = |path: &str| path.rsplit('/').next().unwrap_or(path).to_owned();
 
@@ -42,8 +40,7 @@ pub fn take_programs(checkout: &Checkout, work: &Path, shared: &Path) -> Result<
     // a macro can print to the same place
     for message in messages.split(|byte| *byte == b'\n').filter_map(|line| serde_json::from_slice::<Message>(line).ok()) {
         let Some(program) = message.executable else { continue };
-        let is_this_package = Path::new(&message.manifest_path).canonicalize().is_ok_and(|path| path == manifest);
-        if message.reason != "compiler-artifact" || message.target.kind != ["bin"] || !is_this_package {
+        if message.reason != "compiler-artifact" || message.target.kind != ["bin"] {
             continue;
         }
         let name = file_name(&program);

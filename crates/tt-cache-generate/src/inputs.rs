@@ -10,7 +10,7 @@ use crate::{
     repository::{Findings, Repository, split},
 };
 
-/// Turborepo makes one program of all patterns that a task leaves out, and that has a largest size. So a solution gets at most this many trees, and the
+/// Turborepo makes one program of all patterns that a task leaves out, and that has a largest size. So a solution or a Cargo workspace gets at most this many trees, and the
 /// secrets once for the whole checkout.
 const MOST_TREES: usize = 64;
 
@@ -25,10 +25,9 @@ const OURS: [&str; 7] =
 pub fn of(project: &Project, repository: &Repository, findings: &mut Findings) -> Vec<String> {
     let outputs: Vec<_> = project.tasks.values().flat_map(|task| &task.outputs).map(String::as_str).collect();
     let excludes: Vec<_> = project.excludes.iter().map(String::as_str).collect();
-    let mut inputs = match project.dotnet.as_ref().filter(|dotnet| !dotnet.dirs.is_empty()) {
-        Some(solution) => solution_trees(&solution.dirs, &excludes, &outputs),
-        None => tree(&project.dir, &excludes, crate_target(project.lang, &project.dir, repository), &outputs),
-    };
+    let top = |dir: &str| crate_target(project.lang, dir, repository);
+    let mut inputs =
+        if project.dirs.is_empty() { tree(&project.dir, &excludes, top(&project.dir), &outputs) } else { trees(&project.dirs, &excludes, top, &outputs) };
     inputs.extend(project.secret_files.iter().map(|file| without(file)));
     for shared in &project.shared_inputs {
         if let Some(folder) = shared.strip_suffix("/**") {
@@ -71,13 +70,15 @@ fn tree(dir: &str, excludes: &[&str], top: Option<&str>, outputs: &[&str]) -> Ve
     inputs
 }
 
-fn solution_trees(dirs: &[String], excludes: &[&str], outputs: &[&str]) -> Vec<String> {
+/// Of a project with sources in many folders.
+fn trees<'a>(dirs: &[String], excludes: &[&str], top: impl Fn(&str) -> Option<&'a str>, outputs: &[&str]) -> Vec<String> {
     let trees = few_trees(dirs, MOST_TREES);
     let mut inputs = Vec::new();
     for dir in &trees {
         let base = reference(dir);
         inputs.push(format!("{base}/**"));
         inputs.extend(excludes.iter().map(|name| format!("!{base}/**/{name}/**")));
+        inputs.extend(top(dir).map(|name| format!("!{base}/{name}/**")));
     }
     inputs.extend(without_secrets(&reference("")));
     if trees.contains("") {
@@ -173,7 +174,7 @@ mod tests {
         assert_eq!(trees(&["src/a/x", "src/a/y", "src/b", "test"], 2), ["src", "test"]);
         assert_eq!(trees(&["a", "b"], 1), [""]);
         assert_eq!(trees(&["", "b"], 9), [""]);
-        let inputs = solution_trees(&["src/a".to_owned()], &["bin"], &["src/a/bin/x/**", "out/**"]);
+        let inputs = super::trees(&["src/a".to_owned()], &["bin"], |_| None, &["src/a/bin/x/**", "out/**"]);
         assert!(inputs.contains(&"!$TURBO_ROOT$/../out/**".to_owned()) && !inputs.iter().any(|input| input.contains("bin/x")));
     }
 
@@ -200,7 +201,7 @@ mod tests {
         let in_groups: Vec<_> = (0..300).map(|at| format!("src/Group{:02}/Mod{at:04}", at % 12)).collect();
         let alone: Vec<_> = (0..1000).map(|at| format!("Mod{at:04}")).collect();
         for (dirs, trees) in [(in_groups, 12), (alone, 1)] {
-            let inputs = solution_trees(&dirs, &["bin", "obj"], &["artifacts/x/**"]);
+            let inputs = super::trees(&dirs, &["bin", "obj"], |_| None, &["artifacts/x/**"]);
             let (without, with): (Vec<_>, Vec<_>) = inputs.iter().partition(|input| input.starts_with('!'));
             assert_eq!(with.len(), trees);
             assert!(without.len() < 400, "Turborepo has a limit for these");
