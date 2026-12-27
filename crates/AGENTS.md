@@ -10,6 +10,7 @@ compile cache, the package stores of pnpm, uv and NuGet, the layer cache of Dock
 | [tt-cache-run](tt-cache-run/src/lib.rs) | A run of the build, apart from the caches: the state in `.turboturbo/`, the calls of Turborepo and of the generator, and the summary. |
 | [tt-cache-plan](tt-cache-plan/src/lib.rs) | What a run may cache: which tasks run uncached (secrets, refused outputs, builds of a developer, documentation includes), and whether the run may write. Also what the keys need to know about the tools, lockfiles and NuGet settings (`fingerprints.rs`). |
 | [tt-cache-stage](tt-cache-stage/src/lib.rs) | One task: which outputs it may replace, what it stores, and the check of what was stored. `task.rs` has the order. `leaks.rs` and `archive.rs` search outputs for secrets. |
+| [tt-cache-verify](tt-cache-verify/src/lib.rs) | `tt-cache verify`: builds some tasks again in a copy, without the cache, and compares the outputs. |
 | [tt-cache-service](tt-cache-service/src/lib.rs) | The service of one run. `turbo.rs` speaks Turborepo's protocol, `dotnet.rs` serves the MSBuild task, `sccache.rs` the sccache server. What every door needs is in `door.rs`, `shared.rs`, `checked.rs` and `spool.rs`. |
 | [tt-cache-stores](tt-cache-stores/src/lib.rs) | The package stores: keys, archives, and the proof that a store was made by this job. |
 | [tt-cache-layers](tt-cache-layers/src/lib.rs) | The layers of Docker images, in the folder layout that BuildKit reads and writes. |

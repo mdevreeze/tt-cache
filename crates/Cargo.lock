@@ -1660,6 +1660,7 @@ dependencies = [
  "tt-cache-stage",
  "tt-cache-storage",
  "tt-cache-stores",
+ "tt-cache-verify",
 ]
 
 [[package]]
@@ -1786,6 +1787,19 @@ dependencies = [
  "tt-cache-model",
  "tt-cache-storage",
  "zstd",
+]
+
+[[package]]
+name = "tt-cache-verify"
+version = "0.1.0"
+dependencies = [
+ "regex",
+ "serde_json",
+ "tempfile",
+ "tokio",
+ "tt-cache-plan",
+ "tt-cache-run",
+ "tt-cache-stage",
 ]
 
 [[package]]

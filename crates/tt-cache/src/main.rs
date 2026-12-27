@@ -29,6 +29,7 @@ use std::{
 
 use tt_cache_plan::Decisions;
 use tt_cache_run::{Folder, Vars};
+use tt_cache_verify::Options;
 
 use env::Env;
 
@@ -41,7 +42,7 @@ const USAGE: &str = "tt-cache - runs builds through Turborepo with a shared cach
                                   Tasks: build | test | bundle | lint | all (build,test,bundle) | a,b (several in one run).
                                   tt-cache never writes a file that you own. --materialize also copies the cached outputs
                                   to their real places, and never over your files
-  tt-cache verify [--sample N] [--seed S] [--keep]
+  tt-cache verify [--sample N] [--seed S] [--task a,b] [--keep] [--filter=!<package>]
                                   build N random tasks again without the cache, in a copy, and compare. A difference is an
                                   input that nobody declared (exit 1). By hand, when a repository starts to use tt-cache
   tt-cache summary                print the summary of the last run
@@ -87,10 +88,26 @@ async fn main() -> ExitCode {
             .await;
         }
         ["gen", "--check", ..] => return with_checkout(async |home, folder| Err(python(home, "gen.py", folder, &args[1..]))).await,
-        [command @ ("gen" | "verify"), ..] => {
+        ["gen", ..] => {
             return with_checkout(async |home, folder| {
                 let done = stage::under_lock(folder, &args)?;
-                done.ok_or_else(|| python(home, &format!("{command}.py"), folder, &args[1..]))
+                done.ok_or_else(|| python(home, "gen.py", folder, &args[1..]))
+            })
+            .await;
+        }
+        ["verify", ..] => {
+            return with_checkout(async |home, folder| {
+                let options = Options::parse(&args[1..])?;
+                if let Some(code) = stage::under_lock(folder, &args)? {
+                    return Ok(code);
+                }
+                let vars = Vars::inherited();
+                // a signal must not leave the copy behind
+                tokio::select! {
+                    biased;
+                    code = run::ended() => Ok(code),
+                    is_same = tt_cache_verify::verify(home, folder, &vars, &options) => is_same.map(|is_same| if is_same { 0 } else { 1 }),
+                }
             })
             .await;
         }
