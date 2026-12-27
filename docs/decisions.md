@@ -7,7 +7,8 @@ One entry per decision, newest first. Each entry says what was decided, why, and
 Michael chose this after a trial on real projects. tt-cache built each crate of a workspace with `cargo build -p`. Cargo picks the features of the dependencies
 for what it builds, so the same crate was compiled again and again: `nu-protocol` 17 times in Nushell. Now the workspace is one project, built with
 `--workspace`. In seconds, one round on 4 CPUs, with an empty cache, a full cache and after an edit: typst went from 881, 12 and 344 to 364, 12 and 95, and
-ripgrep from 46, 1.9 and 9.7 to 12, 1.4 and 6.1. Nushell went from 1715 to 454 with an empty cache. Cargo's own setting for this, `feature-unification`, is not stable.
+ripgrep from 46, 1.9 and 9.7 to 12, 1.4 and 6.1. Nushell went from 1715 to 454 with an empty cache. The tests of ripgrep went from 57 to 24 with an empty cache,
+and took 17 after an edit both times. Cargo's own setting for this, `feature-unification`, is not stable.
 
 The cost: any change in a member runs the whole build and all tests of the workspace again, with only sccache to help. A member that cannot build with the others
 has to go in `exclude`. Two crates with a program of the same name make the build uncached. With all manifests in one key, Cargo's old resolver is no reason
