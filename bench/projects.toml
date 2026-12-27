@@ -148,7 +148,7 @@ name = "ripgrep"
 language = "rust"
 repo = "BurntSushi/ripgrep"
 commit = "496a9db8afade4e21334133af92fabff15f7cf4e"
-tt_args = "--filter='./pkgs/rust-*' --filter='!./pkgs/rust-fuzz'"      # fuzz/ is not in the workspace, and its lockfile is old
+config = 'exclude = ["fuzz"]'      # not in the workspace, and its lockfile is old
 edit = { file = "crates/printer/src/util.rs", find = 'space.dst.clear();', replace = 'space.dst.truncate(0);' }
 
 [[project]]
@@ -178,6 +178,7 @@ name = "nushell"
 language = "rust"
 repo = "nushell/nushell"
 commit = "d78bff30fbadeeedc94fe75e273813e85cebec0c"
+config = 'exclude = ["crates/nu-parser/fuzz", "crates/nu-path/fuzz"]'      # not in the workspace, and without a lockfile
 edit = { file = "crates/nu-utils/src/utils.rs", find = 'stdout.lock().flush()', replace = 'stdout.lock().flush().and(Ok(()))' }
 
 [[project]]
