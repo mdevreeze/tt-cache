@@ -13,7 +13,7 @@ const PLAIN: &str = r#" -p:PathMap="$R=/_/" -nodeReuse:false"#;
 /// Folders for the outputs that are not in the project.
 const REDIRECT: &str = r#" -p:CustomBeforeDirectoryBuildProps="$TT_CACHE_HOME/tt-gen/redirect.props" -p:TtRoot="$R/" -p:TtShared="$S""#;
 
-const HOOKS: &str = r#"python3 -I "${TT_CACHE_HOME:?run through bin/tt-cache}/tt-gen/dncache.py""#;
+const HOOKS: &str = r#""${TT_CACHE_HOME:?run through bin/tt-cache}/bin/tt-cache" dotnet"#;
 
 /// One project. `locked` are the flags for its lockfile.
 pub struct Commands<'a> {
@@ -82,9 +82,9 @@ pub fn solution(file: &str, configuration: &str, cache: CompileCache) -> Vec<Str
     let jit = r#"{ [ -n "${TT_CACHE_MSBUILD_REUSE+set}" ] || export DOTNET_TieredPGO="${DOTNET_TieredPGO-0}"; }"#;
     let mut build = format!("dotnet build {file} -c {configuration} -p:RestoreLockedMode=true {flags}");
     let option = match cache {
-        CompileCache::Off => " --cache off",
+        CompileCache::Off => " --no-cache",
         CompileCache::On => "",
-        CompileCache::WithProjects => " --project-cache on",
+        CompileCache::WithProjects => " --projects",
     };
     if cache == CompileCache::WithProjects {
         let restore = format!("dotnet restore {file} -p:Configuration={configuration} -p:RestoreLockedMode=true {flags}");
@@ -93,15 +93,15 @@ pub fn solution(file: &str, configuration: &str, cache: CompileCache) -> Vec<Str
     }
     if cache != CompileCache::Off {
         // also after a failed build: what it compiled is good
-        let flush = format!(r#"{{ [ -z "$DNC" ] || {HOOKS} flush --gen "$R/.turboturbo" --work "$W" || :; }}"#);
-        build = format!(r#"{build}; b=$?; {flush}; [ "$b" = 0 ]"#);
+        let save = format!(r#"{{ [ -z "$DNC" ] || {HOOKS} save-local "$R" "$W" || :; }}"#);
+        build = format!(r#"{build}; b=$?; {save}; [ "$b" = 0 ]"#);
     }
     vec![format!("{server} && {jit}"), prepare(option), IMPORT_HOOKS.to_owned(), guarded(&build)]
 }
 
 /// Prints the file with the hooks for this SDK, or nothing and why.
 fn prepare(option: &str) -> String {
-    format!(r#"{{ DNC=$({HOOKS} prepare --gen "$R/.turboturbo" --work "$W" --cwd .{option}) || DNC=; }}"#)
+    format!(r#"{{ DNC=$({HOOKS} prepare "$R" "$W"{option}) || DNC=; }}"#)
 }
 
 /// As variables, which every project can overrule. The first file comes right after `CoreCompile` of the SDK, so a later one still wins. The second one comes last,

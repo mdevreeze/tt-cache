@@ -31,7 +31,7 @@ FROM base AS ttbuild
 COPY --chown=bench tt-cache/ /home/bench/tt/
 RUN cd ~/tt && cargo build --quiet --release --locked --manifest-path crates/Cargo.toml \
   && mkdir -p libexec "tt-dotnet/prebuilt/$(uname -m)-linux" && cp crates/target/release/tt-cache libexec/ \
-  && python3 -B -I tt-gen/dncache.py native-build --out "tt-dotnet/prebuilt/$(uname -m)-linux" \
+  && bin/tt-cache dotnet build-library "tt-dotnet/prebuilt/$(uname -m)-linux" \
   && TT_CACHE_TOOLS_DIR=$HOME/tt/sccache-bin tt-cache/install-sccache.sh \
   && rm -rf crates tt-dotnet/native/target spikes fixtures
 

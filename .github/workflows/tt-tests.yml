@@ -99,7 +99,7 @@ jobs:
         run: |
           if [ -x "$TT_CACHE_CI_SERVICE" ]; then install -D "$TT_CACHE_CI_SERVICE" crates/target/release/tt-cache
           else cargo build --release --locked --manifest-path crates/Cargo.toml; fi
-      - name: Check compile cache targets on Python 3.11
+      - name: Check that the tests run on Python 3.11
         if: matrix.part == 1 && steps.lookup.outputs.done != 'true'
         env:
           TT_CACHE_TEST_PART: ''

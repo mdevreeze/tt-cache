@@ -1,0 +1,10 @@
+    <ItemGroup>
+      <_TtWrite Remove="@(_TtWrite)" />
+      <_TtWrite Include="@(IntermediateAssembly)" TtParam="OutputAssembly" />
+      <_TtWrite Include="@(IntermediateRefAssembly)" TtParam="OutputRefAssembly" />
+      <_TtWrite Include="$(PdbFile);@(_DebugSymbolsIntermediatePath)" TtParam="PdbFile" />
+      <_TtWrite Include="@(DocFileItem);$(DocumentationFile)" TtParam="DocumentationFile" />
+      <_TtWrite Include="$(ErrorLog)" TtParam="ErrorLog" />
+      <_TtWrite Include="$(CompilerGeneratedFilesOutputPath)" TtParam="GeneratedFilesOutputPath" Condition="'$(EmitCompilerGeneratedFiles)' == 'true'" />
+      <_TtWrite Include="$(CompilerResponseFile)" TtParam="ResponseFiles" Condition="'$(Language)' != 'F#'" />
+    </ItemGroup>

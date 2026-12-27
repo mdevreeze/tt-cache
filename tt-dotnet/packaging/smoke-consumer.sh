@@ -5,7 +5,8 @@ die() { echo "smoke: FAIL: $*" >&2; exit 1; }
 
 ! command -v cargo >/dev/null && ! command -v rustc >/dev/null || die "this consumer has a Rust toolchain"
 [ "$(dotnet --list-sdks | grep -vc '^10\.')" = 0 ] || die "this consumer has an SDK other than .NET 10"
-echo "smoke: $(. /etc/os-release && echo "$PRETTY_NAME"), $(ldd --version | head -n 1), SDK $(dotnet --version), $(python3 --version)"
+echo "smoke: $(. /etc/os-release && echo "$PRETTY_NAME"), $(ldd --version | head -n 1), SDK $(dotnet --version)"
+! command -v python3 >/dev/null || die "this consumer has Python, which tt-cache must not need"
 
 (cd /pkg && sha256sum -c --quiet "$1.sha256") || die "checksum"
 mkdir /tmp/install && tar -xzf "$1" -C /tmp/install
@@ -40,15 +41,15 @@ git init -q -b main && git add -A && git commit -qm fixture
 "$tt/bin/tt-cache" gen > /tmp/gen.log 2>&1 || { cat /tmp/gen.log >&2; die "tt-cache gen"; }
 git add -A && git commit -qm generated
 
-stats() { python3 -I "$tt/tt-gen/dncache.py" stats --gen .turboturbo; }
+stats() { "$tt/bin/tt-cache" dotnet counts .; }
 run() {                                                    # <name> [turbo args]
   local name=$1; shift
   rm -rf /tmp/msbuild.log Lib/bin Lib/obj App/bin App/obj      # as on a fresh agent; tt-cache's entries stay
   "$tt/bin/tt-cache" run build "$@" > "/tmp/$name.log" 2>&1 || { cat "/tmp/$name.log" >&2; die "$name: tt-cache run"; }
   echo "smoke: $name: $(stats)"
 }
-expect() {                                                 # <name> <python condition over the stats s>
-  stats | python3 -I -c 'import json,sys; s=json.load(sys.stdin); sys.exit(0 if ('"$2"') else 1)' \
+expect() {                                                 # <name> <JavaScript condition over the stats s>
+  stats | node -e 'const s = JSON.parse(require("fs").readFileSync(0)); process.exit(('"$2"') ? 0 : 1)' \
     || { cat "/tmp/$1.log" >&2; die "$1: expected $2"; }
 }
 loaded() { grep -q 'tt-cache compile cache: native code loaded' /tmp/msbuild.log; }
@@ -56,14 +57,14 @@ app() { [ "$(dotnet "$(find App/bin -name App.dll | head -n 1)")" = 'from the pa
 
 run first
 grep -q 'native code)' /tmp/first.log && loaded || { cat /tmp/first.log >&2; die "first: the native library was not used"; }
-expect first 's["misses"] == 2 and s["saved"] == 2 and not s["errors"]'
+expect first 's["misses"] === 2 && s["saved"] === 2 && !s["errors"].length'
 app first
 ! grep -q 'cache service is not built' /tmp/first.log || die "first: tt-cache did not find its bundled program"
 
 # --force: turbo runs the solution build again instead of restoring the whole task
 run second --force
 loaded || die "second: the native library was not loaded"
-expect second 's["hits"] == 2 and s["compiles"] == 0 and not s["errors"]'
+expect second 's["hits"] === 2 && s["compiles"] === 0 && !s["errors"].length'
 app second
 
 built=$HOME/.cache/turboturbo/dnnative
@@ -72,12 +73,12 @@ built=$HOME/.cache/turboturbo/dnnative
 # an explicit directory replaces the bundled library, also one that holds none
 TT_CACHE_DNCACHE_NATIVE_DIR=/nonexistent run override --force
 ! loaded || die "override: the bundled library was loaded although TT_CACHE_DNCACHE_NATIVE_DIR names another directory"
-expect override 's["hits"] == 2 and s["compiles"] == 0 and not s["errors"]'
+expect override 's["hits"] === 2 && s["compiles"] === 0 && !s["errors"].length'
 app override
 
 # the control: the managed code reads the entries the library wrote
 TT_CACHE_DNCACHE_NATIVE=0 run managed --force
 ! loaded || die "managed: the library was loaded with TT_CACHE_DNCACHE_NATIVE=0"
-expect managed 's["hits"] == 2 and s["compiles"] == 0 and not s["errors"]'
+expect managed 's["hits"] === 2 && s["compiles"] === 0 && !s["errors"].length'
 app managed
 echo "smoke: PASS"

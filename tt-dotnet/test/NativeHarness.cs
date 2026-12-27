@@ -4,7 +4,7 @@
 //
 //   NativeHarness <library> <empty work dir> [<entry.zip>...]
 //
-// An entry is one that `dncache.py flush` wrote: its key is its file name, its outputs the members of its manifest.  Prints one
+// An entry is one that `tt-cache dotnet save-local` wrote: its key is its file name, its outputs the members of its manifest.  Prints one
 // line per group of checks, `ok` at the end; any difference throws.
 using System;
 using System.Collections.Generic;

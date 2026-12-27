@@ -1,5 +1,5 @@
-// tt-cache per-project CoreCompile cache: the MSBuild tasks, loaded by the .targets files that `tt-gen/dncache.py prepare` writes for the
-// SDK in use (it lists every parameter the SDK's CoreCompile passes to Csc).  Compiled by dncache.py, with Native.cs, with the SDK's
+// tt-cache per-project CoreCompile cache: the MSBuild tasks, loaded by the .targets files that `tt-cache dotnet prepare` writes for the
+// SDK in use (it lists every parameter the SDK's CoreCompile passes to Csc).  Compiled by `prepare`, with Native.cs, with the SDK's
 // own csc against the SDK's reference pack + MSBuild's assemblies: no packages, no restore.
 //
 // Here: MSBuild's items and state, and every decision.  Reading and hashing files for keys and fingerprints (HashProgram), reading
@@ -16,7 +16,7 @@
 //            weavers, ...) runs exactly as after a compile.
 //   Save     (in the same CoreCompile right after Csc SUCCEEDED, before any other step or AfterTargets) snapshots the
 //            compiler's outputs (a copy of each in <State>/pending/<key>/) for later publication;
-//            `dncache.py flush` turns the snapshots into local entries after the build, in parallel, off MSBuild's critical path.
+//            `tt-cache dotnet save-local` turns the snapshots into local entries after the build, in parallel, off MSBuild's critical path.
 //   Protect  (local runs only, before anything above) fails the build when Csc would write a git-tracked file.
 //   Digests of files outside the repo (SDK packs, packages, analyzers) are memoised across processes in this build (DigestDir).
 //   Nothing is remembered from one build to the next: developer mode runs in MSBuild processes that outlive the build (node reuse, the
@@ -390,7 +390,7 @@ internal sealed class Late
 }
 
 // developer mode replaces an earlier build's compiler outputs.  Never the user's own files: git-tracked, or untracked and not ignored
-// (`dncache.py prepare` lists them before the build: NUL-separated, relative to the repo root), and nothing behind a symlink
+// (`tt-cache dotnet prepare` lists them before the build: NUL-separated, relative to the repo root), and nothing behind a symlink
 internal static class UserFiles
 {
     // the first of `paths` (absolute, below root) that tt-cache must not replace, or null
@@ -417,7 +417,7 @@ internal static class UserFiles
 
 // a local `tt-cache run` never lets the compiler write a git-tracked file: not on a hit, not on a miss, not with the cache off.  Runs right
 // before Csc inside tt-cache's CoreCompile (so never for a project that is up to date), and before any other CoreCompile.  `Tracked` is the
-// list `dncache.py prepare` took before the build: NUL-separated absolute paths, submodules included
+// list `tt-cache dotnet prepare` took before the build: NUL-separated absolute paths, submodules included
 public sealed class Protect : BuildTask
 {
     [Required] public string ProjectDirectory { get; set; } = "";
@@ -500,7 +500,7 @@ public sealed class Protect : BuildTask
 
     // Csc writes generated sources to <dir>/<generator assembly>/<generator type>/<file>: nothing higher up is its output.  Every one of
     // those parts can be a symlink left there earlier, so the links below <dir> are followed as well, also out of the checkout and back:
-    // each real directory once per depth, which ends cycles, and outside the checkout at most OutsideMax entries.  `dncache.py guard`
+    // each real directory once per depth, which ends cycles, and outside the checkout at most OutsideMax entries.  `tt-cache dotnet guard`
     // does the same
     private string? Generated(HashSet<string> tracked, string path, string real)
     {
@@ -586,7 +586,7 @@ public sealed class Protect : BuildTask
 // the files that the options in response files, and in the ones nested in them (@file), make the C# or VB compiler write.  Options are
 // applied after MSBuild's own and the last one wins; every one counts here, so an overridden one can refuse too.  All paths, nested
 // response files too, are relative to the project directory.  A file that is not there is the compiler's to report (CS2011: it writes
-// nothing).  `dncache.py guard` (response_writes) does the same
+// nothing).  `tt-cache dotnet guard` (response.rs) does the same
 internal sealed class ResponseFiles
 {
     private readonly string baseDir;
@@ -2302,7 +2302,7 @@ public sealed class Save : BuildTask
     }
 
     // a SNAPSHOT of the compiler's outputs (later targets may rewrite obj/ files in place), taken now (a reflink or an in-kernel
-    // copy): hashing, compressing and writing the entry happen after the build, in parallel (dncache.py flush), not here on the
+    // copy): hashing, compressing and writing the entry happen after the build, in parallel (tt-cache dotnet save-local), not here on the
     // build's critical path.  <State>/pending/<key>/ (Entry.Snapshot)
     private void Pending(BuildState build, List<(string Param, string Path)> outputs, HashSet<string> stale)
     {

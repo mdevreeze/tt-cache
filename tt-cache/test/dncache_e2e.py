@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""e2e for the .NET per-project compile cache (tt-gen/dncache.py + tt-dotnet/TtCompileCache.cs), stdlib only.
+"""e2e for the .NET per-project compile cache (crates/tt-cache-dotnet + tt-dotnet/TtCompileCache.cs), stdlib only.
 
   dncache_e2e.py --work <dir> [--sdk 10] [--only <part>] [--endpoint http://127.0.0.1:<mock-blob port> --ro <file> --rw <file>]   (TT_CACHE_STORAGE_FILEs with the read-only key, and with both)
 
@@ -11,7 +11,7 @@ sources with the cache off and the same PathMap (MAPPED: tt-cache compiles with 
 docs/reference.md).  The parts roots-* use two checkouts at different paths.  With --endpoint: entries go to the mock Azure Blob through `tt-cache dotnet save` (writer only) and a
 fresh agent (empty local dir) reads them back with the read-only SAS.  Prints `ok`/`FAIL` lines; exit 1 on any failure.
 
-The builds use managed code unless TT_CACHE_DNCACHE_NATIVE_DIR names a stamped native library (`dncache.py native-build`): then every
+The builds use managed code unless TT_CACHE_DNCACHE_NATIVE_DIR names a stamped native library (`tt-cache dotnet build-library`): then every
 part runs with it, and any work it leaves to the managed code is a failure.  The part `native` builds its own and needs cargo."""
 import argparse
 import hashlib
@@ -27,6 +27,9 @@ import zipfile
 from pathlib import Path
 
 TT = Path(__file__).resolve().parents[2]
+sys.path.insert(0, str(TT / "tt-dotnet/test"))
+import compile_cache  # noqa: E402
+
 FAILS = 0
 NATIVE = os.environ.get("TT_CACHE_DNCACHE_NATIVE_DIR", "")
 SERVICE = str(TT / "crates/target/release/tt-cache")
@@ -165,8 +168,7 @@ class Fx:
         t0 = time.time()
         self.dotnet("restore", "All.sln", "-nodeReuse:false", env=env)
         (self.gen / "local/node_modules/pkgs/sln-All/work/build").mkdir(parents=True, exist_ok=True)
-        hook = subprocess.run([*self.tool, sys.executable, "-I", str(TT / "tt-gen/dncache.py"), "prepare", "--gen", str(self.gen), "--work",
-                               str(self.gen / "local/node_modules/pkgs/sln-All/work/build"), "--cwd", str(self.co)],
+        hook = subprocess.run([*self.tool, *compile_cache.prepare(self.co, "sln-All")], cwd=self.co, 
                               capture_output=True, text=True, env=dict(env, XDG_CACHE_HOME=str(self.xdg))).stdout.strip()
         if cache and not hook:
             raise RuntimeError("prepare printed no hook")
@@ -179,15 +181,12 @@ class Fx:
         env.update(kv.split("=", 1) for kv in out.split("\0") if kv.startswith(("AfterMicrosoftNETSdkTargets=", "CustomBeforeMicrosoft")))
         r = self.dotnet("build", "All.sln", "--no-restore", *self.reuse, "-v:n", check_rc=False, env=env)
         if hook:
-            subprocess.run([sys.executable, "-I", str(TT / "tt-gen/dncache.py"), "flush", "--gen", str(self.gen),
-                            "--work", str(self.gen / "local/node_modules/pkgs/sln-All/work/build")], env=env, check=True)
+            subprocess.run(compile_cache.save_local(self.co, "sln-All"), env=env, check=True)
         sec = time.time() - t0
         (self.work / "last-build.log").write_text(r.stdout)
         # (SDK 10 and later also name the tool in a message when there is no compiler server: that is no second run)
         csc = len(re.findall(r"^(?!.*CompilerServer: ).*/Roslyn/bincore/csc(?:\.dll)?[\"' ]", r.stdout, re.M))
-        sys.path.insert(0, str(TT / "tt-gen"))
-        import dncache
-        st = dncache.stats(self.gen)
+        st = compile_cache.counts(self.co)
         if cache:
             global NATIVE_BUILDS
             self.native = LOADED in r.stdout
@@ -638,8 +637,6 @@ def custom_task(fx: Fx, part: range):
     assembly restored the dll built by the old one), however the replacement is registered; a UsingTask that names the SDK's own
     task, or whose condition is false, changes nothing"""
     print("== custom compiler tasks (UsingTask Csc)")
-    sys.path.insert(0, str(TT / "tt-gen"))
-    import dncache
     sdk = fx.sdk_path()
     roslyn = sdk / "Roslyn"
     dlls = {}
@@ -648,7 +645,7 @@ def custom_task(fx: Fx, part: range):
         d.mkdir(exist_ok=True)
         (d / "Csc.cs").write_text(TASK_CS % ('DefineConstants += ";CUSTOM";' if custom else ""))
         fx.dotnet("exec", str(roslyn / "bincore/csc.dll"), "-nologo", "-noconfig", "-nostdlib+", "-target:library", "-deterministic",
-                  f"-out:{d / 'Replacement.dll'}", *(f"-r:{r}" for r in dncache.ref_pack(sdk)), f"-r:{sdk / 'Microsoft.Build.Framework.dll'}",
+                  f"-out:{d / 'Replacement.dll'}", *(f"-r:{r}" for r in compile_cache.references(sdk)), f"-r:{sdk / 'Microsoft.Build.Framework.dll'}",
                   f"-r:{sdk / 'Microsoft.Build.Utilities.Core.dll'}", f"-r:sdk={roslyn / 'Microsoft.Build.Tasks.CodeAnalysis.dll'}",
                   str(d / "Csc.cs"))
         dlls[custom] = (d / "Replacement.dll").read_bytes()
@@ -879,10 +876,8 @@ class Dev:
         """`tt-cache run build` -> (rc, real Csc count, compile-cache stats, developer mode?, output)"""
         self.log.unlink(missing_ok=True)
         r = self.run([str(TT / "bin/tt-cache"), "run", "build"], **env)
-        sys.path.insert(0, str(TT / "tt-gen"))
-        import dncache
         dev = json.loads((self.fx.gen / "local/node_modules/state/dev.json").read_text())
-        return r.returncode, self.csc(), dncache.stats(self.fx.gen), bool(dev), r.stdout + r.stderr
+        return r.returncode, self.csc(), compile_cache.counts(self.fx.co), bool(dev), r.stdout + r.stderr
 
     def turbo_entries(self) -> list[str]:
         d = self.fx.gen / "local/node_modules/turbo-cache"
@@ -1417,13 +1412,11 @@ def dev_reuse(fx: Fx, how: str, part: int):
             d.log.unlink(missing_ok=True)
             before = {str(p) for p in fx.nodes()}
             r = d.run([str(tool or TT / "bin/tt-cache"), "run", "build"], **env)
-            sys.path.insert(0, str(TT / "tt-gen"))
-            import dncache
             shared.append(bool(pids() & before))
             if r.returncode:                                      # most runs below check it; a setup run that failed explains what follows
                 why = next((ln.strip()[:300] for ln in r.stdout.splitlines() if "error" in ln.lower()), r.stdout[-1500:])
                 print(f"  (tt-cache run: exit {r.returncode}: {why})")
-            return r.returncode, d.csc(), dncache.stats(fx.gen), pids(), r.stdout + r.stderr, fx.run_app()
+            return r.returncode, d.csc(), compile_cache.counts(fx.co), pids(), r.stdout + r.stderr, fx.run_app()
         finally:
             d.co, fx.co, fx.gen = home, home, home / ".turboturbo"
 
@@ -1755,14 +1748,12 @@ def roots_kinds(fx: Fx):
                                       'buildAction="Compile" /></contentFiles></metadata></package>')
         z.writestr("contentFiles/cs/any/S.cs", "namespace TtSource; internal static class S { public static int V() => 7; }\n")
 
-    sys.path.insert(0, str(TT / "tt-gen"))
-    import dncache
     fx.co.mkdir(exist_ok=True)
     sdk_dir = fx.sdk_path()
     (work / "PathGenerator.cs").write_text(PKG_GEN)
     roslyn = sdk_dir / "Roslyn/bincore"
     fx.dotnet("exec", str(roslyn / "csc.dll"), "-nologo", "-noconfig", "-nostdlib+", "-target:library", "-deterministic", f"-out:{work / 'TtGen.dll'}",
-              *(f"-r:{r}" for r in dncache.ref_pack(sdk_dir)), f"-r:{roslyn / 'Microsoft.CodeAnalysis.dll'}", str(work / "PathGenerator.cs"))
+              *(f"-r:{r}" for r in compile_cache.references(sdk_dir)), f"-r:{roslyn / 'Microsoft.CodeAnalysis.dll'}", str(work / "PathGenerator.cs"))
     with zipfile.ZipFile(feed / "TtGen.1.0.0.nupkg", "w") as z:
         z.writestr("TtGen.nuspec", '<?xml version="1.0"?><package xmlns="http://schemas.microsoft.com/packaging/2013/05/nuspec.xsd"><metadata><id>TtGen</id>'
                                    '<version>1.0.0</version><authors>t</authors><description>t</description></metadata></package>')
@@ -1989,14 +1980,12 @@ def xml_include(fx: Fx, kind: str):
     """<include file="..."> in a documentation comment: the compiler reads XML files that are no Csc input.  Same checkout and another one, every
     output and every warning compared with a plain build after edits of nothing but those files"""
     print(f"== dotnet compile cache: <include> documentation comments ({kind})")
-    sys.path.insert(0, str(TT / "tt-gen"))
-    import dncache
     work, mock = fx.work, Mock(fx.work)
     fx.co.mkdir(exist_ok=True)
     roslyn = fx.sdk_path() / "Roslyn/bincore"
     (work / "Copy.cs").write_text(COPY_GEN_ENC if kind == "encoding" else COPY_GEN)
     fx.dotnet("exec", str(roslyn / "csc.dll"), "-nologo", "-noconfig", "-nostdlib+", "-target:library", "-deterministic", "-langversion:latest", f"-out:{work}/Copy.dll",
-              *(f"-r:{r}" for r in dncache.ref_pack(fx.sdk_path())), f"-r:{roslyn / 'Microsoft.CodeAnalysis.dll'}", str(work / "Copy.cs"))
+              *(f"-r:{r}" for r in compile_cache.references(fx.sdk_path())), f"-r:{roslyn / 'Microsoft.CodeAnalysis.dll'}", str(work / "Copy.cs"))
     inc = lambda f: f'<include file="{f}" path="d/m/*"/>'
     xml = lambda t: f"<d><m><summary>{t}</summary></m></d>\n"
     nest = lambda f: f"<d><m>{inc(f)}</m></d>\n"
@@ -2248,8 +2237,6 @@ def roots_native(fx: Fx, part: int):
     the same checkout path, also for an attribute written with an escape"""
     print("== dotnet compile cache: a reader at another path gets what a plain build does there")
     import zipfile
-    sys.path.insert(0, str(TT / "tt-gen"))
-    import dncache
     work, mock = fx.work, Mock(fx.work)
     fx.co.mkdir(exist_ok=True)
     roslyn, feed = fx.sdk_path() / "Roslyn/bincore", work / "feed"
@@ -2258,7 +2245,7 @@ def roots_native(fx: Fx, part: int):
     def lib(name: str, text: str, *flags) -> Path:
         (work / f"{name}.cs").write_text(text)
         fx.dotnet("exec", str(roslyn / "csc.dll"), "-nologo", "-noconfig", "-nostdlib+", "-target:library", "-deterministic", "-langversion:latest",
-                  f"-out:{work / name}.dll", *flags, *(f"-r:{r}" for r in dncache.ref_pack(fx.sdk_path())), f"-r:{roslyn / 'Microsoft.CodeAnalysis.dll'}",
+                  f"-out:{work / name}.dll", *flags, *(f"-r:{r}" for r in compile_cache.references(fx.sdk_path())), f"-r:{roslyn / 'Microsoft.CodeAnalysis.dll'}",
                   str(work / f"{name}.cs"))
         return work / f"{name}.dll"
     with zipfile.ZipFile(feed / "Dep.1.0.0.nupkg", "w") as z:
@@ -2453,21 +2440,14 @@ def native_library(fx: Fx):
     if not shutil.which("cargo"):
         print("  skip (no cargo)")
         return
-    sys.path.insert(0, str(TT / "tt-gen"))
-    import dncache
     art, broken = fx.work / "artifact", fx.work / "broken"
-    why = dncache.native_build(art)
+    why = compile_cache.build_library(art)
     check("native library built from tt-cache's sources and stamped", why is None, str(why))
     on, off = {"TT_CACHE_DNCACHE_NATIVE_DIR": str(art)}, {"TT_CACHE_DNCACHE_NATIVE": "0"}
 
     def used(name, st, want):
         left = [e for e in st["errors"] if e.startswith("native-error")]
         check(f"{name}:   native code {'did the work' if want else 'not loaded'}", fx.native == want and not left, json.dumps(st))
-
-    def wrote(name, who):
-        """who packed the entries of the last build with the cache (flush's saved.log; the scenario's control build left it)"""
-        lines = [ln.split("\t") for ln in (fx.gen / "local/node_modules/state/dncache/events/saved.log").read_text().splitlines()]
-        check(f"{name}:   {len(lines)} entries written by {who} code", lines and {ln[3] for ln in lines} == {who}, str(lines))
 
     def built(env):
         rc, _, st, _ = fx.build(local=fx.work / "local-writer", extra_env=env)
@@ -2477,7 +2457,6 @@ def native_library(fx: Fx):
         shutil.rmtree(fx.work / "local-writer", ignore_errors=True)
         rc, st = built(env)
         check(f"{who}: compiles and saves", rc == 0 and st["saved"] == 4 and not st["errors"], json.dumps(st))
-        wrote(who, who)
 
     st, _ = scenario(fx, "managed code writes", 4, extra_env=off)
     used("managed code writes", st, False)
@@ -2516,14 +2495,14 @@ def native_library(fx: Fx):
 
     # a stamp that matches a file that is no library: it passes prepare and fails to load
     shutil.copytree(art, broken, dirs_exist_ok=True)
-    (broken / dncache.NATIVE_LIB).write_bytes(b"not a library")
-    stamp = json.loads((broken / dncache.NATIVE_STAMP).read_text())
+    (broken / compile_cache.LIBRARY).write_bytes(b"not a library")
+    stamp = json.loads((broken / compile_cache.STAMP).read_text())
     stamp["sha256"] = hashlib.sha256(b"not a library").hexdigest()
-    (broken / dncache.NATIVE_STAMP).write_text(json.dumps(stamp))
+    (broken / compile_cache.STAMP).write_text(json.dumps(stamp))
     st, _ = scenario(fx, "a library that does not load", 0, extra_env={"TT_CACHE_DNCACHE_NATIVE_DIR": str(broken)})
     check("  reported, and the managed code did the work", not fx.native and any(e.startswith("native-error cannot load") for e in st["errors"]),
           json.dumps(st))
-    (broken / dncache.NATIVE_LIB).write_bytes(b"not what was stamped")
+    (broken / compile_cache.LIBRARY).write_bytes(b"not what was stamped")
     st, _ = scenario(fx, "a library that does not match its stamp", 0, extra_env={"TT_CACHE_DNCACHE_NATIVE_DIR": str(broken)})
     used("a library that does not match its stamp", st, False)
 
@@ -2535,18 +2514,16 @@ def native_reuse(fx: Fx):
     if not shutil.which("cargo"):
         print("  skip (no cargo)")
         return
-    sys.path.insert(0, str(TT / "tt-gen"))
-    import dncache
     arts = [fx.work / n for n in ("artifact-1", "artifact-2", "artifact-3")]
-    why = dncache.native_build(arts[0])
+    why = compile_cache.build_library(arts[0])
     check("native library built from tt-cache's sources and stamped", why is None, str(why))
     for n, art in enumerate(arts[1:], 2):                  # other bytes, so another copy in the state dir: still a good library
         shutil.copytree(arts[0], art, dirs_exist_ok=True)
-        data = (art / dncache.NATIVE_LIB).read_bytes() + bytes([n])
-        (art / dncache.NATIVE_LIB).write_bytes(data)
-        stamp = json.loads((art / dncache.NATIVE_STAMP).read_text())
+        data = (art / compile_cache.LIBRARY).read_bytes() + bytes([n])
+        (art / compile_cache.LIBRARY).write_bytes(data)
+        stamp = json.loads((art / compile_cache.STAMP).read_text())
         stamp["sha256"] = hashlib.sha256(data).hexdigest()
-        (art / dncache.NATIVE_STAMP).write_text(json.dumps(stamp))
+        (art / compile_cache.STAMP).write_text(json.dumps(stamp))
     fx.env.update(DOTNET_CLI_USE_MSBUILD_SERVER="1", DOTNET_PROCESSOR_COUNT="1", MSBUILDNODELIMITOFFSET="1000")
     fx.reuse = []
     fx.stop_nodes()

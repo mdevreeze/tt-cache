@@ -1,0 +1,3 @@
+  <ItemGroup Condition="'$(TtProjectGraph)' == 'true' and '@(ProjectCachePlugin)' == ''">
+    <ProjectCachePlugin Include="{{assembly}}" />
+  </ItemGroup>
