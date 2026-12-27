@@ -2,7 +2,7 @@
 
 It replaces the scripts step by step ([decision](../docs/decisions.md)). It has `tt-cache run`, the cache service with doors for Turborepo, sccache and the .NET
 compile cache, the generator of the task graph, the package stores of pnpm, uv and NuGet, the layer cache of Docker builds, the code that runs one task and stores its outputs, the decisions of a run and its summary.
-[bin/tt-cache](../bin/tt-cache) only finds and starts it. Only the hooks of the .NET cache are still Python, in [tt-gen](../tt-gen/AGENTS.md).
+[bin/tt-cache](../bin/tt-cache) only finds and starts it.
 
 | Crate | Job |
 | --- | --- |
@@ -14,6 +14,7 @@ compile cache, the generator of the task graph, the package stores of pnpm, uv a
 | [tt-cache-verify](tt-cache-verify/src/lib.rs) | `tt-cache verify`: builds some tasks again in a copy, without the cache, and compares the outputs. |
 | [tt-cache-service](tt-cache-service/src/lib.rs) | The service of one run. `turbo.rs` speaks Turborepo's protocol, `dotnet.rs` serves the MSBuild task, `sccache.rs` the sccache server. What every door needs is in `door.rs`, `shared.rs`, `checked.rs` and `spool.rs`. |
 | [tt-cache-stores](tt-cache-stores/src/lib.rs) | The package stores: keys, archives, and the proof that a store was made by this job. |
+| [tt-cache-dotnet](tt-cache-dotnet/src/lib.rs) | What the compile cache of .NET does around a solution build. The cache itself is an MSBuild task in [tt-dotnet](../tt-dotnet/AGENTS.md). |
 | [tt-cache-layers](tt-cache-layers/src/lib.rs) | The layers of Docker images, in the folder layout that BuildKit reads and writes. |
 | [tt-cache-storage](tt-cache-storage/src/lib.rs) | Azure Blob and S3. The only crate that talks to the shared storage. |
 | [tt-cache-model](tt-cache-model/src/lib.rs) | Checked names, digests and secrets. No IO. |
@@ -27,6 +28,7 @@ compile cache, the generator of the task graph, the package stores of pnpm, uv a
 - A change in `tt-cache-stage` is a change of every task's key, but not in its tests (`build.rs`). One in `tt-cache-generate` makes every generated
   folder out of date. Regenerate the fixture after it ([tt-gen](../tt-gen/AGENTS.md)).
 - Every door has its own token. A build process never gets one that can upload.
+- A change in `tt-cache-dotnet` is a change of every key of the .NET compile cache.
 - A new tool gets a door of its own in `tt-cache-service` and a constructor in `ObjectName`.
 - The native library of the .NET cache stays in [tt-dotnet/native](../tt-dotnet/native/): its sources are in every .NET cache key.
 

@@ -28,6 +28,11 @@ pub struct Options {
     pub profile: bool,
 }
 
+/// What the .NET compile cache did in a run, as numbers.
+pub fn compile_counts(folder: &Folder) -> Value {
+    dotnet::counts(&folder.state().join("dncache"))
+}
+
 /// `None` when there was no run.
 pub fn summary(folder: &Folder, options: &Options) -> Option<String> {
     let passes: Vec<_> = folder.reports().iter().map(|file| json(file)).collect();

@@ -1,0 +1,8 @@
+  <PropertyGroup>
+    <_TtDncBefore>true</_TtDncBefore>
+    <!-- as without tt-cache: the CI environment's value, or the SDK's default -->
+    <CustomBeforeMicrosoftCommonTargets>{{inherited}}</CustomBeforeMicrosoftCommonTargets>
+  </PropertyGroup>
+  <Import Project="{{compile}}"
+          Condition="'$(TtCompileCache)' != 'false' and {{is_sdk}}" />
+  <Import Project="$(CustomBeforeMicrosoftCommonTargets)" Condition="Exists('$(CustomBeforeMicrosoftCommonTargets)')" />

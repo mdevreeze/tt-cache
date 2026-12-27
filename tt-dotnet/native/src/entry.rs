@@ -1,7 +1,7 @@
 //! Verifying a cache entry and writing its outputs: every member is checked before the first file is written.
 //!
 //! Request: u32 abi, key, entry path, u32 outputs, per output: member name, destination path.  The entry is the zip that
-//! [`crate::save`], `dncache.py` or `Entry.Write` made: manifest.json {key, files: {member: sha256|null}} and one member per
+//! [`crate::save`], `tt-cache-dotnet` or `Entry.Write` made: manifest.json {key, files: {member: sha256|null}} and one member per
 //! present output.
 //!
 //! `restore_file`: the entry is the file at the entry path (the local cache).
@@ -153,7 +153,7 @@ impl<'de> Deserialize<'de> for Manifest {
                     match name.as_str() {
                         "key" if key.is_none() => key = Some(map.next_value::<String>()?),
                         "files" if files.is_none() => files = Some(map.next_value::<Unique<Option<String>>>()?.0),
-                        // the file names, for people and `dncache.py`: read only to know it is well-formed
+                        // the file names, for people: read only to know it is well-formed
                         "names" if names.is_none() => names = Some(map.next_value()?),
                         _ => return Err(A::Error::custom("a name twice, or one neither writer writes")),
                     }

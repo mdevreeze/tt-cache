@@ -1,0 +1,18 @@
+    <ItemGroup>
+      <_TtWrite Include="$(MSBuildProjectDirectory)" TtParam="ProjectDirectory" />
+    </ItemGroup>
+    <PropertyGroup>
+      <_TtWriteList>{{state}}/writes.$([System.Guid]::NewGuid())</_TtWriteList>
+      <_TtRefusal></_TtRefusal>
+      <_TtRefused></_TtRefused>
+    </PropertyGroup>
+    <WriteLinesToFile File="$(_TtWriteList)" Lines="@(_TtWrite->'%(TtParam)|%(FullPath)')" Overwrite="true" Condition="{{compiling}}" />
+    <Exec Condition="{{compiling}}" Command="{{command}} &quot;$TT_CACHE_WRITE_LIST&quot;" EnvironmentVariables="TT_CACHE_WRITE_LIST=$(_TtWriteList)" EchoOff="true" ConsoleToMSBuild="true"
+          IgnoreExitCode="true" IgnoreStandardErrorWarningFormat="true" StandardOutputImportance="low" StandardErrorImportance="low">
+      <Output TaskParameter="ConsoleOutput" PropertyName="_TtRefusal" />
+      <Output TaskParameter="ExitCode" PropertyName="_TtRefused" />
+    </Exec>
+    <PropertyGroup Condition="'$(_TtRefused)' != '0' and '$(_TtRefusal)' == ''">
+      <_TtRefusal>tt-cache cannot check whether the compiler would overwrite a file git tracks (exit $(_TtRefused)): not compiled</_TtRefusal>
+    </PropertyGroup>
+    <Error Code="TT1001" Text="$(_TtRefusal)" Condition="'$(_TtRefused)' != '0' and {{compiling}}" />

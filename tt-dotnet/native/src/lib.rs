@@ -1,5 +1,5 @@
-//! The native half of tt-cache's .NET compile cache.  Its callers, `tt-dotnet/Native.cs` and `tt-gen/dncache.py flush` (the entry
-//! writer), do the same work themselves when this library is missing or returns anything but [`OK`].
+//! The native half of tt-cache's .NET compile cache.  Its caller, `tt-dotnet/Native.cs`, does the same work itself when this
+//! library is missing or returns anything but [`OK`].
 //!
 //! ABI (version [`ABI`]): little endian, one request buffer per call, buffers owned by the caller for the duration of the call
 //! only.  Nothing is allocated for the caller and nothing is kept between calls: no handles, no statics.
