@@ -15,6 +15,21 @@ pub fn part_for(lockfile: &str, folders: &BTreeSet<&str>) -> String {
     slice(lockfile, folders).unwrap_or_else(|| lockfile.to_owned())
 }
 
+/// For each folder of the workspace the packages that it got from a registry, and not from another folder. A package of the workspace can have the same name:
+/// then the lockfile alone says which one is used. `None` when the layout is not the one that is known.
+pub fn from_registry(lockfile: &str) -> Option<BTreeMap<String, BTreeSet<String>>> {
+    let mut found = BTreeMap::<_, BTreeSet<_>>::new();
+    for document in documents(lockfile)? {
+        for (folder, lines) in Document::parse(&document)?.importers {
+            let versions = dependencies_of_importer(&lines)?;
+            let is_from_registry = |version: &str| !["link:", "file:", "workspace:", "catalog:"].iter().any(|start| version.starts_with(start));
+            let names = versions.into_iter().filter(|(_, version)| is_from_registry(version)).map(|(name, _)| name.to_owned());
+            found.entry(folder.to_owned()).or_default().extend(names);
+        }
+    }
+    Some(found)
+}
+
 /// `None` when the layout is not the one that is known.
 fn slice(lockfile: &str, folders: &BTreeSet<&str>) -> Option<String> {
     let (mut parts, mut found) = (Vec::new(), BTreeSet::new());
@@ -317,6 +332,14 @@ snapshots:
         assert_ne!(part(&MAIN.replace("sha512-deep", "sha512-new")), found);
         assert!(part_for(MAIN, &["pkgs/c"].into()).contains("sha512-uuu"));
         assert_eq!(part(&found), found);
+    }
+
+    #[test]
+    fn where_packages_come_from() {
+        let found = from_registry(&format!("{TOOLS}---\n{MAIN}")).unwrap();
+        let names = |folder: &str| found[folder].iter().map(String::as_str).collect::<Vec<_>>();
+        assert_eq!([".", "pkgs/a", "pkgs/b", "pkgs/c"].map(names), [vec!["cfg", "left"], vec![], vec!["alias"], vec!["unrelated"]]);
+        assert_eq!(from_registry("lockfileVersion: '9.0'\n"), None);
     }
 
     #[test]

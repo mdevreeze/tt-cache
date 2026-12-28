@@ -643,8 +643,7 @@
     },
     "@tt-cache/py-analytics#test": {
       "dependsOn": [
-        "^build",
-        "build"
+        "^build"
       ],
       "env": [
         "UV_PYTHON",

@@ -25,6 +25,42 @@ pub fn closure<'a>(project: &Project, projects: &'a [Project]) -> Vec<&'a Projec
     found
 }
 
+/// The projects that are built before `task` of this one starts. A build does not wait for a project of which it uses a released version. The other tasks do:
+/// a test can read the sources of such a project all the same.
+pub fn built_before<'a>(project: &'a Project, task: &str, projects: &'a [Project]) -> Vec<&'a Project> {
+    let by_key: BTreeMap<_, _> = projects.iter().map(|project| (project.key(), project)).collect();
+    let own = project.key();
+    let mut todo: Vec<_> = project.deps.iter().filter(|key| !waits_less(task) || !project.released.contains(*key)).collect();
+    let mut found = BTreeMap::new();
+    while let Some(key) = todo.pop() {
+        if let Some(other) = by_key.get(key).filter(|_| *key != own)
+            && found.insert(other.slug.as_str(), *other).is_none()
+        {
+            todo.extend(other.deps.difference(&other.released));
+        }
+    }
+    found.into_values().collect()
+}
+
+pub fn waits_less(task: &str) -> bool {
+    matches!(task, "build" | "bundle")
+}
+
+/// The tasks that Turborepo runs before one of this name, in any project that says nothing else. `^` is the task of the projects that this one needs.
+pub fn usually_before(task: &str) -> &'static [&'static str] {
+    match task {
+        "build" => &["^build"],
+        "bundle" | "test" => &["^build", "build"],
+        _ => &[],
+    }
+}
+
+/// The same for a task of this project. uv installs a Python project from its sources, so the tests have no use for the wheel. What its build is linked to,
+/// they could read too.
+pub fn before(project: &Project, task: &str) -> &'static [&'static str] {
+    if project.lang == Lang::Python && task == "test" && !project.links.contains_key("build") { &["^build"] } else { usually_before(task) }
+}
+
 /// Another task that has to run before.
 struct Need<'a> {
     project: &'a Project,
@@ -36,9 +72,9 @@ fn needs<'a>(project: &'a Project, task: &str, projects: &'a [Project]) -> Vec<N
     let build = |project| Need { project, task: "build", is_declared: false };
     let mut needs = Vec::new();
     if task != "lint" {
-        needs.extend(closure(project, projects).into_iter().map(build));
+        needs.extend(built_before(project, task, projects).into_iter().map(build));
     }
-    if matches!(task, "bundle" | "test") {
+    if before(project, task).contains(&"build") {
         needs.push(build(project));
     }
     for link in project.links.get(task).into_iter().flatten() {
@@ -164,6 +200,27 @@ mod tests {
         assert_eq!(projects.iter().map(uncached).collect::<Vec<_>>(), [vec!["build"], vec!["build", "test"], vec!["test"]]);
         assert_eq!(findings.warnings.len(), 3);
         assert_eq!(projects[1].tasks["build"].uncached.as_deref(), Some("depends on uncached js-a#build (its hash would not change when it reruns)"));
+    }
+
+    #[test]
+    fn a_build_does_not_wait_for_a_released_version() {
+        let tasks = ["build", "test"];
+        let mut projects = [project("a", &[], &tasks), project("b", &["a"], &tasks), project("c", &["b"], &tasks), project("d", &["c"], &tasks)];
+        projects[2].released.clone_from(&projects[2].deps);
+        let before = |at: usize, task: &str| built_before(&projects[at], task, &projects).iter().map(|one| one.name.clone()).collect::<Vec<_>>();
+        assert_eq!((before(2, "build"), before(2, "test")), (vec![], vec!["a".to_owned(), "b".to_owned()]));
+        assert_eq!((before(3, "build"), before(3, "test")), (vec!["c".to_owned()], vec!["c".to_owned()]));
+        assert_eq!(closure(&projects[3], &projects).len(), 3, "its key still has all lockfile parts");
+    }
+
+    #[test]
+    fn the_tests_of_python_need_no_wheel() {
+        let mut project = project("a", &[], &["build", "test"]);
+        assert_eq!(before(&project, "test"), ["^build", "build"]);
+        project.lang = Lang::Python;
+        assert_eq!((before(&project, "test"), before(&project, "build")), (&["^build"][..], &["^build"][..]));
+        project.links.insert("build".to_owned(), Vec::new());
+        assert_eq!(before(&project, "test"), ["^build", "build"]);
     }
 
     #[test]

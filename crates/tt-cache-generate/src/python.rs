@@ -95,9 +95,11 @@ fn add_tasks(repository: &Repository, project: &mut Project, manifest: &Table) {
     project.tasks.insert("build".to_owned(), build);
     if has_tests || repository.path(&join(&project.dir, "tests")).is_dir() {
         let run = "uv run --locked pytest -q -p no:cacheprovider".to_owned();
+        // not next to the sources. Without any, every Python process that a test starts would compile all that it imports
+        let cache = r#"export PYTHONPYCACHEPREFIX="$W/pycache""#.to_owned();
         let test = Task {
             cwd: project.dir.clone(),
-            steps: vec![venv, "export PYTHONDONTWRITEBYTECODE=1".to_owned(), run],
+            steps: vec![venv, cache, run],
             uncached,
             native: "uv run --locked pytest -q".to_owned(),
             ..Task::default()

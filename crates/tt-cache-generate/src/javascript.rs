@@ -10,7 +10,7 @@ use std::{
 use regex::Regex;
 use serde::Deserialize;
 use serde_json::{Map, Value};
-use tt_cache_plan::files::join;
+use tt_cache_plan::{files::join, from_registry};
 use tt_cache_stage::Glob;
 
 use crate::{
@@ -106,10 +106,15 @@ pub async fn find(repository: &Repository, findings: &mut Findings) -> Result<Ve
         projects.push(project);
     }
     let names: BTreeMap<_, _> = projects.iter().map(|project| (project.name.clone(), project.key())).collect();
+    let released = std::fs::read_to_string(repository.path("pnpm-lock.yaml")).ok().and_then(|text| from_registry(&text)).unwrap_or_default();
     for (project, (manifest, _)) in projects.iter_mut().zip(&packages) {
         let key = project.key();
         let needed = manifest.needs().chain(manifest.dev_dependencies.keys()).filter_map(|name| names.get(name));
         project.deps = needed.filter(|other| **other != key).cloned().collect();
+        // the root has every other package in its folder, so its sources are no plain input
+        let released = released.get(if project.dir.is_empty() { "." } else { &project.dir }).into_iter().flatten();
+        let released = released.filter_map(|name| names.get(name)).filter(|other| project.deps.contains(*other) && !other.1.is_empty());
+        project.released = released.cloned().collect();
     }
     let manifests: Vec<_> = packages.iter().map(|(manifest, _)| manifest).collect();
     cut_loops(&mut projects, &manifests, &names, findings);
@@ -202,6 +207,7 @@ fn cut_loops(projects: &mut [Project], manifests: &[&Manifest], names: &BTreeMap
         let why = format!("dev-dependency cycle with {others}: not built first, and not in this project's key");
         findings.warnings.push(format!("{}: {why}", project.slug));
         project.deps.retain(|dep| !cut.iter().any(|(_, key)| *key == dep));
+        project.released.retain(|dep| project.deps.contains(dep));
         for task in project.tasks.values_mut() {
             task.uncached.get_or_insert_with(|| why.clone());
         }

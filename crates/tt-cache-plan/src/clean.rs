@@ -9,7 +9,7 @@ use tt_cache_stage::Glob;
 
 use crate::{
     Decisions,
-    files::{join, write_json},
+    files::{is_below, join, write_json},
     installed,
     manifest::{Manifest, Project},
 };
@@ -71,11 +71,6 @@ fn expected(decisions: &Decisions, manifest: &Manifest) -> Patterns {
             OF_A_RESTORE.iter().for_each(|name| patterns.add(join(folder, &format!("obj/{name}"))));
         }
     }
-    if manifest.projects.values().any(|project| project.lang == "js")
-        && let Some(store) = pnpm_store(decisions)
-    {
-        patterns.add(format!("{store}/**"));
-    }
     if let Some(hooks) = hooks_folder(decisions) {
         patterns.add(format!("{hooks}/**"));
     }
@@ -117,6 +112,13 @@ pub fn other_files(decisions: &Decisions, manifest: &Manifest) -> Option<Vec<Str
     let paths = list.split('\0').filter_map(|entry| entry.strip_prefix("?? ").or(entry.strip_prefix("!! ")));
     let mut files: Vec<_> =
         paths.map(|path| path.strip_prefix(above).unwrap_or(path)).filter(|path| !expected.matches(path)).map(str::to_owned).collect();
+    // pnpm takes half a second to say where its store is, and most checkouts have nothing left here
+    if !files.is_empty()
+        && manifest.projects.values().any(|project| project.lang == "js")
+        && let Some(store) = pnpm_store(decisions)
+    {
+        files.retain(|path| !is_below(path, &store));
+    }
     files.sort_unstable();
     Some(files)
 }
