@@ -29,13 +29,11 @@ pub fn closure<'a>(project: &Project, projects: &'a [Project]) -> Vec<&'a Projec
 struct Need<'a> {
     project: &'a Project,
     task: &'a str,
-    /// It only has to be up to date.
-    is_for_order: bool,
     is_declared: bool,
 }
 
 fn needs<'a>(project: &'a Project, task: &str, projects: &'a [Project]) -> Vec<Need<'a>> {
-    let build = |project| Need { project, task: "build", is_for_order: false, is_declared: false };
+    let build = |project| Need { project, task: "build", is_declared: false };
     let mut needs = Vec::new();
     if task != "lint" {
         needs.extend(closure(project, projects).into_iter().map(build));
@@ -45,7 +43,7 @@ fn needs<'a>(project: &'a Project, task: &str, projects: &'a [Project]) -> Vec<N
     }
     for link in project.links.get(task).into_iter().flatten() {
         let linked = projects.iter().filter(|other| other.key() == link.project);
-        needs.extend(linked.map(|project| Need { project, task: &link.task, is_for_order: !link.reads, is_declared: link.reads }));
+        needs.extend(linked.map(|project| Need { project, task: &link.task, is_declared: true }));
     }
     needs.retain(|need| need.project.tasks.contains_key(need.task));
     needs
@@ -96,7 +94,7 @@ fn restores(project: &Project, task: &str, projects: &[Project]) -> Vec<Restore>
         return vec![restore(solution, dotnet.outputs.iter().cloned().collect())];
     }
     let mut found = Vec::new();
-    for need in needs.iter().filter(|need| !need.is_for_order && !need.project.tasks[need.task].outputs.is_empty()) {
+    for need in needs.iter().filter(|need| !need.project.tasks[need.task].outputs.is_empty()) {
         let both_js = project.lang == Lang::JavaScript && need.project.lang == Lang::JavaScript;
         let restore = restore(need, Vec::new());
         if (need.is_declared || both_js) && !found.contains(&restore) {
@@ -171,9 +169,9 @@ mod tests {
     #[test]
     fn what_a_task_reads() {
         let mut projects = [project("a", &[], &["build"]), project("b", &["a"], &["build", "test"]), project("c", &["b"], &["bundle"])];
-        let link = |name: &str, reads| Link { project: (Lang::JavaScript, name.to_owned()), task: "build".to_owned(), reads };
+        let link = Link { project: (Lang::Rust, "a".to_owned()), task: "build".to_owned() };
         projects[0].lang = Lang::Rust;
-        projects[2].links.insert("bundle".to_owned(), vec![Link { project: (Lang::Rust, "a".to_owned()), ..link("a", true) }, link("b", false)]);
+        projects[2].links.insert("bundle".to_owned(), vec![link]);
         projects[1].deps = BTreeSet::from([(Lang::Rust, "a".to_owned())]);
         find_restores(&mut projects);
         let read = |at: usize, task: &str| projects[at].tasks[task].restores.iter().map(|one| one.slug.clone()).collect::<Vec<_>>();

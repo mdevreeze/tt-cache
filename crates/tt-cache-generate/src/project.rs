@@ -49,13 +49,13 @@ pub struct Project {
     /// The projects that its own tool builds it with.
     pub deps: BTreeSet<Key>,
     pub tasks: BTreeMap<String, Task>,
-    /// For each task the tasks of other projects that it also needs.
+    /// For each task the tasks of other projects whose outputs it also reads.
     pub links: BTreeMap<String, Vec<Link>>,
     /// Files outside the folder, or `folder/**`.
     pub shared_inputs: Vec<String>,
     pub excludes: Vec<String>,
-    /// Where the build runs, when that is not the folder.
-    pub cwd: Option<String>,
+    /// The folders with its sources, when that is not the whole folder: of the projects in a solution or a Cargo workspace.
+    pub dirs: Vec<String>,
     pub uv_lock: Option<String>,
     pub dotnet: Option<Dotnet>,
     /// Files that an override takes out of the cache, and those that can be in the outputs as they are.
@@ -67,8 +67,6 @@ pub struct Project {
 pub struct Link {
     pub project: Key,
     pub task: String,
-    /// The task reads its outputs, and does not only need it to be up to date.
-    pub reads: bool,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -123,7 +121,7 @@ impl Project {
             links: BTreeMap::new(),
             shared_inputs: Vec::new(),
             excludes: lang.excludes().iter().chain(&[".tt-cache"]).map(|name| (*name).to_owned()).collect(),
-            cwd: None,
+            dirs: Vec::new(),
             uv_lock: None,
             dotnet: None,
             secret_files: BTreeSet::new(),
@@ -133,6 +131,11 @@ impl Project {
 
     pub fn key(&self) -> Key {
         (self.lang, self.ident.clone())
+    }
+
+    /// The folders with its sources.
+    pub fn folders(&self) -> &[String] {
+        if self.dirs.is_empty() { std::slice::from_ref(&self.dir) } else { &self.dirs }
     }
 
     pub fn package(&self) -> String {

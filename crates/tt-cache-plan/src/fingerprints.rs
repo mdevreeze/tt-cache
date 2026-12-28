@@ -24,7 +24,7 @@ const OF_TT_CACHE: [&str; 2] = ["tt-gen/redirect.props", "tt-gen/no-new-lock.tar
 /// Writes them for every project. `home` is the installation of tt-cache. Returns what changed since the last run, for the user.
 pub async fn write(home: &Path, folder: &Folder, vars: &Vars) -> Result<Vec<String>, String> {
     let (manifest, root) = (Manifest::read(folder)?, folder.checkout());
-    let place = |project: &Project| -> Place { (project.lang.clone(), root.join(project.cwd.as_ref().unwrap_or(&project.dir))) };
+    let place = |project: &Project| -> Place { (project.lang.clone(), root.join(&project.dir)) };
     let tools = Tools::of(vars);
     let (platform, versions) = (tools.platform().await, tools.versions(manifest.projects.values().map(place).collect()).await);
     let code = version(home)?;
@@ -118,7 +118,7 @@ mod tests {
     #[tokio::test]
     async fn the_state_of_every_project() {
         let sample = Sample::new(json!({
-            "core": { "lang": "rust", "dir": "rust/core", "cwd": "rust" },
+            "core": { "lang": "rust", "dir": "rust", "dirs": ["rust/core"] },
             "web": { "lang": "js", "dir": "web", "closure": ["core", "ui"] },
             "ui": { "lang": "js", "dir": "ui" },
             "all": { "lang": "dotnet", "dir": "a", "nuget": ["NuGet.config"], "pathKeyed": true, "secretFiles": ["a/x.key", "gone.key"] },

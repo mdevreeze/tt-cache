@@ -10,7 +10,7 @@ use toml::{Table, Value};
 use tt_cache_plan::files::{is_below, join};
 
 use crate::{
-    project::{Lang, Link, Project, Task, short_hash, shown},
+    project::{Lang, Project, Task, short_hash, shown},
     repository::{Findings, Repository, read_toml, split},
 };
 
@@ -29,7 +29,6 @@ struct Metadata {
 struct Package {
     id: String,
     name: String,
-    edition: String,
     manifest_path: PathBuf,
     targets: Vec<Target>,
     dependencies: Vec<Dependency>,
@@ -47,26 +46,16 @@ struct Target {
 #[derive(Deserialize)]
 struct Dependency {
     path: Option<PathBuf>,
-    kind: Option<String>,
 }
 
-/// What the crates of a workspace have in common.
+/// A crate without `[workspace]` is a workspace of its own.
 struct Workspace {
     /// Where Cargo runs.
     dir: String,
-    /// Before 2, a dev-dependency can switch on features in a plain build.
-    has_old_resolver: bool,
-    has_lockfile: bool,
-    /// Sources outside the workspace, or why no key can cover them.
-    path_crates: Result<Vec<String>, String>,
-    /// The file that makes Cargo build for a named platform, in a folder that is not known here.
-    platform_config: Option<String>,
-}
-
-struct Crate {
-    package: Package,
-    dir: String,
-    workspace: usize,
+    /// The members to build, by their folder.
+    members: BTreeMap<String, Package>,
+    /// The members that `exclude` in the settings names.
+    excluded: BTreeMap<String, Package>,
 }
 
 pub async fn find(repository: &Repository, findings: &mut Findings) -> Result<Vec<Project>, String> {
@@ -88,7 +77,7 @@ pub async fn find(repository: &Repository, findings: &mut Findings) -> Result<Ve
         serde_json::from_str::<Metadata>(&printed).ok()
     };
     let all: Vec<_> = stream::iter(&roots).map(|dir| read(dir)).buffered(8).collect().await;
-    let (mut found, mut crates) = (Vec::new(), Vec::new());
+    let mut found = BTreeMap::new();
     for (dir, metadata) in roots.iter().zip(all) {
         let Some(metadata) = metadata else {
             findings.warnings.push(format!("cargo metadata failed in {}", shown(dir)));
@@ -97,33 +86,158 @@ pub async fn find(repository: &Repository, findings: &mut Findings) -> Result<Ve
         let Some(root) = repository.relative(&metadata.workspace_root) else { continue };
         let members = metadata.packages.into_iter().filter(|package| metadata.workspace_members.contains(&package.id));
         let in_checkout = |package: Package| Some((repository.relative(package.manifest_path.parent()?)?, package));
-        let members: Vec<_> = members.filter_map(in_checkout).collect();
-        found.push(Workspace::read(repository, root, &members));
-        crates.extend(members.into_iter().map(|(dir, package)| Crate { package, dir, workspace: found.len() - 1 }));
+        let (excluded, members) = members.filter_map(in_checkout).partition(|(dir, _)| repository.settings.excludes(dir));
+        found.insert(root.clone(), Workspace { dir: root, members, excluded });
     }
-    Ok(projects(repository, &found, &crates, findings))
+    Ok(found.values().filter(|workspace| !workspace.members.is_empty()).map(|workspace| workspace.project(repository, findings)).collect())
 }
 
 impl Workspace {
-    fn read(repository: &Repository, dir: String, members: &[(String, Package)]) -> Self {
-        let manifest = read_toml(&repository.path(&join(&dir, "Cargo.toml"))).unwrap_or_default();
-        let member_dirs: BTreeSet<_> = members.iter().map(|(dir, _)| dir.as_str()).collect();
-        let edition = members.iter().find(|(member, _)| *member == dir).map_or("", |(_, package)| &package.edition);
-        let resolver = ["workspace", "package"].iter().find_map(|table| manifest.get(*table)?.get("resolver")?.as_str());
-        let configs = repository.upwards(&dir, &CONFIGS);
-        let has_platform =
-            |path: &&String| read_toml(&repository.path(path)).is_some_and(|c| c.get("build").is_some_and(|b| b.get("target").is_some()));
-        Self {
-            has_old_resolver: resolver.map_or(!matches!(edition, "2021" | "2024"), |resolver| resolver == "1"),
-            has_lockfile: repository.has(&join(&dir, "Cargo.lock")),
-            path_crates: path_crates(repository, &dir, &manifest, &member_dirs, &configs),
-            platform_config: configs.iter().find(has_platform).cloned(),
-            dir,
+    /// One project for the whole workspace. Cargo then builds each crate once, with the features that all members need together. With a build for each member
+    /// it makes many versions of the same crate.
+    fn project(&self, repository: &Repository, findings: &mut Findings) -> Project {
+        let name = self.name();
+        let mut project = Project::new(Lang::Rust, name, &self.dir, &self.dir, name);
+        let configs = repository.upwards(&self.dir, &CONFIGS);
+        let path_crates = self.path_crates(repository, &configs);
+        let of_workspace = ["Cargo.toml", "Cargo.lock"].iter().map(|name| join(&self.dir, name)).filter(|path| repository.has(path));
+        let mut shared: BTreeSet<_> = of_workspace.chain(repository.upwards(&self.dir, &TOOLCHAINS)).chain(configs.iter().cloned()).collect();
+        shared.extend(path_crates.iter().flatten().cloned());
+        // Cargo reads the manifest of every member
+        shared.extend(self.excluded.keys().map(|dir| join(dir, "Cargo.toml")));
+        project.shared_inputs = shared.into_iter().collect();
+        let sources = self.sources(repository);
+        if !sources.contains(&self.dir) {
+            project.dirs = sources.into_iter().collect();
+        }
+
+        let why = if repository.has(&join(&self.dir, "Cargo.lock")) {
+            path_crates.err()
+        } else {
+            Some("no Cargo.lock: tt-cache never creates one in your checkout (cargo --locked refuses to build)".to_owned())
+        };
+        let unknown_outputs = self.unknown_outputs(repository, &configs);
+        let build_why = why.clone().or(unknown_outputs.clone());
+        match (&why, &build_why) {
+            (Some(why), _) => findings.warnings.push(format!("{}: {why}", project.slug)),
+            (None, Some(why)) => findings.warnings.push(format!("{}#build: uncached: {why}", project.slug)),
+            _ => {}
+        }
+        // without known outputs the build still runs, and nothing is copied
+        let programs: Vec<_> = if unknown_outputs.is_some() { Vec::new() } else { self.programs().collect() };
+        project.tasks.insert("build".to_owned(), self.task("build", &programs, build_why));
+        project.tasks.insert("test".to_owned(), self.task("test", &[], why));
+        project
+    }
+
+    /// Of the crate in its folder or its only crate, else of the folder.
+    fn name(&self) -> &str {
+        let only = self.members.values().next().filter(|_| self.members.len() + self.excluded.len() == 1);
+        match (self.members.get(&self.dir).or(only), split(&self.dir).1) {
+            (Some(package), _) => &package.name,
+            (None, "") => "workspace",
+            (None, folder) => folder,
         }
     }
 
-    fn target(&self) -> String {
-        join(&self.dir, "target")
+    /// The folders of the members, and of the excluded ones that they need.
+    fn sources(&self, repository: &Repository) -> BTreeSet<String> {
+        let mut sources: BTreeSet<_> = self.members.keys().cloned().collect();
+        let mut todo: Vec<_> = self.members.values().collect();
+        while let Some(package) = todo.pop() {
+            for dir in package.dependencies.iter().filter_map(|dependency| repository.relative(dependency.path.as_ref()?)) {
+                if let Some(needed) = self.excluded.get(&dir).filter(|_| !sources.contains(&dir)) {
+                    sources.insert(dir);
+                    todo.push(needed);
+                }
+            }
+        }
+        sources
+    }
+
+    fn programs(&self) -> impl Iterator<Item = &Target> {
+        self.members.values().flat_map(|package| &package.targets).filter(|target| target.kind.iter().any(|kind| kind == "bin"))
+    }
+
+    fn unknown_outputs(&self, repository: &Repository, configs: &[String]) -> Option<String> {
+        let has_platform =
+            |path: &&String| read_toml(&repository.path(path)).is_some_and(|c| c.get("build").is_some_and(|b| b.get("target").is_some()));
+        if let Some(config) = configs.iter().find(has_platform) {
+            return Some(format!("{config} sets build.target: cargo writes to a per-target directory that tt-cache does not declare"));
+        }
+        let mut seen = BTreeSet::new();
+        let twice: BTreeSet<_> = self.programs().map(|target| &*target.name).filter(|name| !seen.insert(*name)).collect();
+        let names = twice.into_iter().collect::<Vec<_>>().join(", ");
+        (!names.is_empty()).then(|| format!("more than one crate of the workspace has the bin(s) {names}, and cargo keeps only one of each"))
+    }
+
+    fn task(&self, verb: &str, programs: &[&Target], uncached: Option<String>) -> Task {
+        let output = |target: &&Target| join(&self.dir, &format!("target/debug/{}", target.name));
+        // no output depends on where the checkout and the home of Cargo are. That one comes last, because rustc takes the last match and it can be in the
+        // checkout
+        let paths = r#"printf 'build.rustflags = ["--remap-path-prefix=%s=/tt", "--remap-path-prefix=%s=/cargo"]\n' "$R" "${CARGO_HOME:-$HOME/.cargo}" > "$W/remap.toml""#;
+        let excluded: String = self.excluded.values().map(|package| format!(" --exclude {}", package.name)).collect();
+        let native = format!("cargo {verb} --workspace{excluded} --locked");
+        let mut cargo = format!(r#"{native} --config "$W/remap.toml""#);
+        if !programs.is_empty() {
+            // errors still go to the log
+            cargo.push_str(r#" --message-format=json-render-diagnostics > "$W/cargo.json""#);
+        }
+        let mut steps = vec![r#"export CARGO_TARGET_DIR="$S""#.to_owned(), paths.to_owned(), with_sccache(&cargo)];
+        if !programs.is_empty() {
+            steps.push(r#""$TT_CACHE_HOME/bin/tt-cache" stage "$R/.turboturbo" programs "$W" "$S""#.to_owned());
+        }
+        Task {
+            cwd: self.dir.clone(),
+            steps,
+            optional: programs.iter().filter(|target| !target.required_features.is_empty()).map(output).collect(),
+            outputs: programs.iter().map(output).collect(),
+            uncached,
+            native,
+            shared: Some(format!("cargo-{}-debug", short_hash(shown(&self.dir), 8))),
+            ..Task::default()
+        }
+    }
+
+    /// The crates in the checkout that a workspace builds although they are not its members: from `[patch]`, `[replace]` and dependencies with a path, and what
+    /// those need. A crate can take settings from a manifest above it.
+    fn path_crates(&self, repository: &Repository, configs: &[String]) -> Result<Vec<String>, String> {
+        for config in configs {
+            let table = read_toml(&repository.path(config)).unwrap_or_default();
+            if table.contains_key("paths") || table.contains_key("patch") {
+                return Err(format!("{config} overrides crates by path (`paths`/`patch`): tt-cache does not key those sources"));
+            }
+        }
+        let is_member = |dir: &str| self.members.contains_key(dir) || self.excluded.contains_key(dir);
+        let manifest = read_toml(&repository.path(&join(&self.dir, "Cargo.toml"))).unwrap_or_default();
+        let of_workspace = manifest.get("patch").and_then(Value::as_table).into_iter().flat_map(Table::values).map(Some);
+        let of_workspace = of_workspace.chain([manifest.get("replace"), manifest.get("workspace").and_then(|table| table.get("dependencies"))]);
+        // each with the folder of the manifest that names it
+        let mut todo: Vec<_> = of_workspace.flat_map(paths).map(|path| (repository.path(&self.dir).join(path), self.dir.clone())).collect();
+        for member in self.members.keys().chain(self.excluded.keys()) {
+            let manifest = read_toml(&repository.path(&join(member, "Cargo.toml"))).unwrap_or_default();
+            todo.extend(dependency_paths(&manifest).into_iter().map(|path| (repository.path(member).join(path), member.clone())));
+        }
+        let mut found = BTreeSet::new();
+        while let Some((path, by)) = todo.pop() {
+            let by_file = join(&by, "Cargo.toml");
+            let outside = || format!("path crate {} (named in {by_file}) lies outside the repository: its sources cannot be keyed", path.display());
+            let name = repository.relative(&path).ok_or_else(outside)?;
+            if is_member(&name) {
+                continue;
+            }
+            if name.is_empty() {
+                return Err(outside());
+            }
+            if !found.insert(name.clone()) {
+                continue;
+            }
+            let manifest = read_toml(&path.join("Cargo.toml"));
+            let manifest = manifest.ok_or_else(|| format!("path crate {name} (named in {by_file}) has no readable Cargo.toml"))?;
+            todo.extend(dependency_paths(&manifest).into_iter().map(|next| (path.join(next), name.clone())));
+        }
+        let manifests = found.iter().flat_map(|dir| repository.upwards(split(dir).0, &["Cargo.toml"]));
+        Ok(found.iter().map(|dir| format!("{dir}/**")).chain(manifests).collect())
     }
 }
 
@@ -138,159 +252,8 @@ fn dependency_paths(manifest: &Table) -> Vec<&str> {
     slice::from_ref(manifest).iter().chain(platforms).flat_map(|tables| TABLES.iter().flat_map(|name| paths(tables.get(*name)))).collect()
 }
 
-/// The crates in the checkout that a workspace builds although they are not its members: from `[patch]`, `[replace]` and dependencies with a path, and what
-/// those need. Their sources go into the key of each member.
-fn path_crates(repository: &Repository, dir: &str, manifest: &Table, members: &BTreeSet<&str>, configs: &[String]) -> Result<Vec<String>, String> {
-    for config in configs {
-        let table = read_toml(&repository.path(config)).unwrap_or_default();
-        if table.contains_key("paths") || table.contains_key("patch") {
-            return Err(format!("{config} overrides crates by path (`paths`/`patch`): tt-cache does not key those sources"));
-        }
-    }
-    let of_workspace = manifest.get("patch").and_then(Value::as_table).into_iter().flat_map(Table::values).map(Some);
-    let of_workspace = of_workspace.chain([manifest.get("replace"), manifest.get("workspace").and_then(|table| table.get("dependencies"))]);
-    // each with the folder of the manifest that names it
-    let mut todo: Vec<_> = of_workspace.flat_map(paths).map(|path| (repository.path(dir).join(path), dir.to_owned())).collect();
-    for member in members {
-        let manifest = read_toml(&repository.path(&join(member, "Cargo.toml"))).unwrap_or_default();
-        todo.extend(dependency_paths(&manifest).into_iter().map(|path| (repository.path(member).join(path), (*member).to_owned())));
-    }
-    let mut found = BTreeSet::new();
-    while let Some((path, by)) = todo.pop() {
-        let by_file = join(&by, "Cargo.toml");
-        let outside = || format!("path crate {} (named in {by_file}) lies outside the repository: its sources cannot be keyed", path.display());
-        let name = repository.relative(&path).ok_or_else(outside)?;
-        if members.contains(name.as_str()) {
-            if found.contains(&by) {
-                // that member can switch on features in this build without being in the key
-                return Err(format!("path crate {by}, not a workspace member, depends on the member {name}: tt-cache does not key such a loop"));
-            }
-            continue;
-        }
-        if name.is_empty() {
-            return Err(outside());
-        }
-        if !found.insert(name.clone()) {
-            continue;
-        }
-        let manifest = read_toml(&path.join("Cargo.toml"));
-        let manifest = manifest.ok_or_else(|| format!("path crate {name} (named in {by_file}) has no readable Cargo.toml"))?;
-        todo.extend(dependency_paths(&manifest).into_iter().map(|next| (path.join(next), name.clone())));
-    }
-    Ok(found.into_iter().map(|dir| format!("{dir}/**")).collect())
-}
-
-fn projects(repository: &Repository, workspaces: &[Workspace], crates: &[Crate], findings: &mut Findings) -> Vec<Project> {
-    let dirs: BTreeSet<_> = crates.iter().map(|one| one.dir.as_str()).collect();
-    let mut owners: BTreeMap<_, BTreeSet<_>> = BTreeMap::new();
-    for one in crates {
-        for target in one.programs() {
-            owners.entry((one.workspace, &target.name)).or_default().insert(&one.dir);
-        }
-    }
-    let mut projects = Vec::new();
-    for one in crates {
-        let (workspace, name) = (&workspaces[one.workspace], &one.package.name);
-        let mut project = Project::new(Lang::Rust, name, &one.dir, &one.dir, name);
-        project.cwd = Some(workspace.dir.clone());
-        let of_workspace = ["Cargo.toml", "Cargo.lock"].iter().map(|name| join(&workspace.dir, name)).filter(|path| repository.has(path));
-        let mut shared: BTreeSet<_> = of_workspace.chain(repository.upwards(&workspace.dir, &TOOLCHAINS)).collect();
-        shared.extend(repository.upwards(&one.dir, &CONFIGS));
-        shared.extend(workspace.path_crates.iter().flatten().cloned());
-        project.shared_inputs = shared.into_iter().collect();
-
-        // tests alone need a dev-dependency. As a dependency of the project it would make a loop when it needs this crate itself
-        let mut for_tests = BTreeSet::new();
-        for dependency in &one.package.dependencies {
-            let dir = dependency.path.as_ref().and_then(|path| repository.relative(path));
-            let Some(dir) = dir.filter(|dir| *dir != one.dir && dirs.contains(dir.as_str())) else { continue };
-            let is_for_tests = dependency.kind.as_deref() == Some("dev");
-            (if is_for_tests { &mut for_tests } else { &mut project.deps }).insert((Lang::Rust, dir));
-        }
-        for_tests.retain(|key| !project.deps.contains(key));
-
-        let why = if workspace.has_lockfile {
-            workspace.path_crates.as_ref().err().cloned()
-        } else {
-            Some("no Cargo.lock: tt-cache never creates one in your checkout (cargo --locked refuses to build)".to_owned())
-        };
-        let twice: Vec<_> =
-            one.programs().map(|target| &*target.name).filter(|name| owners[&(one.workspace, &(*name).to_owned())].len() > 1).collect();
-        let unknown_outputs = if let Some(config) = &workspace.platform_config {
-            Some(format!("{config} sets build.target: cargo writes to a per-target directory that tt-cache does not declare"))
-        } else if !twice.is_empty() && one.programs().any(Target::is_optional) {
-            let names = twice.join(", ");
-            Some(format!("bin(s) {names} also exist in another crate of the workspace, and tt-cache cannot tell which crate builds them"))
-        } else {
-            None
-        };
-        let features = (workspace.has_old_resolver && !for_tests.is_empty()).then(|| {
-            let names: Vec<_> = for_tests.iter().map(|(lang, dir)| format!("{}:{}", lang.id(), shown(dir))).collect();
-            format!(
-                "dev-depends on {} and the workspace uses cargo resolver 1, where a dev-dependency outside this build's key can switch features on",
-                names.join(", ")
-            )
-        });
-        let build_why = why.clone().or(unknown_outputs.clone()).or(features);
-        match (&why, &build_why) {
-            (Some(why), _) => findings.warnings.push(format!("{}: {why}", project.slug)),
-            (None, Some(why)) => findings.warnings.push(format!("{}#build: uncached: {why}", project.slug)),
-            _ => {}
-        }
-        // without known outputs the build still runs, and nothing is copied
-        let programs: Vec<_> = if unknown_outputs.is_some() { Vec::new() } else { one.programs().collect() };
-        project.tasks.insert("build".to_owned(), task("build", workspace, name, &programs, build_why));
-        project.tasks.insert("test".to_owned(), task("test", workspace, name, &[], why));
-        if !for_tests.is_empty() {
-            let links = for_tests.into_iter().map(|key| Link { project: key, task: "build".to_owned(), reads: false }).collect();
-            project.links.insert("test".to_owned(), links);
-        }
-        projects.push(project);
-    }
-    projects
-}
-
-impl Crate {
-    fn programs(&self) -> impl Iterator<Item = &Target> {
-        self.package.targets.iter().filter(|target| target.kind.iter().any(|kind| kind == "bin"))
-    }
-}
-
-impl Target {
-    fn is_optional(&self) -> bool {
-        !self.required_features.is_empty()
-    }
-}
-
-fn task(verb: &str, workspace: &Workspace, package: &str, programs: &[&Target], uncached: Option<String>) -> Task {
-    let output = |target: &&Target| format!("{}/debug/{}", workspace.target(), target.name);
-    let outputs: Vec<_> = programs.iter().map(output).collect();
-    // no output depends on where the checkout and the home of Cargo are. That one comes last, because rustc takes the last match and it can be in the checkout
-    let paths = r#"printf 'build.rustflags = ["--remap-path-prefix=%s=/tt", "--remap-path-prefix=%s=/cargo"]\n' "$R" "${CARGO_HOME:-$HOME/.cargo}" > "$W/remap.toml""#;
-    let mut flags = r#"--locked --config "$W/remap.toml""#.to_owned();
-    if !programs.is_empty() {
-        // errors still go to the log
-        flags.push_str(r#" --message-format=json-render-diagnostics > "$W/cargo.json""#);
-    }
-    let mut steps = vec![r#"export CARGO_TARGET_DIR="$S""#.to_owned(), paths.to_owned(), command(verb, package, &flags)];
-    if !programs.is_empty() {
-        steps.push(r#""$TT_CACHE_HOME/bin/tt-cache" stage "$R/.turboturbo" programs "$W" "$S""#.to_owned());
-    }
-    Task {
-        cwd: workspace.dir.clone(),
-        steps,
-        optional: programs.iter().filter(|target| target.is_optional()).map(output).collect(),
-        outputs,
-        uncached,
-        native: format!("cargo {verb} -p {package} --locked"),
-        shared: Some(format!("cargo-{}-debug", short_hash(shown(&workspace.dir), 8))),
-        ..Task::default()
-    }
-}
-
 /// When sccache is gone, and only then, it tries again without it.
-fn command(verb: &str, package: &str, flags: &str) -> String {
-    let cargo = format!("cargo {verb} -p {package} {flags}");
+fn with_sccache(cargo: &str) -> String {
     format!(
         "{cargo} || {{ rc=$?; [ \"${{RUSTC_WRAPPER:-}}\" = sccache ] && ! timeout 5 sccache --show-stats >/dev/null 2>&1 || exit $rc; \
          echo 'tt-cache: sccache unavailable, retrying without it' >&2; env -u RUSTC_WRAPPER {cargo}; }}"

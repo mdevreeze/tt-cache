@@ -216,13 +216,7 @@ importers:
 
   pkgs/py-analytics: {}
 
-  pkgs/rust-mock-cli:
-    dependencies:
-      '@tt-cache/rust-mock-core':
-        specifier: workspace:*
-        version: link:../rust-mock-core
-
-  pkgs/rust-mock-core: {}
+  pkgs/rust-rust: {}
 
 packages:
 

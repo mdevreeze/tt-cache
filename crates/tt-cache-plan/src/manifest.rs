@@ -20,9 +20,7 @@ pub struct Project {
     pub lang: String,
     pub package: String,
     pub dir: String,
-    /// Where the build runs, when that is not the folder: a Rust crate builds in its workspace.
-    pub cwd: Option<String>,
-    /// A solution has the folders of all its projects.
+    /// The folders with its sources, when that is not the whole folder: of the projects in a solution or a Cargo workspace.
     pub dirs: Vec<String>,
     pub tasks: Vec<String>,
     /// All projects that this one needs.

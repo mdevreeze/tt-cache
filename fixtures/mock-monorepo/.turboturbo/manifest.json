@@ -314,15 +314,12 @@
         "test"
       ]
     },
-    "rust-mock-cli": {
-      "closure": [
-        "rust-mock-core"
+    "rust-rust": {
+      "dir": "rust",
+      "dirs": [
+        "rust/cli",
+        "rust/core"
       ],
-      "cwd": "rust",
-      "deps": [
-        "rust-mock-core"
-      ],
-      "dir": "rust/cli",
       "excludes": [
         ".tt-cache"
       ],
@@ -336,28 +333,7 @@
           "rust/target/debug/mock-cli"
         ]
       },
-      "package": "@tt-cache/rust-mock-cli",
-      "sharedInputs": [
-        "rust/Cargo.lock",
-        "rust/Cargo.toml"
-      ],
-      "tasks": [
-        "build",
-        "test"
-      ]
-    },
-    "rust-mock-core": {
-      "cwd": "rust",
-      "dir": "rust/core",
-      "excludes": [
-        ".tt-cache"
-      ],
-      "lang": "rust",
-      "modes": {
-        "build": "redirect",
-        "test": "redirect"
-      },
-      "package": "@tt-cache/rust-mock-core",
+      "package": "@tt-cache/rust-rust",
       "sharedInputs": [
         "rust/Cargo.lock",
         "rust/Cargo.toml"
@@ -368,6 +344,6 @@
       ]
     }
   },
-  "ttVersion": "adfacdb30d2f1667",
+  "ttVersion": "ca437e1aeb9e18d1",
   "turbo": "2.11.13"
 }

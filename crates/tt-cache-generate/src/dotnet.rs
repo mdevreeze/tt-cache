@@ -48,8 +48,7 @@ pub struct Dotnet {
     pub watched: BTreeMap<String, BTreeSet<String>>,
     /// Something can name any file in the checkout.
     pub is_open: bool,
-    /// Only for a solution: the folders and the files of its projects.
-    pub dirs: Vec<String>,
+    /// Only for a solution: the files of its projects.
     pub members: Vec<String>,
     /// Where it compiles before it writes the outputs.
     pub intermediates: BTreeSet<String>,

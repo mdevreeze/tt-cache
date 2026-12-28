@@ -153,11 +153,9 @@ fn manifest(repository: &Repository, projects: &[Project], packages: &Packages, 
     let entry = |project: &Project| {
         let dotnet = project.dotnet.as_ref();
         let of_solution = dotnet.filter(|dotnet| dotnet.is_solution());
-        let dirs = of_solution.map(|dotnet| dotnet.dirs.iter().map(|dir| shown(dir)).collect::<Vec<_>>());
         without_empty(json!({
             "lang": project.lang.id(),
             "dir": shown(&project.dir),
-            "cwd": project.cwd.as_deref().map(shown),
             "file": dotnet.map(|dotnet| &dotnet.file),
             "package": project.package(),
             "deps": slugs(&mut project.deps.iter()),
@@ -171,7 +169,7 @@ fn manifest(repository: &Repository, projects: &[Project], packages: &Packages, 
             "outputs": of_tasks(project, |task| json!(task.outputs)),
             "restores": restores(project),
             "secretFiles": project.secret_files,
-            "dirs": dirs,
+            "dirs": project.dirs.iter().map(|dir| shown(dir)).collect::<Vec<_>>(),
             "intermediates": of_solution.map(|dotnet| &dotnet.intermediates),
             "pathKeyed": of_solution.map(|_| true),
             "nuget": dotnet.map(|dotnet| &dotnet.nuget),
