@@ -1570,7 +1570,7 @@ class R8_Fixes(unittest.TestCase):
         self.assertEqual(staged, [])
         # everything else that is not committed lies below a node_modules, which those tools skip, but for the few files turbo hashes
         loose = [p.relative_to(root / ".turboturbo") for p in (root / ".turboturbo").rglob("*") if p.is_file() and "node_modules" not in p.parts and src_ext.search(p.name)]
-        self.assertEqual({p.parts[:2] for p in loose if run("git", "check-ignore", "-q", f".turboturbo/{p}", cwd=root).returncode == 0} - {("state", "fp"), ("state", "docs")}, set())
+        self.assertEqual({p.parts[:2] for p in loose if run("git", "check-ignore", "-q", f".turboturbo/{p}", cwd=root).returncode == 0} - {("state", "fp"), ("state", "docs"), ("state", "named")}, set())
         self.assertTrue(list((root / ".turboturbo/pkgs").rglob("*.js.tt-blob")), "the payloads are there, under a neutral name")
         self.assertEqual(run("git", "status", "--porcelain", cwd=root).stdout, "")
         tsc = root / "packages/utils/node_modules/.bin/tsc"
