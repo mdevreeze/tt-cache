@@ -19,6 +19,7 @@ mod refusals;
 mod secrets;
 mod toolchains;
 mod uncached;
+mod unread;
 
 use std::path::{Path, PathBuf};
 
@@ -28,6 +29,7 @@ pub use manifest::{Manifest, Project};
 pub use nuget::checksum as nuget_checksum;
 pub use secrets::{has_secret, is_secret, why_not_public};
 use tt_cache_run::{Folder, Vars};
+pub use unread::patterns as unread_patterns;
 
 /// The steps take what an earlier one left in the state folder. An error is a message for the user.
 pub struct Decisions {

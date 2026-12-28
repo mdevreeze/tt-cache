@@ -31,6 +31,8 @@ pub struct Project {
     pub shared_inputs: Vec<String>,
     /// Names in the folder that are no input.
     pub excludes: Vec<String>,
+    /// Patterns of files that no task reads, as the user declared.
+    pub unread: Vec<String>,
     /// Patterns that a project file names.
     pub declared: Vec<String>,
     /// A project file names something that the generator could not resolve.

@@ -138,6 +138,19 @@ async fn what_no_key_can_cover_is_not_cached() {
 }
 
 #[tokio::test]
+async fn files_that_builds_seldom_read() {
+    let sample = sample(&[("x", ""), ("y", "")], "", &[]);
+    sample.write("turboturbo.toml", "[[override]]\nproject = \".\"\nunread = [\"x/notes/**\"]");
+    let (mut all, mut findings) = ([workspace(&sample).await], Findings::default());
+    crate::links::apply_overrides(&sample.repository(), &mut all, &mut findings);
+    let inputs = inputs_of(&all[0], &sample);
+    for path in ["x/*.md", "y/.github/**", "x/notes/**"] {
+        assert!(inputs.contains(&format!("!$TURBO_ROOT$/../{path}")), "{path}: {inputs:?}");
+    }
+    assert!(findings.errors.is_empty() && findings.notes[0].contains("never reads x/notes/**"), "{findings:?}");
+}
+
+#[tokio::test]
 async fn files_of_the_user_in_target_are_inputs() {
     let sample = sample(&[("x", ""), ("y", "")], "", &[]);
     sample.write("x/src/target/a.txt", "");
