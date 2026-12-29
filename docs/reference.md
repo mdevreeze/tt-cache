@@ -17,6 +17,8 @@ What tt-cache promises, the settings that need explaining, and what it does not 
   otherwise the task writes its declared outputs in place.
 - **A JavaScript build that writes more than its declared outputs is not cached**, because a hit would leave files out. tt-cache takes the outputs from
   `package.json` (entries and `files`) and the `outDir` of TypeScript. The message names the files; list them with `outputs` (below).
+- **A build waits for the packages that it is built with.** A JavaScript package that uses a released version of another one in the workspace, by
+  `pnpm-lock.yaml`, does not wait for that one, and any change in its sources still rebuilds it. Python tests run from the sources, without a wheel.
 - **Only a clean checkout writes to the shared cache.** Files that the repository's own install scripts make are allowed: their content is in the key of the
   project that they are in, or of every project. So is the folder of Git's hooks, which is in no key.
 - **One run at a time per checkout.** `gen`, `run` and `verify` wait for each other.

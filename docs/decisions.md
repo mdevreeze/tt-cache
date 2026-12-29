@@ -2,6 +2,22 @@
 
 One entry per decision, newest first. Each entry says what was decided, why, and what it changes. Superseded entries stay, marked as such.
 
+## 2026-12-29 · Tasks wait only for what they use
+
+Michael asked for faster builds with an empty cache. In seconds on 4 CPUs, before and after, with an empty cache: Redux Toolkit went from 25.4 to 20.4 (a normal
+build took 17.9), Click from 10.2 to 7.6, Werkzeug from 15.6 to 11.7 and uvicorn from 47.0 to 43.4. Flask and Jinja differ more between two rounds than between
+the versions. TanStack Query, tRPC, Tiptap and Vue Router, one round each, took 9 to 14% longer than a normal build, and 9 to 21% before. The .NET builds were
+already faster than a normal build, so nothing changed there.
+
+- **JavaScript.** Two packages of Redux Toolkit use a released version of a third one in the same workspace. tt-cache went by the name and built that one first.
+  Now `pnpm-lock.yaml` says which one is used, and such a build starts at once. Its key has the sources of the other package instead of its hash. A test still waits,
+  because it can read those sources: Redux Toolkit has one that does.
+- **Python.** `test` no longer waits for the project's own `build`: uv installs the project from its sources, so nothing read the wheel. A project whose build
+  has a `[[link]]` still waits. Bytecode goes to a folder of the task. It was turned off, so every Python process that a test started compiled all its imports.
+- **pnpm** says where its store is only when Git finds unexpected files. That question took 0.4 s, three times in each run.
+
+`pnpm install` was left alone. To install only the selected packages would be faster, but it changes what pnpm hoists, and no key shows that.
+
 ## 2026-12-27 · One task for a Rust workspace
 
 Michael chose this after a trial on real projects. tt-cache built each crate of a workspace with `cargo build -p`. Cargo picks the features of the dependencies
