@@ -3,4 +3,4 @@
 set -euo pipefail
 . /opt/bench/caches.sh
 rm -rf "${CACHES[@]}"
-cd /src && git clean -ffdq $([ "${1:-}" = keep-new-files ] && echo -X || echo -x)       # -X: only what Git ignores
+cd /src && git clean -ffdqx

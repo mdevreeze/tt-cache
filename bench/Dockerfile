@@ -36,19 +36,21 @@ RUN cd ~/tt && cargo build --quiet --release --locked --manifest-path crates/Car
   && rm -rf crates tt-dotnet/native/target spikes fixtures
 
 FROM base AS project
-ARG APT= SETUP=true
+ARG APT= SETUP=true COMMITS=0
 USER root
 RUN [ -z "$APT" ] || { apt-get update -qq && apt-get install -y -qq --no-install-recommends $APT > /dev/null && rm -rf /var/lib/apt/lists/*; }
+# .NET without NuGet's check for vulnerable packages: an advisory that comes out later would break the build of an older commit (NU1903)
+RUN for sdk in /usr/share/dotnet/sdk/*/; do for t in Common Common.CrossTargeting; do d="$sdk/Current/Microsoft.$t.targets/ImportBefore"; mkdir -p "$d" \
+  && echo '<Project><PropertyGroup><NuGetAudit>false</NuGetAudit></PropertyGroup></Project>' > "$d/tt-bench.targets"; done; done
 USER bench
 COPY --chown=bench src/ /src/
 COPY container/ /opt/bench/
-RUN bash -euo pipefail -c "$SETUP" && /opt/bench/forget.sh
+# the builds start before the project's last COMMITS commits: those come later, one by one
+RUN git tag bench-pin && git checkout -q --detach "bench-pin~$COMMITS" && bash -euo pipefail -c "$SETUP" && /opt/bench/forget.sh
 
 FROM project AS tt
-ARG ADOPT=true
+ARG ADOPT=true SETUP=true COMMITS=0
 COPY --from=ttbuild /home/bench/tt /opt/tt-cache
 ENV TT_CACHE_TOOLS_DIR=/opt/tt-cache/sccache-bin
-COPY --chown=bench turboturbo.toml /src/turboturbo.toml
-# what a project that takes up tt-cache commits: ADOPT makes the lockfiles that it lacks, then its settings and the generated files
-RUN { [ -s turboturbo.toml ] || rm turboturbo.toml; } && bash -euo pipefail -c "$ADOPT" && /opt/bench/forget.sh keep-new-files \
-  && git add -A && /opt/tt-cache/bin/tt-cache gen && git add -A && git add -f .turboturbo && git commit -q --no-verify -m "tt-cache" && /opt/bench/forget.sh
+COPY --chown=bench turboturbo.toml /opt/bench-turboturbo.toml
+RUN /opt/bench/adopt.sh && /opt/bench/forget.sh
