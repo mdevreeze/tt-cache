@@ -15,6 +15,20 @@ writes into a package of the run is not noticed. Installing only the packages of
 
 The versions of node and pnpm are now asked once for all packages where nothing chooses another version, not in each folder: 1.3 instead of 5 s for trpc.
 
+## 2026-12-28 · Documentation and CI settings only count for Rust when the code can read them
+
+With one task for a workspace, a change in a README ran the build and all tests again. On four cores, with every compile in sccache, that took 24 s for the build of
+starship, and 12 s for the build and tests of ripgrep. Of the last 1,000 commits of ripgrep, just, bat, starship, nushell and typst, 4 to 26% change only documentation or CI
+files.
+
+No kind of file is safe by its name alone. The tests of just read its `README.md`, the program contains its `CHANGELOG.md`, and a test of bat opens
+`.github/workflows/CICD.yml`. So tt-cache leaves top-level Markdown and the folders of code hosts and editors out of the inputs, and puts back what the Rust code can name.
+It decides that in every run, because an edit of the code can change it. The rule prefers a needless build to a wrong hit: a name in test data counts, so for ripgrep and just
+nothing changes by itself. A user who knows better says so with `unread`.
+
+The same change gives up one thing: a program with the commit in it can show an older one, after a commit that changes no input. That already happened when a merge had
+the same files as its pull request.
+
 ## 2026-12-27 · One task for a Rust workspace
 
 Michael chose this after a trial on real projects. tt-cache built each crate of a workspace with `cargo build -p`. Cargo picks the features of the dependencies

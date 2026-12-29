@@ -31,6 +31,8 @@ Reads that no key covers, unless you declare them:
 - hard-coded paths in tests, build scripts, MSBuild targets, analyzers and generators
 - environment variables that are not in the language's hashed list
 - old files left in an in-place output folder, which are captured with the outputs
+- the commit and the state of Git, which some build scripts put into a program: after a commit that changes no input, a hit still shows the older commit
+- in Rust projects, top-level Markdown and `.github/` that no Rust code names, see [Rust workspaces](#rust-workspaces)
 
 ## `turboturbo.toml`
 
@@ -56,6 +58,10 @@ reason = "self-signed localhost test certificate"
 [[override]]                 # what a JavaScript build writes, relative to the package, instead of what tt-cache finds
 project = "packages/app"
 outputs = [".next/**", "public/sw.js"]
+
+[[override]]                 # files that neither the build nor the tests of a Rust project read, relative to its folder
+project = "."
+unread = ["*.md", ".github/**", "docs/**"]
 ```
 
 The content of a `public_env` file goes into every project's key, and an archive in the outputs may hold a copy of it. tt-cache refuses the entry if the file looks like it holds a credential, but
@@ -124,6 +130,17 @@ and sccache then supplies the crates that did not change. The key has the folder
 the workspace. When the workspace folder is a crate itself, the key has everything in it. A crate that cannot build with the others, for example because it is
 for another platform, goes in `exclude`: tt-cache passes it to Cargo as `--exclude`. The project has the name of the crate in the workspace folder, else of
 that folder.
+
+Some files change often and are seldom read: `*.md` directly in the folder of a member, and `.github`, `.gitlab`, `.circleci`, `.vscode` and `.idea` there.
+When the workspace folder is a crate, only that folder counts. A change in one of them runs nothing, unless the Rust code can read it. Every run looks for that:
+
+- A file counts when its name is in the Rust code, also in the data of a test, or when a link in the project leads to it. For the folders, their name counts.
+- All of the Markdown counts when the code has something like `"*.md"`, `"{name}.md"` or `"md"`.
+- All of these files count when the code lists the whole folder of the crate, such as `WalkDir::new(".")`.
+
+`.turboturbo/state/named/<project>.json` has the files that count. If one of them is never read, or for other files such as `docs/`, use `unread` (above). Then
+a wrong pattern gives a wrong hit: nothing checks it. tt-cache does not see a read by a script that a build script starts, or a list of the folder under a path that
+is put together in a variable.
 
 ## Rust and JavaScript in other folders
 

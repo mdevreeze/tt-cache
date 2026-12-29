@@ -97,6 +97,7 @@ fn own_state(project: &Project) -> Vec<String> {
     match project.lang {
         Lang::JavaScript => add("locks/*.slice"),
         Lang::Dotnet => add("docs/*.json"),
+        Lang::Rust => add("named/*.json"),
         _ => {}
     }
     paths
@@ -164,6 +165,7 @@ fn manifest(repository: &Repository, projects: &[Project], packages: &Packages, 
             "closure": graph::closure(project, projects).iter().map(|other| &other.slug).collect::<Vec<_>>(),
             "sharedInputs": project.shared_inputs,
             "excludes": project.excludes,
+            "unread": project.unread,
             "modes": modes(project),
             "uncached": of_tasks(project, |task| json!(task.uncached)),
             "outputs": of_tasks(project, |task| json!(task.outputs)),
