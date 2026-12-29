@@ -40,8 +40,9 @@ ARG APT= SETUP=true COMMITS=0
 USER root
 RUN [ -z "$APT" ] || { apt-get update -qq && apt-get install -y -qq --no-install-recommends $APT > /dev/null && rm -rf /var/lib/apt/lists/*; }
 # .NET without NuGet's check for vulnerable packages: an advisory that comes out later would break the build of an older commit (NU1903)
-RUN for sdk in /usr/share/dotnet/sdk/*/; do for t in Common Common.CrossTargeting; do d="$sdk/Current/Microsoft.$t.targets/ImportBefore"; mkdir -p "$d" \
-  && echo '<Project><PropertyGroup><NuGetAudit>false</NuGetAudit></PropertyGroup></Project>' > "$d/tt-bench.targets"; done; done
+# In Microsoft.Common.props: with an own file next to Microsoft.Common.targets, tt-cache does not know how a project is compiled, and caches no compile
+RUN for sdk in /usr/share/dotnet/sdk/*/; do d="$sdk/Current/Imports/Microsoft.Common.props/ImportBefore"; mkdir -p "$d" \
+  && echo '<Project><PropertyGroup><NuGetAudit>false</NuGetAudit></PropertyGroup></Project>' > "$d/tt-bench.props"; done
 USER bench
 COPY --chown=bench src/ /src/
 COPY container/ /opt/bench/

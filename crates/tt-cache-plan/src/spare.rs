@@ -1,5 +1,5 @@
-//! Whether a run can do without the install of the JavaScript packages. It can when the cache has every task, because then nothing is built. This decides from
-//! the plan of Turborepo which tasks the cache must have. The caller looks for them.
+//! How much of the install of the JavaScript packages a run needs. Nothing when the cache has every task, because then nothing is built. This decides from
+//! the plan of Turborepo which tasks the cache must have. The caller looks for them. Otherwise the packages of the projects that the run builds.
 
 use std::{collections::BTreeSet, fs, path::Path};
 
@@ -36,18 +36,19 @@ pub fn is_possible(decisions: &Decisions) -> bool {
     developer::is_ci(&decisions.vars) && decisions.vars.get("TT_CACHE_INSTALL") != Some("always")
 }
 
-/// The hashes that the cache must have. `Err` says why the install is needed whatever the cache has.
-pub fn hashes(decisions: &Decisions, plan: &Path) -> Result<Vec<String>, String> {
-    let manifest = Manifest::read(&decisions.folder)?;
+fn planned(plan: &Path) -> Result<Vec<Planned>, String> {
     let plan = fs::read(plan).map_err(|e| e.to_string())?;
     let mut plan: Value = serde_json::from_slice(&plan).map_err(|e| e.to_string())?;
-    let planned: Vec<Planned> = serde_json::from_value(plan["tasks"].take()).map_err(|e| e.to_string())?;
-    let uncached = json(&decisions.state("uncached.json"));
+    let mut planned: Vec<Planned> = serde_json::from_value(plan["tasks"].take()).map_err(|e| e.to_string())?;
     // Turborepo also lists the packages that have no such task
-    let planned: Vec<_> = planned.into_iter().filter(|task| task.command != "<NONEXISTENT>").collect();
-    if planned.is_empty() {
-        return Err("no task is planned".to_owned());
-    }
+    planned.retain(|task| task.command != "<NONEXISTENT>");
+    if planned.is_empty() { Err("no task is planned".to_owned()) } else { Ok(planned) }
+}
+
+/// The hashes that the cache must have. `Err` says why the install is needed whatever the cache has.
+pub fn hashes(decisions: &Decisions, plan: &Path) -> Result<Vec<String>, String> {
+    let (manifest, planned) = (Manifest::read(&decisions.folder)?, planned(plan)?);
+    let uncached = json(&decisions.state("uncached.json"));
     if let Some(task) = planned.iter().find(|task| !uncached[&task.task_id].is_null() || task.resolved_task_definition["cache"] == false) {
         return Err(format!("{} is not cached", task.task_id));
     }
@@ -58,6 +59,14 @@ pub fn hashes(decisions: &Decisions, plan: &Path) -> Result<Vec<String>, String>
         }
     }
     Ok(planned.into_iter().map(|task| task.hash).collect())
+}
+
+/// The folders whose packages the run needs. `None` is all of them: when it is not known, and when something else than JavaScript is built, because a build in
+/// another language can run a script in any folder.
+pub fn needed(decisions: &Decisions, plan: &Path) -> Option<Vec<String>> {
+    let (manifest, planned) = (Manifest::read(&decisions.folder).ok()?, planned(plan).ok()?);
+    let is_script = |task: &Planned| manifest.projects.values().any(|project| project.package == task.package && project.lang == "js");
+    planned.iter().all(is_script).then(|| folders(&manifest, &planned).into_iter().map(str::to_owned).collect())
 }
 
 /// The root, the projects of the tasks, and all that these need.
@@ -129,6 +138,21 @@ mod tests {
         with("lib", json!({}));
         with("", json!({ "prepare": "husky && codegen" }));
         assert_eq!(result().unwrap_err(), "package.json has the install script `prepare`");
+    }
+
+    #[test]
+    fn the_packages_that_a_run_needs() {
+        let projects = json!({ "app": { "lang": "js", "dir": "app", "closure": ["lib"] }, "lib": { "lang": "js", "dir": "lib" },
+                               "docs": { "lang": "js", "dir": "docs" }, "api": { "lang": "dotnet", "dir": "api" } });
+        let sample = Sample::new(projects);
+        let needed_by = |tasks: Value| {
+            sample.write_state("dry.json", &json!({ "tasks": tasks }).to_string());
+            needed(&sample.decisions, &sample.decisions.state("dry.json"))
+        };
+        assert_eq!(needed_by(json!([task("app")])).unwrap(), ["", "app", "lib"]);
+        assert_eq!(needed_by(json!([task("app"), task("api")])), None, "it can run a script anywhere");
+        assert_eq!(needed_by(json!([])), None);
+        assert_eq!(needed(&sample.decisions, Path::new("missing")), None);
     }
 
     #[test]

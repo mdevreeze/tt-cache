@@ -53,6 +53,14 @@ const SPARE_LIMIT: Duration = Duration::from_secs(8);
 /// For a plan of all tasks, when nothing else limits it.
 const PLAN_LIMIT: Duration = Duration::from_secs(120);
 
+/// The JavaScript packages that a run needs.
+enum Packages {
+    Nothing,
+    /// Those of these folders of the workspace, and what they need. `""` is the root.
+    Of(Vec<String>),
+    All,
+}
+
 /// Why the run ends early: the exit code, and what the user must know, when nobody has said it yet.
 struct Failed(u8, String);
 
@@ -85,6 +93,7 @@ pub async fn run(home: &Path, folder: &Folder, args: &[String]) -> u8 {
         started: Instant::now(),
         service: Service::Off,
         has_sccache: false,
+        has_some_packages: false,
         fingerprints: None,
     };
     let code = tokio::select! {
@@ -136,6 +145,8 @@ struct Run<'a> {
     started: Instant,
     service: Service,
     has_sccache: bool,
+    /// Only the JavaScript packages that the tasks need are installed.
+    has_some_packages: bool,
     /// Finds the versions of the tools while other things go on. Its result is what changed, for the user.
     fingerprints: Option<JoinHandle<Result<Vec<String>, String>>>,
 }
@@ -227,26 +238,39 @@ impl Run<'_> {
             return Ok(());
         }
         self.folder.mark("tt-cache: is the js install needed");
-        if self.can_leave_out_install().await? {
+        let packages = self.needed_packages().await?;
+        if matches!(packages, Packages::Nothing) {
             eprintln!("tt-cache: the cache has every task: pnpm install left out (TT_CACHE_INSTALL=always installs anyway)");
             // nothing is built, so there is nothing to write
             self.vars.set("TT_CACHE_WRITE", "0");
             return self.folder.set_not_installed(true).map_err(|e| Failed(1, format!("cannot write the state of the run: {e}")));
         }
         self.folder.mark("tt-cache: js install");
-        self.install_packages().await
+        self.install_packages(&packages).await
     }
 
-    /// In CI, a run whose tasks are all in the shared cache builds nothing, so it needs no packages. This only looks which entries there are, and what is
-    /// decided here is decided again later.
-    async fn can_leave_out_install(&mut self) -> Result<bool, Failed> {
-        if self.local_only || !Decisions::of(self.folder.checkout(), self.vars.clone()).may_spare_install() {
-            return Ok(false);
+    /// In CI, a run installs only what it needs: nothing when all of its tasks are in the shared cache, else the packages of the projects that it builds.
+    async fn needed_packages(&mut self) -> Result<Packages, Failed> {
+        if !Decisions::of(self.folder.checkout(), self.vars.clone()).may_spare_install() {
+            return Ok(Packages::All);
         }
+        if self.has_every_task().await? {
+            return Ok(Packages::Nothing);
+        }
+        // Turborepo has made its plan by now, if it looked for the tasks
+        if !self.turbo.has_plan() && !self.turbo.plan(&self.vars, SPARE_LIMIT).await {
+            return Ok(Packages::All);
+        }
+        let plan = self.turbo.plan_file();
+        let folders = self.plan(move |decisions| Ok(decisions.folders_to_install(&plan))).await;
+        Ok(folders.ok().flatten().map_or(Packages::All, Packages::Of))
+    }
+
+    /// Whether the shared cache has all tasks of the run. This only looks which entries there are, and what is decided here is decided again later.
+    async fn has_every_task(&mut self) -> Result<bool, Failed> {
         let env = self.env();
-        let Some((storage, _)) = Job::open(&env).and_then(|job| remote::open(&env, &job).ok()) else {
-            return Ok(false);
-        };
+        let storage = if self.local_only { None } else { Job::open(&env).and_then(|job| remote::open(&env, &job).ok()) };
+        let Some((storage, _)) = storage else { return Ok(false) };
         // next to the fingerprints: both take a while, and the install waits for them
         let decisions = Decisions::of(self.folder.checkout(), self.vars.clone()).quietly();
         let decided = tokio::task::spawn_blocking(move || decisions.find_uncached().and_then(|()| decisions.may_write()));
@@ -269,12 +293,13 @@ impl Run<'_> {
     async fn install_after_all(&mut self) -> Result<(), Failed> {
         eprintln!("tt-cache: not every task came from the cache: installing the JavaScript packages now");
         self.folder.set_not_installed(false).map_err(|e| Failed(1, format!("cannot write the state of the run: {e}")))?;
-        self.install_packages().await?;
+        self.install_packages(&Packages::All).await?;
         self.decide().await
     }
 
     /// Never changes the lockfile.
-    async fn install_packages(&self) -> Result<(), Failed> {
+    async fn install_packages(&mut self, packages: &Packages) -> Result<(), Failed> {
+        self.has_some_packages = matches!(packages, Packages::Of(_));
         let start = Instant::now();
         let log = self.folder.state().join("pnpm-install.log");
         let note = async |step: fn(&Checkout) -> Result<(), Error>| {
@@ -285,8 +310,14 @@ impl Run<'_> {
         note(tt_cache_stage::before_install).await;
         self.plan(Decisions::before_install).await.map_err(|why| Failed(2, why))?;
         let mut pnpm = self.vars.command("pnpm", self.folder.checkout());
+        pnpm.args(["install", "--frozen-lockfile"]);
+        if let Packages::Of(folders) = packages {
+            eprintln!("tt-cache: pnpm installs what {} package(s) of the workspace need (TT_CACHE_INSTALL=always installs all)", folders.len());
+            // the dots: with the packages of the workspace that it needs
+            pnpm.args(folders.iter().map(|folder| if folder.is_empty() { "--filter={.}".to_owned() } else { format!("--filter={{{folder}}}...") }));
+        }
         let status = match File::create(&log).and_then(|output| Ok((output.try_clone()?, output))) {
-            Ok((out, err)) => pnpm.args(["install", "--frozen-lockfile"]).stdout(out).stderr(err).status().await,
+            Ok((out, err)) => pnpm.stdout(out).stderr(err).status().await,
             Err(error) => Err(error),
         };
         if !status.is_ok_and(|status| status.success()) {
@@ -435,6 +466,11 @@ impl Run<'_> {
         }
         if check != 0 {
             eprintln!("tt-cache: artifact check failed (rc={check}): the run is NOT successful");
+        }
+        if code != 0 && self.has_some_packages {
+            eprintln!(
+                "tt-cache: only the packages that these projects declare were installed. If a build misses one, declare it, or set TT_CACHE_INSTALL=always"
+            );
         }
         Ok(if code == 0 { check.min(1) } else { code })
     }

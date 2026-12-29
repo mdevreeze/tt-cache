@@ -1,7 +1,7 @@
 //! The stored outputs of a task: `pkgs/<project>/out/<task>/`, with a list and the files. It is all that Turborepo keeps of a task.
 
 use std::{
-    collections::{BTreeMap, BTreeSet, HashSet},
+    collections::{BTreeMap, BTreeSet, HashMap, HashSet},
     fs::File,
     sync::Mutex,
 };
@@ -11,13 +11,14 @@ use tt_cache_model::Digest;
 
 use crate::{
     checkout::{Checkout, Project, Task},
+    digests,
     dir::{Dir, Kind, Meta, split},
     error::{Error, Result, stop},
     glob::check_path,
     hash,
     leaks::{Leaks, Opaque, RootMarks, Seen},
     log,
-    outputs::Produced,
+    outputs::{Output, Produced},
     parallel,
     policy::Policy,
     signals::Signals,
@@ -25,7 +26,7 @@ use crate::{
 
 /// The stored files end in this, so that ESLint, Prettier and editors do not take them for sources.
 const END: &str = ".tt-blob";
-const VERSION: u32 = 3;
+const VERSION: u32 = 4;
 const LIST: &str = "MANIFEST";
 
 #[derive(Serialize, Deserialize)]
@@ -54,6 +55,9 @@ struct Stored {
     /// The secret file of the checkout that this is a copy of. Its content is not stored.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     from: Option<String>,
+    /// The output with the same name and content that is stored for both. A solution build puts a library in the folder of each project that uses it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    same_as: Option<String>,
     /// Packages that nobody could open, and that the policy allows.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     opaque: Vec<Opaque>,
@@ -65,7 +69,14 @@ pub struct Entry {
     pub digest: Digest,
     pub size: u64,
     pub mode: u32,
-    from: Option<String>,
+    /// Where the content is, when it is not stored for this output.
+    elsewhere: Option<Elsewhere>,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+enum Elsewhere {
+    Checkout(String),
+    Output(String),
 }
 
 fn mode_of(is_program: bool) -> u32 {
@@ -107,6 +118,27 @@ fn open_output(root: &Dir, path: &str) -> Result<File> {
     }
 }
 
+/// For each output that is a copy of another one: its checksum, and which one that is. Only of the same name, because the search for secrets goes by name
+/// too. The first of them is no copy.
+fn copies(root: &Dir, files: &[Output]) -> HashMap<String, (Digest, String)> {
+    fn alike(file: &Output) -> (&str, u64) {
+        (split(&file.path).1, file.meta.id.size)
+    }
+    let mut count = HashMap::new();
+    files.iter().for_each(|file| *count.entry(alike(file)).or_insert(0) += 1);
+    let files: Vec<_> = files.iter().filter(|file| count[&alike(file)] > 1).collect();
+    let digests = digests::of_files(root, &files.iter().map(|file| file.source()).collect::<Vec<_>>(), false);
+    let (mut first, mut copies) = (HashMap::new(), HashMap::new());
+    for file in files {
+        let Some((_, digest)) = digests.get(file.source()) else { continue };
+        let first = *first.entry((split(&file.path).1, digest)).or_insert(&file.path);
+        if *first != file.path {
+            copies.insert(file.path.clone(), (digest.clone(), first.clone()));
+        }
+    }
+    copies
+}
+
 /// What to store, and for whom.
 pub struct Capture<'a> {
     pub checkout: &'a Checkout,
@@ -145,30 +177,34 @@ impl Capture<'_> {
         }
 
         let sources = if self.is_handoff { BTreeMap::new() } else { secret_sources(self.checkout, self.project, name)? };
-        let (mut stored, mut copies) = (BTreeMap::new(), Vec::new());
+        let (mut stored, mut own) = (BTreeMap::new(), Vec::new());
         for file in files {
             let same_size: Vec<_> = sources.iter().filter(|(_, (size, _))| *size == file.meta.id.size).collect();
             let digest = if same_size.is_empty() { None } else { Some(hash::of(&mut open_output(root, file.source())?)?) };
             match same_size.into_iter().find(|(_, (_, source))| Some(source) == digest.as_ref()) {
                 Some((source, (size, digest))) => {
                     let mode = mode_of(file.meta.is_program());
-                    stored
-                        .insert(file.path, Stored { sha256: digest.to_string(), size: *size, mode, from: Some(source.clone()), opaque: Vec::new() });
+                    let entry =
+                        Stored { sha256: digest.to_string(), size: *size, mode, from: Some(source.clone()), same_as: None, opaque: Vec::new() };
+                    stored.insert(file.path, entry);
                 }
-                None => copies.push(file),
+                None => own.push(file),
             }
         }
-        let secret: Vec<_> = copies.iter().map(|file| file.path.as_str()).filter(|path| !self.is_handoff && Policy::get().is_secret(path)).collect();
+        let secret: Vec<_> = own.iter().map(|file| file.path.as_str()).filter(|path| !self.is_handoff && Policy::get().is_secret(path)).collect();
         if !secret.is_empty() {
             let more = if secret.len() > 5 { " ..." } else { "" };
             stop!(Refused, "outputs match the secret policy: {}{more}", secret[..secret.len().min(5)].join(", "));
         }
 
+        let copies = copies(root, &own);
+        let (own, same): (Vec<_>, Vec<_>) = own.into_iter().partition(|file| !copies.contains_key(&file.path));
+
         let (folder_mode, private_bits) = if is_private { (0o700, 0o700) } else { (0o755, 0o777) };
         let out = dir.child_or_new("out", 0o755)?.fresh(name, folder_mode)?;
         let to = out.child_or_new("files", folder_mode)?;
         let mut folders = BTreeMap::new();
-        for file in &copies {
+        for file in &own {
             let (folder, _) = split(&file.path);
             if !folders.contains_key(folder) {
                 folders.insert(folder, to.below_or_new(folder, folder_mode)?);
@@ -176,7 +212,7 @@ impl Capture<'_> {
         }
         let leaks = leaks(self.checkout, Some(RootMarks::of(&self.checkout.root_text())))?;
         let naming = Mutex::new(BTreeSet::new());
-        let copied = parallel::each(&copies, |file| {
+        let copied = parallel::each(&own, |file| {
             self.signals.check()?;
             let (folder, name) = split(&file.path);
             let (dir, name) = (&folders[folder], format!("{name}{END}"));
@@ -192,9 +228,18 @@ impl Capture<'_> {
             if seen.names_root {
                 naming.lock().unwrap().insert(file.path.clone());
             }
-            Ok::<_, Error>((file.path.clone(), Stored { sha256: digest.to_string(), size, mode, from: None, opaque: seen.opaque }))
+            Ok::<_, Error>((file.path.clone(), Stored { sha256: digest.to_string(), size, mode, from: None, same_as: None, opaque: seen.opaque }))
         })?;
         stored.extend(copied);
+        for file in same {
+            let (digest, first) = &copies[&file.path];
+            let (sha256, size) = (digest.to_string(), file.meta.id.size);
+            if stored.get(first).is_none_or(|first| (&first.sha256, first.size) != (&sha256, size)) {
+                stop!(Refused, "{first} changed while it was stored");
+            }
+            let mode = mode_of(file.meta.is_program());
+            stored.insert(file.path, Stored { sha256, size, mode, from: None, same_as: Some(first.clone()), opaque: Vec::new() });
+        }
         let named = naming.into_inner().unwrap().pop_first();
         let manifest = Manifest {
             v: VERSION,
@@ -223,8 +268,8 @@ pub struct Artifact<'a> {
     checkout: &'a Checkout,
     dir: Dir,
     files: Option<Dir>,
-    /// Outputs whose content is in the checkout.
-    from: Mutex<BTreeMap<String, String>>,
+    /// Outputs whose content is not stored for themselves.
+    elsewhere: Mutex<BTreeMap<String, Elsewhere>>,
 }
 
 impl<'a> Artifact<'a> {
@@ -235,7 +280,7 @@ impl<'a> Artifact<'a> {
             Err(_) => stop!(Invalid, "{task}: symlink or non-directory in the artifact path"),
         };
         let files = dir.child("files").ok().flatten();
-        Ok(Self { task: task.clone(), checkout, dir, files, from: Mutex::default() })
+        Ok(Self { task: task.clone(), checkout, dir, files, elsewhere: Mutex::default() })
     }
 
     /// Reads and checks the list. `deep` also reads every file.
@@ -260,26 +305,38 @@ impl<'a> Artifact<'a> {
         let has_sources = manifest.files.values().any(|stored| stored.from.is_some());
         let sources = if has_sources { secret_sources(checkout, &project, &task.name)? } else { BTreeMap::new() };
         let mut entries = BTreeMap::new();
-        for (path, stored) in manifest.files {
-            check_path(&path)?;
-            if !globs.iter().any(|glob| glob.matches(&path)) {
+        for (path, stored) in &manifest.files {
+            check_path(path)?;
+            if !globs.iter().any(|glob| glob.matches(path)) {
                 stop!(Invalid, "{task}: {path} is not a declared output");
             }
             let (Some(digest), 0o644 | 0o755) = (Digest::parse(&stored.sha256), stored.mode) else {
                 stop!(Invalid, "{task}: malformed entry for {path}");
             };
-            let mut entry = Entry { digest, size: stored.size, mode: stored.mode, from: stored.from };
-            if let Some(from) = &entry.from {
+            let mut entry = Entry { digest, size: stored.size, mode: stored.mode, elsewhere: None };
+            if let Some(from) = &stored.from {
                 // the file as it is now: a changed value of a secret is in no key
                 let Some((size, digest)) = sources.get(from) else {
                     stop!(Invalid, "{task}: {path} comes from {from:?}, which is no secret source of this task (or is missing from the checkout)");
                 };
                 (entry.size, entry.digest) = (*size, digest.clone());
-                self.from.lock().unwrap().insert(path.clone(), from.clone());
-            } else if !manifest.handoff && Policy::get().is_secret(&path) {
+                entry.elsewhere = Some(Elsewhere::Checkout(from.clone()));
+            } else if !manifest.handoff && Policy::get().is_secret(path) {
                 stop!(Invalid, "{task}: {path} matches the secret policy");
             }
-            entries.insert(path, entry);
+            if let Some(first) = &stored.same_as {
+                let is_same = |first: &Stored| {
+                    (&first.sha256, first.size, &first.from, &first.same_as) == (&stored.sha256, stored.size, &stored.from, &None)
+                };
+                if stored.from.is_some() || split(first).1 != split(path).1 || !manifest.files.get(first).is_some_and(is_same) {
+                    stop!(Invalid, "{task}: {path} is no copy of {first:?}");
+                }
+                entry.elsewhere = Some(Elsewhere::Output(first.clone()));
+            }
+            if let Some(elsewhere) = &entry.elsewhere {
+                self.elsewhere.lock().unwrap().insert(path.clone(), elsewhere.clone());
+            }
+            entries.insert(path.clone(), entry);
         }
         for glob in globs.iter().filter(|glob| !can_miss && !project.is_optional(&task.name, glob)) {
             if !entries.keys().any(|path| glob.matches(path)) {
@@ -287,7 +344,7 @@ impl<'a> Artifact<'a> {
             }
         }
         let leaks = leaks(checkout, None)?;
-        let stored: Vec<_> = entries.iter().filter(|(_, entry)| entry.from.is_none()).collect();
+        let stored: Vec<_> = entries.iter().filter(|(_, entry)| entry.elsewhere.is_none()).collect();
         parallel::each(&stored, |(path, entry)| {
             let mut file = self.file(path)?;
             if Meta::of(&file)?.id.size != entry.size {
@@ -309,15 +366,20 @@ impl<'a> Artifact<'a> {
     /// The content of an output that [`Self::load`] returned.
     pub fn file(&self, path: &str) -> Result<File> {
         let task = &self.task;
-        if let Some(from) = self.from.lock().unwrap().get(path) {
-            return open_output(&self.checkout.open_root()?, from).map_err(|e| Error::Invalid(format!("{task}: {path}: {e}")));
-        }
+        let elsewhere = self.elsewhere.lock().unwrap().get(path).cloned();
+        let path = match &elsewhere {
+            Some(Elsewhere::Checkout(from)) => {
+                return open_output(&self.checkout.open_root()?, from).map_err(|e| Error::Invalid(format!("{task}: {path}: {e}")));
+            }
+            Some(Elsewhere::Output(first)) => first,
+            None => path,
+        };
         let Some(files) = &self.files else { stop!(Invalid, "{task}: files directory missing or a symlink") };
         open_output(files, &format!("{path}{END}")).map_err(|_| Error::Invalid(format!("{task}: {path} missing (or behind a symlink)")))
     }
 
     /// Removes files that an earlier restore left and that are not in the list.
-    pub fn prune(&self, keep: &BTreeMap<String, Entry>) -> Result<()> {
+    pub fn prune(&self, entries: &BTreeMap<String, Entry>) -> Result<()> {
         fn inside(dir: &Dir, base: &str, keep: &HashSet<String>) -> Result<()> {
             for (name, meta) in dir.entries()? {
                 let path = format!("{base}{}", name.to_string_lossy());
@@ -332,7 +394,8 @@ impl<'a> Artifact<'a> {
             }
             Ok(())
         }
-        let keep = keep.keys().map(|path| format!("{path}{END}")).collect();
+        let stored = entries.iter().filter(|(_, entry)| entry.elsewhere.is_none());
+        let keep = stored.map(|(path, _)| format!("{path}{END}")).collect();
         self.files.as_ref().map_or(Ok(()), |files| inside(files, "", &keep))
     }
 }
