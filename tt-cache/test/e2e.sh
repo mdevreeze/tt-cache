@@ -697,6 +697,8 @@ check "  the summary says that it was installed" grep -q 'pnpm install (workspac
 [ "$rc" = 0 ] || echo "$out" | tail -40
 fresh js7; echo 'process.exit(1)' > "$w/js7/a/build.js"; job js7 js7
 check "a failed build: says that not all packages were installed" bash -c 'test "$2" != 0 && grep -q "only the packages that these projects declare were installed" <<<"$1"' _ "$out" "$rc"
+fresh js8; echo '// new' >> "$w/js8/a/build.js"; job js8 js8 TT_CACHE_STORE_PNPM=on
+check "a run that fills the shared store of pnpm: all packages" whole js8
 # a run that somebody stops while it builds. The build says its process id and then takes a minute
 printf 'fn main() { std::fs::write("%s", std::process::id().to_string()).unwrap(); std::thread::sleep(std::time::Duration::from_secs(60)); }\n' "$w/building" > "$w/reader/a/build.rs"
 commit "$w/reader"; out=$(tt reader gen 2>&1); commit "$w/reader"; newjob run6

@@ -53,12 +53,20 @@ const SPARE_LIMIT: Duration = Duration::from_secs(8);
 /// For a plan of all tasks, when nothing else limits it.
 const PLAN_LIMIT: Duration = Duration::from_secs(120);
 
+type Fingerprints = JoinHandle<Result<Vec<String>, String>>;
+
 /// The JavaScript packages that a run needs.
 enum Packages {
     Nothing,
     /// Those of these folders of the workspace, and what they need. `""` is the root.
     Of(Vec<String>),
     All,
+}
+
+/// Also in the folders below it: a new store has a folder for the version of pnpm.
+fn has_files(folder: &Path) -> bool {
+    let mut entries = fs::read_dir(folder).into_iter().flatten().flatten();
+    entries.any(|entry| entry.file_type().is_ok_and(|kind| !kind.is_dir() || has_files(&entry.path())))
 }
 
 /// Why the run ends early: the exit code, and what the user must know, when nobody has said it yet.
@@ -148,7 +156,7 @@ struct Run<'a> {
     /// Only the JavaScript packages that the tasks need are installed.
     has_some_packages: bool,
     /// Finds the versions of the tools while other things go on. Its result is what changed, for the user.
-    fingerprints: Option<JoinHandle<Result<Vec<String>, String>>>,
+    fingerprints: Option<Fingerprints>,
 }
 
 impl Run<'_> {
@@ -211,28 +219,10 @@ impl Run<'_> {
 
     /// Turborepo, the package stores, and the JavaScript packages of the repository.
     async fn install(&mut self) -> Result<(), Failed> {
-        self.folder.mark("tt-cache: turbo install check");
-        if !self.turbo.is_installed() {
-            eprintln!("tt-cache: installing turbo into .turboturbo/ ...");
-            if !self.folder.path().join("pnpm-lock.yaml").is_file() {
-                return Err(Failed(2, format!("{}/pnpm-lock.yaml missing - run 'tt-cache gen'", self.folder.path().display())));
-            }
-            if !self.turbo.install(&self.vars).await {
-                return Err(Failed(1, "turbo install failed".to_owned()));
-            }
-        }
-
-        self.folder.mark("tt-cache: package store restores");
-        let env = self.env();
-        if let Some(budget) = store::budget_for_all(&env).filter(|_| !self.local_only) {
-            let (manifest, logs) = (self.folder.path().join("manifest.json"), self.folder.state());
-            let restores = within(budget, |stop| async move { store::restore_all(&env, &manifest, &logs, &stop).await }).await;
-            self.vars.apply(restores.unwrap_or_default());
-        }
-
-        // while pnpm installs, but not before the stores: a toolchain is looked up as the build will see it
-        let (home, folder, vars) = (self.home.to_owned(), Folder::of(self.folder.checkout()), self.vars.clone());
-        self.fingerprints = Some(tokio::spawn(async move { tt_cache_plan::write_fingerprints(&home, &folder, &vars).await }));
+        self.folder.mark("tt-cache: turbo install check, package store restores");
+        let (installed, restored) = tokio::join!(self.install_turbo(), self.restore_stores());
+        (self.vars, self.fingerprints) = (restored.0, Some(restored.1));
+        installed?;
 
         if !self.folder.checkout().join("pnpm-lock.yaml").is_file() {
             return Ok(());
@@ -249,6 +239,30 @@ impl Run<'_> {
         self.install_packages(&packages).await
     }
 
+    async fn install_turbo(&self) -> Result<(), Failed> {
+        if self.turbo.is_installed() {
+            return Ok(());
+        }
+        eprintln!("tt-cache: installing turbo into .turboturbo/ ...");
+        if !self.folder.path().join("pnpm-lock.yaml").is_file() {
+            return Err(Failed(2, format!("{}/pnpm-lock.yaml missing - run 'tt-cache gen'", self.folder.path().display())));
+        }
+        if self.turbo.install(&self.vars).await { Ok(()) } else { Err(Failed(1, "turbo install failed".to_owned())) }
+    }
+
+    /// Returns the variables with the restored stores, and the search for the versions of the tools.
+    async fn restore_stores(&self) -> (Vars, Fingerprints) {
+        let (env, mut vars) = (self.env(), self.vars.clone());
+        if let Some(budget) = store::budget_for_all(&env).filter(|_| !self.local_only) {
+            let (manifest, logs) = (self.folder.path().join("manifest.json"), self.folder.state());
+            let restores = within(budget, |stop| async move { store::restore_all(&env, &manifest, &logs, &stop).await }).await;
+            vars.apply(restores.unwrap_or_default());
+        }
+        // while other things go on, but not before the stores: a toolchain is looked up as the build will see it
+        let (home, folder, seen) = (self.home.to_owned(), Folder::of(self.folder.checkout()), vars.clone());
+        (vars, tokio::spawn(async move { tt_cache_plan::write_fingerprints(&home, &folder, &seen).await }))
+    }
+
     /// In CI, a run installs only what it needs: nothing when all of its tasks are in the shared cache, else the packages of the projects that it builds.
     async fn needed_packages(&mut self) -> Result<Packages, Failed> {
         if !Decisions::of(self.folder.checkout(), self.vars.clone()).may_spare_install() {
@@ -256,6 +270,10 @@ impl Run<'_> {
         }
         if self.has_every_task().await? {
             return Ok(Packages::Nothing);
+        }
+        // what a run puts in an empty store is saved for all runs with this lockfile
+        if self.vars.get("pnpm_config_store_dir").is_some_and(|store| !has_files(Path::new(store))) {
+            return Ok(Packages::All);
         }
         // Turborepo has made its plan by now, if it looked for the tasks
         if !self.turbo.has_plan() && !self.turbo.plan(&self.vars, SPARE_LIMIT).await {
