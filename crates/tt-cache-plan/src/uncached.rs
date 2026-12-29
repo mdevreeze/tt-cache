@@ -30,14 +30,15 @@ pub fn find(decisions: &Decisions) -> Result<(), String> {
     let is_uncached = |name: &str, task: &str| direct.contains_key(name) || task != "lint";
     let all = with_consumers(&manifest, direct.clone());
 
-    say_what_is_never_cached(&manifest);
+    say_what_is_never_cached(decisions, &manifest);
     let mut uncached = BTreeMap::new();
     for (name, why) in &all {
         let project = &manifest.projects[name];
         let mut tasks: Vec<_> = project.tasks.iter().map(String::as_str).filter(|task| is_uncached(name, task)).collect();
         tasks.sort_unstable();
         uncached.extend(tasks.iter().map(|task| (project.id(task), why)));
-        eprintln!("UNCACHED: {name} ({}){}: {why}", tasks.join(", "), if native.contains(name) { ", runs natively" } else { "" });
+        let native = if native.contains(name) { ", runs natively" } else { "" };
+        decisions.say(&format!("UNCACHED: {name} ({}){native}: {why}", tasks.join(", ")));
     }
 
     let (list, settings) = (decisions.state("uncached.json"), decisions.state("run.turbo.json"));
@@ -46,9 +47,7 @@ pub fn find(decisions: &Decisions) -> Result<(), String> {
         return remove(&settings);
     }
     let mut turbo = json(&decisions.folder.path().join("turbo.json"));
-    let Some(tasks) = turbo["tasks"].as_object_mut() else {
-        return Err("cannot read .turboturbo/turbo.json".to_owned());
-    };
+    let Some(tasks) = turbo["tasks"].as_object_mut() else { return Err("cannot read .turboturbo/turbo.json".to_owned()) };
     for (name, project) in &manifest.projects {
         for task in project.tasks.iter().map(|task| project.id(task)).filter(|id| uncached.contains_key(id)) {
             let Some(task) = tasks.get_mut(&task).and_then(Value::as_object_mut) else { continue };
@@ -65,14 +64,14 @@ pub fn find(decisions: &Decisions) -> Result<(), String> {
 }
 
 /// The generator already knew these.
-fn say_what_is_never_cached(manifest: &Manifest) {
+fn say_what_is_never_cached(decisions: &Decisions, manifest: &Manifest) {
     for (name, project) in &manifest.projects {
         let mut tasks_of = BTreeMap::<_, Vec<_>>::new();
         for (task, why) in &project.uncached {
             tasks_of.entry(why).or_default().push(task.as_str());
         }
         for (why, tasks) in tasks_of {
-            eprintln!("UNCACHED: {name} ({}): {why}", tasks.join(", "));
+            decisions.say(&format!("UNCACHED: {name} ({}): {why}", tasks.join(", ")));
         }
     }
 }

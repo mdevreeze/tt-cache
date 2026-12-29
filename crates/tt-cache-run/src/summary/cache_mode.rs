@@ -2,7 +2,7 @@ use std::{fs, path::Path};
 
 use serde_json::Value;
 
-use crate::folder::json;
+use crate::folder::{NOT_INSTALLED, json};
 
 /// Which caches the run really used, and whether the checkout was clean enough to write. `None` when the run did not get to that check.
 ///
@@ -20,10 +20,10 @@ pub fn line(state: &Path) -> Option<String> {
     } else {
         ""
     };
-    Some(format!("  {}{dropped}: {}", mode(&start, &checkout), cleanness(&checkout)))
+    Some(format!("  {}{dropped}: {}", mode(&start, &checkout, state.join(NOT_INSTALLED).is_file()), cleanness(&checkout)))
 }
 
-fn mode(mode: &str, checkout: &Value) -> String {
+fn mode(mode: &str, checkout: &Value, builds_nothing: bool) -> String {
     if mode == "off" {
         return "CACHE WRITES off, remote reads off (TT_CACHE_OFF=1: local turbo cache only)".to_owned();
     }
@@ -35,6 +35,7 @@ fn mode(mode: &str, checkout: &Value) -> String {
     let writes = match (checkout["wanted"] == true, checkout["clean"] == true) {
         _ if mode.contains("remote:rw") => "enabled",
         (true, false) => "DISABLED (checkout not clean)",
+        (true, true) if builds_nothing => "off (nothing to write)",
         (true, true) => "off (not a writer: untrusted run, read-only key or no remote)",
         (false, _) => "off (TT_CACHE_WRITE!=1)",
     };
@@ -64,6 +65,12 @@ mod tests {
         }
         fs::write(dir.path().join("clean.json"), checkout.to_string()).unwrap();
         line(dir.path()).unwrap()
+    }
+
+    #[test]
+    fn a_run_that_builds_nothing_writes_nothing() {
+        let line = line_of(&[("cache-mode", "remote:ro,local:rw"), (NOT_INSTALLED, "")], json!({"wanted": true, "clean": true}));
+        assert!(line.contains("CACHE WRITES off (nothing to write), remote reads on"), "{line}");
     }
 
     #[test]

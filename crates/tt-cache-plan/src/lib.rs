@@ -3,6 +3,8 @@
 //! First, what a run may cache. A key can only cover what Git knows about the checkout. So a task whose build could read something else runs uncached, with
 //! everything that depends on it, and a checkout with such files does not write to the shared cache.
 //!
+//! It also decides when a run needs no install (`spare.rs`).
+//!
 //! Second, what the keys need to know about the tools: their versions, and the parts of lockfiles and settings that a task uses.
 
 mod clean;
@@ -17,6 +19,7 @@ mod manifest;
 mod nuget;
 mod refusals;
 mod secrets;
+mod spare;
 mod toolchains;
 mod uncached;
 mod unread;
@@ -36,11 +39,23 @@ pub use unread::patterns as unread_patterns;
 pub struct Decisions {
     folder: Folder,
     vars: Vars,
+    is_quiet: bool,
 }
 
 impl Decisions {
     pub fn of(checkout: &Path, vars: Vars) -> Self {
-        Self { folder: Folder::of(checkout), vars }
+        Self { folder: Folder::of(checkout), vars, is_quiet: false }
+    }
+
+    /// For decisions that are made again later in the run, and said then.
+    pub fn quietly(self) -> Self {
+        Self { is_quiet: true, ..self }
+    }
+
+    fn say(&self, text: &str) {
+        if !self.is_quiet {
+            eprintln!("{text}");
+        }
     }
 
     /// Decides which tasks run uncached, says so, and writes the settings that Turborepo gets for this run.
@@ -55,6 +70,16 @@ impl Decisions {
 
     pub fn after_install(&self) -> Result<(), String> {
         installed::after_install(self)
+    }
+
+    /// Whether the install of the JavaScript packages can be left out when the cache has every task.
+    pub fn may_spare_install(&self) -> bool {
+        spare::is_possible(self)
+    }
+
+    /// Which hashes the cache must have for that. `Err` says why the install is needed anyway. `plan` is the report of Turborepo's dry run.
+    pub fn hashes_that_spare_install(&self, plan: &Path) -> Result<Vec<String>, String> {
+        spare::hashes(self, plan)
     }
 
     /// Whether this run may write: not when the checkout has files that Git does not know.
