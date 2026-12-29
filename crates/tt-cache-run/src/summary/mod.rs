@@ -56,6 +56,9 @@ pub fn summary(folder: &Folder, options: &Options) -> Option<String> {
     if let Ok(seconds) = fs::read_to_string(state.join("pnpm-install.sec")) {
         out.push(format!("  pnpm install (workspace) {seconds}s"));
     }
+    if folder.is_not_installed() {
+        out.push("  pnpm install left out: the cache has every task (TT_CACHE_INSTALL=always installs anyway)".to_owned());
+    }
     // the exceptions of `turboturbo.toml`: the builds read these, and no key has them
     let excluded: Vec<_> = manifest["secretFiles"].as_array().into_iter().flatten().filter_map(|file| file.as_str()).collect();
     if !excluded.is_empty() {

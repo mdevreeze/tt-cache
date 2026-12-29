@@ -28,7 +28,7 @@ pub struct Kept {
     pub stamped: bool,
 }
 
-fn is_ci(vars: &Vars) -> bool {
+pub fn is_ci(vars: &Vars) -> bool {
     CI.iter().any(|name| vars.get(name).is_some_and(|value| !matches!(&*value.trim().to_lowercase(), "" | "0" | "false")))
 }
 

@@ -64,6 +64,10 @@ pub fn run(args: &[&str]) -> Option<ExitCode> {
     };
     let done = |result: Result<(), Error>| result.map(|()| 0);
     let result = match step {
+        // it would fail, or worse: make something else and store it
+        ["run", project, task] if checkout.folder.is_not_installed() => {
+            Err(Error::Fatal(format!("{project} {task}: not in the cache after all, and the JavaScript packages are not installed")))
+        }
         ["run", project, task] => Task::new(project, task).and_then(|task| tt_cache_stage::run_task(&checkout, &task)),
         ["programs", work, shared] => done(tt_cache_stage::take_programs(&checkout, work.as_ref(), shared.as_ref())),
         ["lockfiles", "save", work] => done(tt_cache_stage::save_lockfiles(&checkout, work.as_ref())),

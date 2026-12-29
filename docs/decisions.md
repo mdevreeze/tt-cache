@@ -2,6 +2,19 @@
 
 One entry per decision, newest first. Each entry says what was decided, why, and what it changes. Superseded entries stay, marked as such.
 
+## 2026-12-29 · No `pnpm install` in CI when the cache has every task
+
+Michael asked why trpc stayed slow with a hit for every task. `pnpm install` took 30.0 of the 32.8 s: 2,072 packages for 55 projects, most of them examples, and
+no task needed any. In CI, `tt-cache run` now asks Turborepo for the hashes first and looks for them in the shared cache. When all are there, it leaves the install out.
+No task can run in that state: a program without its packages could fail, or store something wrong. When an entry turns out to be damaged, the packages are
+installed and the tasks run as before, without writing.
+
+The cost: `node_modules` is missing after such a run, so a job whose later steps need it must set `TT_CACHE_INSTALL=always`. Without it, that job fails only when
+everything is in the cache. This default was chosen while the pull request was made, for Michael to review. An install script of an unrelated package that
+writes into a package of the run is not noticed. Installing only the packages of the selected projects was not done: pnpm would hoist others, and no key shows that.
+
+The versions of node and pnpm are now asked once for all packages where nothing chooses another version, not in each folder: 1.3 instead of 5 s for trpc.
+
 ## 2026-12-28 · Documentation and CI settings only count for Rust when the code can read them
 
 With one task for a workspace, a change in a README ran the build and all tests again. On four cores, with every compile in sccache, that took 24 s for the build of

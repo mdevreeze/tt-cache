@@ -10,6 +10,7 @@ use std::{
 use futures_util::{StreamExt, stream};
 use regex::Regex;
 use rustix::system::uname;
+use serde_json::Value;
 use tokio::{sync::Mutex, time::timeout};
 use tt_cache_run::Vars;
 
@@ -21,6 +22,26 @@ pub type Place = (String, PathBuf);
 const ABSENT: &str = "absent";
 const LIMIT: Duration = Duration::from_secs(30);
 const SIDE_BY_SIDE: usize = 8;
+
+/// With these in a folder, node and pnpm can be other versions there and below it. The files are those of pnpm, nvm, fnm, asdf, mise, proto and direnv.
+const CHOOSES: [&str; 14] = [
+    "pnpm-workspace.yaml",
+    ".npmrc",
+    ".nvmrc",
+    ".node-version",
+    ".tool-versions",
+    ".mise.toml",
+    ".mise.local.toml",
+    "mise.toml",
+    "mise.local.toml",
+    ".mise",
+    "mise",
+    ".config/mise",
+    ".prototools",
+    ".envrc",
+];
+/// The same, in `package.json`. The last one is Volta's.
+const CHOOSES_IN_PACKAGE: [&str; 4] = ["packageManager", "devEngines", "engines", "volta"];
 
 static WORKLOAD: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^[a-z0-9-]+ \S+/\S+").expect("a constant"));
 static REVISION: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"Pkg\.Revision\s*=\s*(\S+)").expect("a constant"));
@@ -39,8 +60,18 @@ impl<'a> Tools<'a> {
     }
 
     pub async fn versions(&self, places: BTreeSet<Place>) -> BTreeMap<Place, Versions> {
-        let asked = stream::iter(places).map(async |place| (self.versions_in(&place.0, &place.1).await, place)).buffer_unordered(SIDE_BY_SIDE);
-        let mut found: BTreeMap<_, _> = asked.map(|(versions, place)| (place, versions)).collect().await;
+        // starting pnpm takes a while, and a workspace can have a hundred packages
+        let mut alike = BTreeMap::<_, Vec<_>>::new();
+        for (language, folder) in places {
+            let chosen_in = if language == "js" { chosen_in(&folder) } else { Some(folder.clone()) };
+            alike.entry((language, chosen_in)).or_default().push(folder);
+        }
+        let ask = async |((language, _), folders): ((String, _), Vec<PathBuf>)| (self.versions_in(&language, &folders[0]).await, language, folders);
+        let asked: Vec<_> = stream::iter(alike).map(ask).buffer_unordered(SIDE_BY_SIDE).collect().await;
+        let each = asked
+            .into_iter()
+            .flat_map(|(versions, language, folders)| folders.into_iter().map(move |folder| ((language.clone(), folder), versions.clone())));
+        let mut found: BTreeMap<_, _> = each.collect();
         self.add_dotnet_extras(&mut found).await;
         found
     }
@@ -96,6 +127,20 @@ impl<'a> Tools<'a> {
         let text = |name: &std::ffi::CStr| name.to_string_lossy().into_owned();
         [("system", text(system.sysname())), ("machine", text(system.machine())), ("libc", libc)].map(|(name, value)| (name.to_owned(), value)).into()
     }
+}
+
+/// The nearest folder, from this one upwards, that can choose the versions of node and pnpm. Folders with the same one have the same versions.
+fn chosen_in(folder: &Path) -> Option<PathBuf> {
+    let chooses = |folder: &&Path| {
+        let package = match fs::read_to_string(folder.join("package.json")) {
+            // one that cannot be read may say anything
+            Ok(text) => serde_json::from_str(text.trim_start_matches('\u{feff}'))
+                .map_or(true, |package: Value| CHOOSES_IN_PACKAGE.iter().any(|name| !package[name].is_null())),
+            Err(error) => error.kind() != std::io::ErrorKind::NotFound,
+        };
+        package || CHOOSES.iter().any(|name| folder.join(name).exists())
+    };
+    folder.ancestors().find(chooses).map(Path::to_owned)
 }
 
 fn first_line(text: &str) -> String {
@@ -184,6 +229,28 @@ pub mod tests {
         assert_eq!((versions(4), versions(5)), (versions(3), vec![]));
         let log = fs::read_to_string(tools.path().join("log")).unwrap();
         assert_eq!(log.matches("dotnet workload list").count(), 1, "once for each SDK");
+    }
+
+    #[tokio::test]
+    async fn packages_that_cannot_differ_are_asked_once() {
+        let (tools, checkout) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+        let vars = fake(tools.path());
+        let write = |path: &str, text: &str| {
+            let file = checkout.path().join(path);
+            fs::create_dir_all(file.parent().unwrap()).unwrap();
+            fs::write(file, text).unwrap();
+        };
+        write("package.json", r#"{"packageManager": "pnpm@10.1.0"}"#);
+        ["a", "b", "own/x", "own/y", "volta", "broken"].iter().for_each(|folder| write(&format!("{folder}/package.json"), r#"{"name": "x"}"#));
+        write("own/.nvmrc", "20");
+        write("volta/package.json", r#"{"volta": {"node": "20.0.0"}}"#);
+        write("broken/package.json", "{");
+        let folders = ["", "a", "b", "own/x", "own/y", "volta", "broken"].map(|folder| ("js".to_owned(), checkout.path().join(folder)));
+        let found = Tools::of(&vars).versions(folders.clone().into()).await;
+        let nodes = folders.map(|place| found[&place]["node"].clone());
+        let root = format!("node in {}", checkout.path().file_name().unwrap().to_string_lossy());
+        assert_eq!(nodes, [&*root, &*root, &*root, "node in x", "node in x", "node in volta", "node in broken"]);
+        assert_eq!(fs::read_to_string(tools.path().join("log")).unwrap().matches("pnpm --version").count(), 4);
     }
 
     #[tokio::test]
