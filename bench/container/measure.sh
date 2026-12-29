@@ -1,25 +1,15 @@
 #!/usr/bin/env bash
-# Runs in a fresh container: checks that it is cold, makes the edit, then times each command. Usage: measure.sh <name=command>...
+# Runs in a fresh container: checks that it is cold, takes the commit BENCH_COMMIT, then times each command. Usage: measure.sh <name=command>...
 # The last line of the output is `@@bench <json>`.
 set -uo pipefail
 . /opt/bench/caches.sh
 cd /src
+[ -z "${BENCH_COMMIT:-}" ] || git checkout -q --detach "$BENCH_COMMIT" || exit 92
+unset BENCH_COMMIT
 for d in "${CACHES[@]}"; do
   [ -z "$(ls -A "$d" 2> /dev/null)" ] || { echo "measure: $d is not empty: this container is not cold" >&2; exit 90; }
 done
 [ -z "$(git status --porcelain --ignored)" ] || { echo "measure: the checkout has files that git does not track:" >&2; git status --porcelain --ignored >&2; exit 91; }
-if [ -n "${BENCH_EDIT_FILE:-}" ]; then
-  python3 -I - << 'PY' || exit 92
-import os, pathlib, sys
-f, old, new = (os.environ["BENCH_EDIT_" + k] for k in ("FILE", "FIND", "REPLACE"))
-text = pathlib.Path(f).read_text("utf-8")
-if text.count(old) != 1:
-    sys.exit(f"measure: the text to edit is {text.count(old)} times in {f}, not once")
-pathlib.Path(f).write_text(text.replace(old, new), "utf-8")
-PY
-  git commit -qa --no-verify -m "bench edit"
-fi
-unset BENCH_EDIT_FILE BENCH_EDIT_FIND BENCH_EDIT_REPLACE
 times= rc=0
 # What the build is asked for, by name: ignored files, but none that a tool keeps for itself
 outputs() {

@@ -3,7 +3,7 @@
 
   bench.py list                      the projects
   bench.py check [selection]         only the normal build, once: is a project usable here?
-  bench.py run [selection]           the normal build and tt-cache with an empty cache, a full cache, and a full cache after an edit
+  bench.py run [selection]           the normal build, tt-cache with an empty cache and a full cache, and tt-cache on the project's next commits
   bench.py report [file]             the table of a results file (default: the newest)
 """
 import argparse
@@ -30,7 +30,8 @@ from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
 S3_IMAGE = "versity/versitygw@sha256:6c597c8e9f7aa4ea25ebc1c414349949d1b385a08eac84705e1ec2a876bb8158"
-SCENARIOS = {"baseline": "normal build", "empty": "tt-cache, empty cache", "full": "tt-cache, full cache", "edit": "tt-cache, after an edit"}
+SCENARIOS = {"baseline": "normal build", "empty": "tt-cache, empty cache", "full": "tt-cache, full cache", "commit": "tt-cache, next commits"}
+COMMITS = 5                             # the builds start this many commits before the pinned one, and tt-cache then builds each of them
 MIN_FREE_GB = 20
 LOCK = Path("/tmp/tt-bench.lock")       # one for the machine, whatever --work says
 BUSY = 0.10                             # more than this share of the CPUs in use by something else: the time is not reliable
@@ -106,15 +107,21 @@ class Bench:
 
     # ---------------------------------------------------------------------------------------------- images
     def checkout(self, p):
-        """one commit, without history, kept between runs"""
+        """the pinned commit and the ones just before it, kept between runs"""
         d = self.work / "src" / p["name"]
-        if not d.is_dir() or output("git", "rev-parse", "HEAD", cwd=d) != p["commit"]:
+        if not d.is_dir() or output("git", "rev-parse", "HEAD", cwd=d) != p["commit"] or not self.commits(d):
             shutil.rmtree(d, ignore_errors=True)
             d.mkdir()
             for cmd in (["init", "-q"], ["remote", "add", "origin", f"https://github.com/{p['repo']}"],
-                        ["fetch", "-q", "--depth", "1", "origin", p["commit"]], ["checkout", "-q", "--detach", "FETCH_HEAD"]):
+                        ["fetch", "-q", "--depth", str(COMMITS + 1), "origin", p["commit"]], ["checkout", "-q", "--detach", "FETCH_HEAD"]):
                 subprocess.run(["git", *cmd], cwd=d, check=True)
         return d
+
+    @staticmethod
+    def commits(d):
+        """the last commits of the main branch, oldest first: (id, title). Empty if the checkout does not go back far enough"""
+        log = output("git", "log", "--first-parent", f"-{COMMITS + 1}", "--format=%h %s", cwd=d).splitlines()
+        return [tuple(x.split(" ", 1)) for x in reversed(log[:-1])] if len(log) == COMMITS + 1 else []
 
     def build(self, target, log, src=None, project=None):
         """an image from a build context that has only what it needs"""
@@ -139,7 +146,7 @@ class Bench:
             for k in PROXY:
                 cmd += ["--build-arg", k]
             if project:
-                cmd += ["--build-arg", f"APT={project['apt']}", "--build-arg", f"SETUP={project['setup']}"]
+                cmd += ["--build-arg", f"APT={project['apt']}", "--build-arg", f"SETUP={project['setup']}", "--build-arg", f"COMMITS={COMMITS}"]
                 cmd += ["--build-arg", f"ADOPT={project['adopt']}"] if target == "tt" else []
             with open(log, "w") as f:
                 r = docker(*cmd, str(ctx), check=False, stdout=f, stderr=subprocess.STDOUT)
@@ -170,8 +177,9 @@ class Bench:
         return {f"TT_CACHE_STORAGE_{k}": v for k, v in s.items()}
 
     # ---------------------------------------------------------------------------------------------- one build
-    def measure(self, p, scenario, repeat, image, steps, env):
-        log = self.logs / f"{p['name']}-{scenario}-{repeat}.log"
+    def measure(self, p, scenario, repeat, image, steps, env, commit=None):
+        """commit: (id, title) of a next commit"""
+        log = self.logs / f"{p['name']}-{scenario}-{repeat}{f'-{commit[0]}' if commit else ''}.log"
         name = f"tt-bench-{self.id}"
         if os.geteuid() == 0:                      # else a build that comes later finds more of its files in memory
             subprocess.run(["sync"])
@@ -193,18 +201,19 @@ class Bench:
             res = {"rc": 124, "ms": {}}
         if scenario == "baseline":
             self.expected = self.outputs(log)
-        elif res["rc"] == 0 and self.expected:
+        elif res["rc"] == 0 and self.expected and not commit:       # another commit can have other files
             missing = sorted((self.expected - self.outputs(log)).elements())
             res |= {"outputs": self.expected.total(), "missing": len(missing), "missing_examples": missing[:5]}
-        res = {"project": p["name"], "language": p["language"], "commit": p["commit"], "scenario": scenario, "repeat": repeat, "cpu_in_use_before": busy,
-               "seconds": round(sum(res["ms"].values()) / 1000, 1), **res}
+        res = {"project": p["name"], "language": p["language"], "pinned": p["commit"], "scenario": scenario, "repeat": repeat, "cpu_in_use_before": busy,
+               "seconds": round(sum(res["ms"].values()) / 1000, 1), **({"commit": commit[0], "title": commit[1]} if commit else {}), **res}
         self.record(res)
         hits = f", {res['cached']} of {res['tasks']} tasks from cache" if "tasks" in res else ""
         if res.get("missing"):
             hits += f", {res['missing']} of {res['outputs']} OUTPUT FILES MISSING, such as {res['missing_examples'][0]}"
         if busy > BUSY:
             hits += f", NOISY: something else used {busy:.0%} of the CPUs"
-        print(f"  {SCENARIOS[scenario]:<26}{res['seconds']:>8.1f} s{hits}{'' if res['rc'] == 0 else f'   FAILED ({res['rc']}), see {log}'}", flush=True)
+        what = f"  {commit[0]} {commit[1]}"[:58] if commit else SCENARIOS[scenario]
+        print(f"  {what:<60}{res['seconds']:>8.1f} s{hits}{'' if res['rc'] == 0 else f'   FAILED ({res['rc']}), see {log}'}", flush=True)
         return res["rc"] == 0
 
     @staticmethod
@@ -246,10 +255,9 @@ class Bench:
                 storage = self.new_bucket(f"{p['name']}-{self.id}-{n}")
                 if not self.measure(p, "empty", n, images[1], tt, {**storage, "TT_CACHE_WRITE": "1"}):
                     return False
-                storage = {k: v for k, v in storage.items() if not k.startswith("TT_CACHE_STORAGE_KEY_")}     # from here on only the read key
-                ok &= self.measure(p, "full", n, images[1], tt, storage)
-                edit = {f"BENCH_EDIT_{k.upper()}": v for k, v in p["edit"].items()}
-                ok &= self.measure(p, "edit", n, images[1], tt, {**storage, **edit})
+                ok &= self.measure(p, "full", n, images[1], tt, {k: v for k, v in storage.items() if not k.startswith("TT_CACHE_STORAGE_KEY_")})     # only the read key
+                for i, commit in enumerate(self.commits(src), 1):
+                    ok &= self.measure(p, "commit", n, images[1], tt, {**storage, "TT_CACHE_WRITE": "1", "BENCH_COMMIT": f"bench-{COMMITS - i}"}, commit)
             return ok
         finally:
             if images and not self.args.keep_images:
@@ -297,9 +305,11 @@ def report(path):
     lines = [f"tt-cache `{(machine['tt_cache'] or 'not used')[:10]}`, {machine['cpus']} CPUs, {machine['memory_gb']} GB, "
              + ("shared cache on the same machine" if machine["storage"] == "local" else "shared cache in a real bucket")
              + ". Seconds, median of the successful builds; the percentage is the time compared with the normal build. "
+             f"Next commits: the mean of the {COMMITS} commits that came next in the project, hits of all of them. "
              "Files missing: the normal build leaves them, tt-cache does not, so that time does not count. "
              "Noisy: something else was using the CPUs when the build started.", "",
              "| Project | Language | " + " | ".join(SCENARIOS.values()) + " |", "| --- | --- |" + " ---: |" * len(SCENARIOS)]
+    each = []
     for name in dict.fromkeys(r["project"] for r in rows if "project" in r):
         mine = [r for r in rows if r.get("project") == name]
         cells, base = [], None
@@ -309,15 +319,25 @@ def report(path):
             if not good:
                 cells.append("failed" if here else "–")
                 continue
-            sec = statistics.median(good)
+            sec = statistics.mean(good) if s == "commit" else statistics.median(good)
             base = sec if s == "baseline" else base
             cell = f"{sec:.1f}" if s == "baseline" else f"{sec:.1f} ({sec / base:.0%})"
             hit = here[-1]
+            if s == "commit":                      # a commit without numbers failed
+                hit = {k: sum(r.get(k, 0) for r in here) for k in ("cached", "tasks")}
             cells.append(cell + (f", {hit['cached']}/{hit['tasks']} hits" if s != "baseline" and "tasks" in hit else "")
                          + (f", {len(here) - len(good)} failed" if len(good) < len(here) else "")
                          + (f", **{hit['missing']}/{hit['outputs']} files missing**" if hit.get("missing") else "")
                          + (f", **{noisy} noisy**" if (noisy := sum(r["cpu_in_use_before"] > BUSY for r in here)) else ""))
         lines.append(f"| {name} | {mine[0]['language']} | " + " | ".join(cells) + " |")
+        for c in dict.fromkeys(r["commit"] for r in mine if r["scenario"] == "commit"):
+            here = [r for r in mine if r.get("commit") == c]
+            good = [r["seconds"] for r in here if r["rc"] == 0]
+            title = here[0]["title"].replace("|", "\\|").replace("<", "&lt;")
+            time_ = f"{statistics.median(good):.1f}" + (f" ({statistics.median(good) / base:.0%})" if base else "") if good else "failed"
+            each.append(f"| {name} | {c} {title} | {time_} | {here[-1].get('cached', 0)}/{here[-1].get('tasks', 0)} |")
+    if each:
+        lines += ["", "| Project | Next commit | tt-cache | From cache |", "| --- | --- | ---: | ---: |", *each]
     return "\n".join(lines) + "\n"
 
 

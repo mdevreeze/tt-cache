@@ -15,14 +15,17 @@ Results, the output of every build and `report.md` are in `~/.local/share/tt-ben
 
 ## What is measured
 
-Each round of a project has four builds, one after the other:
+Each round of a project has nine builds, one after the other. The first three build the project as it was five commits before the pinned one:
 
 | Build | What it does |
 | --- | --- |
 | normal build | the project's own commands (`fetch`, then `build`) |
 | empty cache | `tt-cache run` in the role of trusted CI, writing to an empty shared cache: what tt-cache costs |
 | full cache | the same commit again, only reading: the best case |
-| after an edit | one changed line in one source file, only reading: the everyday case |
+| next commits | the five commits that came next in the project itself, each on top of the cache of the ones before, as CI on the main branch: the everyday case |
+
+Real commits are a mix: some change code that everything depends on, some one package, some only documentation. The report has the mean of the five, and a
+second table with each commit. The normal build is measured once, not for each commit.
 
 With a full cache tt-cache leaves out `pnpm install` ([why](../docs/reference.md#contract)), so the npm projects have their outputs then, but no `node_modules` and no files
 of install scripts. Files that `fetch` makes do not count as outputs of the normal build.
@@ -36,8 +39,8 @@ Python projects run their tests, because building pure Python is a copy. The oth
 - **Downloads count** on both sides. Toolchains do not: they are in the image.
 - **One build at a time.** A second `bench.py` on the machine refuses to start. Before each build the runner waits until the CPUs are quiet, up to two
   minutes. If something else still uses more than 10%, the table marks the build as noisy. It cannot see work that starts during a build: leave the machine alone.
-- **Same environment.** All four builds see the same variables, as in CI. As root, the runner also empties the kernel's file cache before each build.
-- **Missing files are reported.** A cached run that does not deliver the files of the normal build says so in the table. Its time does not count.
+- **Same environment.** All builds see the same variables, as in CI. As root, the runner also empties the kernel's file cache before each build.
+- **Missing files are reported.** A cached run that does not deliver the files of the normal build says so in the table. Its time does not count. The next commits are not checked: they can have other files.
 - **Pinned.** Projects are pinned by commit, and each result names the tt-cache commit. `--ref` measures another one; only committed files count.
 
 The shared cache is an S3 server ([versitygw](https://github.com/versity/versitygw)) on the same machine, so reading is faster than from a real bucket.
