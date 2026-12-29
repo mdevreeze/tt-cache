@@ -687,7 +687,7 @@ check "  left out" left_out; check "  no packages" test ! -e "$w/js2/node_module
 fresh js3; job js3 js3 TT_CACHE_WRITE=1 "$KEY=$RW"
 check "the same for a run that may write: it writes nothing" test "$rc" = 0 -a "$(turbo_puts)" = 0; check "  left out" left_out
 fresh js4; job js4 js4 TT_CACHE_INSTALL=always; check "TT_CACHE_INSTALL=always" installed
-fresh js5; job js5 js5 TF_BUILD=; check "a developer gets the packages" installed
+fresh js5; job js5 js5 TF_BUILD= CI=; check "a developer gets the packages" installed
 echo damaged > "$w/damaged"; plant "turbo/$v" "$w/damaged"
 fresh js6; job js6 js6 TT_CACHE_WRITE=1 "$KEY=$RW"
 check "a damaged entry: installed after all, and built" bash -c 'test "$2" = 0 && grep -q "installing the JavaScript packages now" <<<"$1" && grep -Eq "MISS js-a#build" <<<"$1"' _ "$out" "$rc"

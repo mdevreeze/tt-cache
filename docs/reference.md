@@ -19,8 +19,8 @@ What tt-cache promises, the settings that need explaining, and what it does not 
   `package.json` (entries and `files`) and the `outDir` of TypeScript. The message names the files; list them with `outputs` (below).
 - **Only a clean checkout writes to the shared cache.** Files that the repository's own install scripts make are allowed: their content is in the key of the
   project that they are in, or of every project. So is the folder of Git's hooks, which is in no key.
-- **In CI, no `pnpm install` when the shared cache has every task of the run.** Nothing is built then. The log and the summary say so, and `node_modules` is
-  missing: set `TT_CACHE_INSTALL=always` in a job whose later steps need it. The install still runs when a task is not cached, when an entry turns out to be damaged,
+- **In CI, no `pnpm install` when the shared cache has every task of the run.** Nothing is built then. The log and the summary say so, and `node_modules` and
+  what install scripts make are missing: set `TT_CACHE_INSTALL=always` in a job whose later steps need it. The install still runs when a task is not cached, when an entry turns out to be damaged,
   or when a package that the tasks need, or the root, has an install script of its own (other than one for Git hooks): its files are in the keys. An install script
   of any other package does not count. A run outside CI always installs.
 - **One run at a time per checkout.** `gen`, `run` and `verify` wait for each other.

@@ -247,9 +247,10 @@ impl Run<'_> {
         let Some((storage, _)) = Job::open(&env).and_then(|job| remote::open(&env, &job).ok()) else {
             return Ok(false);
         };
-        self.fingerprints_are_ready().await?;
+        // next to the fingerprints: both take a while, and the install waits for them
         let decisions = Decisions::of(self.folder.checkout(), self.vars.clone()).quietly();
         let decided = tokio::task::spawn_blocking(move || decisions.find_uncached().and_then(|()| decisions.may_write()));
+        self.fingerprints_are_ready().await?;
         if !matches!(decided.await, Ok(Ok(_))) || !self.turbo.plan(&self.vars, SPARE_LIMIT).await {
             return Ok(false);
         }
