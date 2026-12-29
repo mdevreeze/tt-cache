@@ -4,7 +4,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use tt_cache_plan::{
     files::{is_below, join},
-    nuget_checksum,
+    from_registry, nuget_checksum,
 };
 use tt_cache_stage::hash;
 
@@ -71,6 +71,10 @@ pub fn sources(repository: &Repository, watched: &Watched) -> BTreeMap<String, S
             nuget_checksum(&repository.root, std::slice::from_ref(path))[..16].to_owned()
         } else if is_read {
             checksum(path)
+        } else if path == "pnpm-lock.yaml" {
+            // which packages of the workspace are used in a released version. An update of versions alone changes no graph
+            let released = std::fs::read_to_string(repository.path(path)).ok().and_then(|text| from_registry(&text));
+            released.map_or_else(|| "present".to_owned(), |released| short_hash(&format!("{released:?}"), 16))
         } else if LOCKFILES.contains(&name) {
             "present".to_owned()
         } else {

@@ -28,6 +28,7 @@ use std::path::{Path, PathBuf};
 
 pub use fingerprints::write as write_fingerprints;
 pub use includes::SOURCES;
+pub use lockfile::from_registry;
 pub use manifest::{Manifest, Project};
 pub use nuget::checksum as nuget_checksum;
 pub use secrets::{has_secret, is_secret, why_not_public};

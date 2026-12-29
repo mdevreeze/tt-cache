@@ -153,3 +153,39 @@ async fn a_byte_order_mark() {
     assert!(projects[0].tasks.values().all(|task| task.steps.last().unwrap() == "false"), "no lockfile");
     assert_eq!(findings.warnings.len(), 1);
 }
+
+#[tokio::test]
+async fn a_released_version_of_a_package_in_the_workspace() {
+    let lockfile = |version: &str| {
+        format!(
+            "lockfileVersion: '9.0'\n\nimporters:\n\n  p/a: {{}}\n\n  p/b:\n    devDependencies:\n      a:\n        specifier: ^1.0.0\n        \
+             version: {version}\n\npackages:\n\n  a@1.0.0: {{}}\n\nsnapshots:\n\n  a@1.0.0: {{}}\n"
+        )
+    };
+    let package = |name: &str, needs: Value| json!({ "name": name, "scripts": { "build": "x", "test": "x" }, "devDependencies": needs });
+    let sample = sample(&[("p/a", package("a", json!({}))), ("p/b", package("b", json!({ "a": "^1.0.0" })))], &[]);
+    let rendered = async |version: &str| {
+        sample.write("pnpm-lock.yaml", &lockfile(version));
+        let (repository, (mut projects, mut findings)) = (sample.repository(), projects(&sample).await);
+        crate::graph::find_restores(&mut projects);
+        let facts = crate::render::Facts {
+            secret_files: Vec::new(),
+            public_env: Vec::new(),
+            filters: BTreeMap::new(),
+            package_manager: "pnpm@10.1.0".to_owned(),
+        };
+        let files = crate::render::render(&repository, &projects, &facts, &mut findings);
+        let read = |name: &str| serde_json::from_str::<Value>(&files[name]).unwrap();
+        (read("turbo.json")["tasks"].clone(), read("manifest.json"))
+    };
+    let reads_a = |task: &Value| task["inputs"].as_array().unwrap().contains(&json!("$TURBO_ROOT$/../p/a/**"));
+    let (linked, with_link) = rendered("link:../a").await;
+    let (released, with_release) = rendered("1.0.0").await;
+    let [build, test] = ["@tt-cache/js-b#build", "@tt-cache/js-b#test"];
+    assert_eq!((&linked[build]["dependsOn"], reads_a(&linked[build])), (&json!(["^build"]), false));
+    assert_eq!((&released[build]["dependsOn"], reads_a(&released[build])), (&json!([]), true));
+    assert_eq!(released[test], linked[test], "a test can read the sources of the other package");
+    let restores = |manifest: &Value| manifest["projects"]["js-b"]["restores"].clone();
+    assert_eq!((&restores(&with_link)["build"], &restores(&with_release)["build"]), (&json!([["js-a", "build"]]), &Value::Null));
+    assert_ne!(with_link["graph"]["pnpm-lock.yaml"], with_release["graph"]["pnpm-lock.yaml"], "the graph is out of date");
+}

@@ -50,6 +50,15 @@ pub fn of(project: &Project, repository: &Repository, findings: &mut Findings) -
     inputs
 }
 
+/// The sources of a project alone, for the key of another one.
+pub fn sources(project: &Project) -> Vec<String> {
+    let outputs: Vec<_> = project.tasks.values().flat_map(|task| &task.outputs).map(String::as_str).collect();
+    let excludes: Vec<_> = project.excludes.iter().map(String::as_str).collect();
+    let mut inputs = tree(&project.dir, &excludes, None, &outputs);
+    inputs.extend(project.secret_files.iter().map(|file| without(file)));
+    inputs
+}
+
 pub fn reference(path: &str) -> String {
     if path.is_empty() { "$TURBO_ROOT$/..".to_owned() } else { format!("$TURBO_ROOT$/../{path}") }
 }

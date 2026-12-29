@@ -48,6 +48,8 @@ pub struct Project {
     pub slug: String,
     /// The projects that its own tool builds it with.
     pub deps: BTreeSet<Key>,
+    /// Those of `deps` of which it uses a released version, not the one in the checkout. Its build does not wait for them.
+    pub released: BTreeSet<Key>,
     pub tasks: BTreeMap<String, Task>,
     /// For each task the tasks of other projects whose outputs it also reads.
     pub links: BTreeMap<String, Vec<Link>>,
@@ -119,6 +121,7 @@ impl Project {
             ident: ident.to_owned(),
             slug: slug(&format!("{}-{hint}", lang.id())),
             deps: BTreeSet::new(),
+            released: BTreeSet::new(),
             tasks: BTreeMap::new(),
             links: BTreeMap::new(),
             shared_inputs: Vec::new(),

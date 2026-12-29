@@ -37,7 +37,7 @@
       ],
       "test": [
         "export UV_PROJECT_ENVIRONMENT=\"$W/venv\"",
-        "export PYTHONDONTWRITEBYTECODE=1",
+        "export PYTHONPYCACHEPREFIX=\"$W/pycache\"",
         "uv run --locked pytest -q -p no:cacheprovider"
       ]
     }

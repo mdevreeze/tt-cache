@@ -45,8 +45,10 @@ pub fn render(repository: &Repository, projects: &[Project], facts: &Facts, find
     });
     files.insert("package.json".to_owned(), pretty(&root));
     let packages: BTreeMap<_, _> = projects.iter().map(|project| (project.key(), project)).collect();
-    let mut tasks: Map<_, _> =
-        ["build", "bundle", "test", "lint"].iter().map(|task| ((*task).to_owned(), json!({ "dependsOn": before(task), "outputs": [] }))).collect();
+    let mut tasks: Map<_, _> = ["build", "bundle", "test", "lint"]
+        .iter()
+        .map(|task| ((*task).to_owned(), json!({ "dependsOn": graph::usually_before(task), "outputs": [] })))
+        .collect();
     for project in projects {
         files.insert(format!("pkgs/{}/package.json", project.slug), pretty(&wrapper(project, &packages)));
         let mut inputs = inputs::of(project, repository, findings);
@@ -54,8 +56,23 @@ pub fn render(repository: &Repository, projects: &[Project], facts: &Facts, find
         for (name, task) in &project.tasks {
             let links = project.links.get(name).into_iter().flatten();
             let links = links.filter_map(|link| Some(format!("{}#{}", packages.get(&link.project)?.package(), link.task)));
+            // a build does not wait for a project of which it uses a released version, but it could read that: the key has the sources instead
+            let waits_less = !project.released.is_empty() && graph::waits_less(name);
+            let mut inputs = inputs.clone();
+            if waits_less {
+                let first: BTreeSet<_> = graph::built_before(project, name, projects).into_iter().map(Project::key).collect();
+                let others = graph::closure(project, projects).into_iter().filter(|other| !first.contains(&other.key()));
+                inputs.extend(others.flat_map(inputs::sources));
+            }
+            let before = graph::before(project, name).iter().flat_map(|task| match task.strip_prefix('^') {
+                Some(task) if waits_less => {
+                    let direct = project.deps.difference(&project.released).filter_map(|key| packages.get(key));
+                    direct.map(|other| format!("{}#{task}", other.package())).collect()
+                }
+                _ => vec![(*task).to_owned()],
+            });
             let mut entry = json!({
-                "dependsOn": before(name).iter().map(|task| (*task).to_owned()).chain(links).collect::<Vec<_>>(),
+                "dependsOn": before.chain(links).collect::<Vec<_>>(),
                 "inputs": inputs,
                 "outputs": [format!("out/{name}/**")],
                 "env": variables(project.lang),
@@ -77,15 +94,6 @@ pub fn render(repository: &Repository, projects: &[Project], facts: &Facts, find
     files.insert("turbo.json".to_owned(), pretty(&turbo));
     files.insert(crate::MANIFEST.to_owned(), pretty(&manifest(repository, projects, &packages, facts, findings)));
     files
-}
-
-/// `^` is the task of the projects that this one needs.
-fn before(task: &str) -> &'static [&'static str] {
-    match task {
-        "build" => &["^build"],
-        "bundle" | "test" => &["^build", "build"],
-        _ => &[],
-    }
 }
 
 /// The key also covers how the task runs, and what `tt-cache run` finds out just before.
