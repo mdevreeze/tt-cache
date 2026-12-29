@@ -2,7 +2,10 @@
 
 use std::{collections::BTreeSet, sync::LazyLock};
 
-use tt_cache_plan::files::{is_below, join};
+use tt_cache_plan::{
+    files::{is_below, join},
+    unread_patterns,
+};
 use tt_cache_stage::policy::Policy;
 
 use crate::{
@@ -40,6 +43,10 @@ pub fn of(project: &Project, repository: &Repository, findings: &mut Findings) -
             inputs.push(reference(shared));
         }
     }
+    if project.lang == Lang::Rust {
+        inputs.extend(unread_patterns(project.folders()).map(|pattern| without(&pattern)));
+    }
+    inputs.extend(project.unread.iter().map(|pattern| without(pattern)));
     inputs
 }
 

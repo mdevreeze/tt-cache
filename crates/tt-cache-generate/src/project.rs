@@ -56,6 +56,8 @@ pub struct Project {
     /// Files outside the folder, or `folder/**`.
     pub shared_inputs: Vec<String>,
     pub excludes: Vec<String>,
+    /// Patterns of files that no task reads, from an override.
+    pub unread: Vec<String>,
     /// The folders with its sources, when that is not the whole folder: of the projects in a solution or a Cargo workspace.
     pub dirs: Vec<String>,
     pub uv_lock: Option<String>,
@@ -124,6 +126,7 @@ impl Project {
             links: BTreeMap::new(),
             shared_inputs: Vec::new(),
             excludes: lang.excludes().iter().chain(&[".tt-cache"]).map(|name| (*name).to_owned()).collect(),
+            unread: Vec::new(),
             dirs: Vec::new(),
             uv_lock: None,
             dotnet: None,

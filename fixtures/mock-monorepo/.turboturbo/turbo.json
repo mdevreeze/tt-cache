@@ -767,9 +767,22 @@
         "!$TURBO_ROOT$/../rust/target/debug/mock-cli",
         "$TURBO_ROOT$/../rust/Cargo.lock",
         "$TURBO_ROOT$/../rust/Cargo.toml",
+        "!$TURBO_ROOT$/../rust/cli/*.md",
+        "!$TURBO_ROOT$/../rust/cli/.github/**",
+        "!$TURBO_ROOT$/../rust/cli/.gitlab/**",
+        "!$TURBO_ROOT$/../rust/cli/.circleci/**",
+        "!$TURBO_ROOT$/../rust/cli/.vscode/**",
+        "!$TURBO_ROOT$/../rust/cli/.idea/**",
+        "!$TURBO_ROOT$/../rust/core/*.md",
+        "!$TURBO_ROOT$/../rust/core/.github/**",
+        "!$TURBO_ROOT$/../rust/core/.gitlab/**",
+        "!$TURBO_ROOT$/../rust/core/.circleci/**",
+        "!$TURBO_ROOT$/../rust/core/.vscode/**",
+        "!$TURBO_ROOT$/../rust/core/.idea/**",
         "package.json",
         "$TURBO_ROOT$/state/fp/rust-rust.json",
-        "$TURBO_ROOT$/state/installed/rust-rust.json"
+        "$TURBO_ROOT$/state/installed/rust-rust.json",
+        "$TURBO_ROOT$/state/named/rust-rust.json"
       ],
       "outputs": [
         "out/build/**"
@@ -836,9 +849,22 @@
         "!$TURBO_ROOT$/../rust/target/debug/mock-cli",
         "$TURBO_ROOT$/../rust/Cargo.lock",
         "$TURBO_ROOT$/../rust/Cargo.toml",
+        "!$TURBO_ROOT$/../rust/cli/*.md",
+        "!$TURBO_ROOT$/../rust/cli/.github/**",
+        "!$TURBO_ROOT$/../rust/cli/.gitlab/**",
+        "!$TURBO_ROOT$/../rust/cli/.circleci/**",
+        "!$TURBO_ROOT$/../rust/cli/.vscode/**",
+        "!$TURBO_ROOT$/../rust/cli/.idea/**",
+        "!$TURBO_ROOT$/../rust/core/*.md",
+        "!$TURBO_ROOT$/../rust/core/.github/**",
+        "!$TURBO_ROOT$/../rust/core/.gitlab/**",
+        "!$TURBO_ROOT$/../rust/core/.circleci/**",
+        "!$TURBO_ROOT$/../rust/core/.vscode/**",
+        "!$TURBO_ROOT$/../rust/core/.idea/**",
         "package.json",
         "$TURBO_ROOT$/state/fp/rust-rust.json",
-        "$TURBO_ROOT$/state/installed/rust-rust.json"
+        "$TURBO_ROOT$/state/installed/rust-rust.json",
+        "$TURBO_ROOT$/state/named/rust-rust.json"
       ],
       "outputs": [
         "out/test/**"

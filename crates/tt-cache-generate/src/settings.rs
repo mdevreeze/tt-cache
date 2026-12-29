@@ -69,6 +69,9 @@ pub struct Override {
     /// What the build script of a JavaScript package writes, relative to the package, instead of what tt-cache finds.
     #[serde(default)]
     pub outputs: Vec<String>,
+    /// Files of a Rust project that neither its build nor its tests read, relative to its folder.
+    #[serde(default)]
+    pub unread: Vec<String>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -129,8 +132,12 @@ impl Settings {
             *folder = path;
         }
         for one in &settings.overrides {
-            if one.secrets.is_none() && one.outputs.is_empty() || one.outputs.iter().any(String::is_empty) {
-                return Err(format!("{FILE}: the override of {:?} needs `secrets = \"exclude\"` or a list of `outputs`", one.project));
+            let mut patterns = one.outputs.iter().chain(&one.unread).peekable();
+            if one.secrets.is_none() && patterns.peek().is_none() || patterns.any(String::is_empty) {
+                return Err(format!(
+                    "{FILE}: the override of {:?} needs `secrets = \"exclude\"` or a list of `outputs` or `unread` files",
+                    one.project
+                ));
             }
         }
         if let Some(env) = settings.public_env.iter().find(|env| env.reason.trim().is_empty()) {
@@ -186,6 +193,7 @@ mod tests {
             ("sulution = 1", "unknown field `sulution`"),
             ("[[link]]\nproducer = \"a\"", "missing field `consumer`"),
             ("[[override]]\nproject = \"a\"", "needs `secrets"),
+            ("[[override]]\nproject = \"a\"\nunread = [\"\"]", "or `unread`"),
             ("[[override]]\nproject = \"a\"\nsecrets = \"keep\"", "unknown variant `keep`"),
             ("[[override]]\nproject = \"a\"\nunlocked = \"cache\"", "unknown field `unlocked`"),
             ("[[public_env]]\nfile = \".env\"\nreason = \" \"", "needs a reason"),
