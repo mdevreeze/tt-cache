@@ -1,7 +1,8 @@
 //! `tt-cache run`: starts the caches, restores the package stores, runs Turborepo, checks the outputs and prints the summary.
 //!
 //! The order matters. Nothing may be read from or written to a cache before the last install step has run and the checks after it have decided
-//! which tasks are cached and whether this run may write. Only a service that cannot write starts earlier, to save time.
+//! which tasks are cached and whether this run may write. Only a service that cannot write starts earlier, to save time. The install is left out when the
+//! cache has every task: then nothing is built, and nothing written.
 
 use std::{
     fs::{self, File},
@@ -11,20 +12,24 @@ use std::{
     time::{Duration, Instant},
 };
 
+use futures_util::{StreamExt, stream};
 use tokio::{
     process::{Child, Command},
     signal::unix::{SignalKind, signal},
     task::JoinHandle,
+    time::timeout,
 };
 use tt_cache_generate::Generator;
+use tt_cache_model::{ObjectName, TurboHash};
 use tt_cache_plan::Decisions;
 use tt_cache_run::{Folder, Turbo, Vars};
 use tt_cache_stage::{Checkout, Error};
+use tt_cache_storage::Storage;
 
 use crate::{
     env::Env,
-    job::now,
-    sccache,
+    job::{Job, now},
+    remote, sccache,
     service::{self, Started},
     stage,
     stop::within,
@@ -43,6 +48,8 @@ const OF_THE_SERVICE: [&str; 7] = [
 ];
 /// The exit code of the output check when `invalid.txt` lists tasks to build again, one per line, what others need first.
 const INVALID: u8 = 3;
+/// For each step of finding out whether the install can be left out.
+const SPARE_LIMIT: Duration = Duration::from_secs(8);
 /// For a plan of all tasks, when nothing else limits it.
 const PLAN_LIMIT: Duration = Duration::from_secs(120);
 
@@ -216,11 +223,53 @@ impl Run<'_> {
         let (home, folder, vars) = (self.home.to_owned(), Folder::of(self.folder.checkout()), self.vars.clone());
         self.fingerprints = Some(tokio::spawn(async move { tt_cache_plan::write_fingerprints(&home, &folder, &vars).await }));
 
-        self.folder.mark("tt-cache: js install");
-        if self.folder.checkout().join("pnpm-lock.yaml").is_file() {
-            self.install_packages().await?;
+        if !self.folder.checkout().join("pnpm-lock.yaml").is_file() {
+            return Ok(());
         }
-        Ok(())
+        self.folder.mark("tt-cache: is the js install needed");
+        if self.can_leave_out_install().await? {
+            eprintln!("tt-cache: the cache has every task: pnpm install left out (TT_CACHE_INSTALL=always installs anyway)");
+            // nothing is built, so there is nothing to write
+            self.vars.set("TT_CACHE_WRITE", "0");
+            return self.folder.set_not_installed(true).map_err(|e| Failed(1, format!("cannot write the state of the run: {e}")));
+        }
+        self.folder.mark("tt-cache: js install");
+        self.install_packages().await
+    }
+
+    /// In CI, a run whose tasks are all in the shared cache builds nothing, so it needs no packages. This only looks which entries there are, and what is
+    /// decided here is decided again later.
+    async fn can_leave_out_install(&mut self) -> Result<bool, Failed> {
+        if self.local_only || !Decisions::of(self.folder.checkout(), self.vars.clone()).may_spare_install() {
+            return Ok(false);
+        }
+        let env = self.env();
+        let Some((storage, _)) = Job::open(&env).and_then(|job| remote::open(&env, &job).ok()) else {
+            return Ok(false);
+        };
+        self.fingerprints_are_ready().await?;
+        let decisions = Decisions::of(self.folder.checkout(), self.vars.clone()).quietly();
+        let decided = tokio::task::spawn_blocking(move || decisions.find_uncached().and_then(|()| decisions.may_write()));
+        if !matches!(decided.await, Ok(Ok(_))) || !self.turbo.plan(&self.vars, SPARE_LIMIT).await {
+            return Ok(false);
+        }
+        let plan = self.turbo.plan_file();
+        let found = match self.plan(move |decisions| Ok(decisions.hashes_that_spare_install(&plan))).await.and_then(|hashes| hashes) {
+            Ok(hashes) => timeout(SPARE_LIMIT, has_all(&storage, &hashes)).await == Ok(true),
+            Err(why) => {
+                eprintln!("tt-cache: pnpm install is needed: {why}");
+                false
+            }
+        };
+        Ok(found)
+    }
+
+    /// The cache did not have every task after all: an entry can be damaged, or gone since. Nothing was built yet.
+    async fn install_after_all(&mut self) -> Result<(), Failed> {
+        eprintln!("tt-cache: not every task came from the cache: installing the JavaScript packages now");
+        self.folder.set_not_installed(false).map_err(|e| Failed(1, format!("cannot write the state of the run: {e}")))?;
+        self.install_packages().await?;
+        self.decide().await
     }
 
     /// Never changes the lockfile.
@@ -245,6 +294,8 @@ impl Run<'_> {
         }
         note(tt_cache_stage::after_install).await;
         self.plan(Decisions::after_install).await.map_err(|why| Failed(2, why))?;
+        // what the install scripts made is in the keys
+        let _ = fs::remove_file(self.turbo.plan_file());
         let _ = fs::write(self.folder.state().join("pnpm-install.sec"), format!("{:.2}", start.elapsed().as_secs_f64()));
         Ok(())
     }
@@ -354,7 +405,11 @@ impl Run<'_> {
         self.folder.clear_reports().map_err(|e| Failed(1, format!("cannot clear the reports of Turborepo: {e}")))?;
         self.note_cache_mode("cache-mode-start");
         self.folder.mark("tt-cache: turbo run");
-        let (mut code, refused) = self.pass().await?;
+        let (mut code, mut refused) = self.pass().await?;
+        if code != 0 && self.folder.is_not_installed() {
+            self.install_after_all().await?;
+            (code, refused) = self.pass().await?;
+        }
         self.folder.mark("tt-cache: artifact check");
         if refused && self.turbo.plan(&self.vars, PLAN_LIMIT).await {
             let plan = self.turbo.plan_file();
@@ -364,6 +419,9 @@ impl Run<'_> {
         }
         let mut check = self.check_outputs().await;
         if check == INVALID {
+            if self.folder.is_not_installed() {
+                self.install_after_all().await?;
+            }
             eprintln!("tt-cache: rebuilding invalid artifact(s) once with --force (prerequisites first)");
             for id in fs::read_to_string(self.folder.state().join("invalid.txt")).unwrap_or_default().lines() {
                 self.turbo.rebuild(&self.vars, id).await;
@@ -483,6 +541,15 @@ impl Run<'_> {
             service::stop(&self.env().with("TT_CACHE_SIDECAR_LOG", self.folder.state().join("turbo-server-errors.log").display()));
         }
     }
+}
+
+/// Stops at the first one that is not there.
+async fn has_all(storage: &Storage, hashes: &[String]) -> bool {
+    let has = async |hash: &String| match TurboHash::parse(hash) {
+        Ok(hash) => matches!(storage.head(&ObjectName::turbo(&hash)).await, Ok(Some(_))),
+        Err(_) => false,
+    };
+    stream::iter(hashes).map(has).buffer_unordered(16).all(async |found| found).await
 }
 
 fn refusal_check_failed(why: String) -> Failed {

@@ -16,7 +16,7 @@ pub struct Folder {
 }
 
 /// What one run leaves for its own later steps and for the summary. A later run must not see it.
-const OF_ONE_RUN: [&str; 10] = [
+const OF_ONE_RUN: [&str; 12] = [
     "refused",
     "recalled.json",
     "clean.json",
@@ -27,7 +27,11 @@ const OF_ONE_RUN: [&str; 10] = [
     "sccache-stats.json",
     "dncache",
     "dry.json",
+    "pnpm-install.sec",
+    NOT_INSTALLED,
 ];
+/// There while the JavaScript packages are not installed, because the cache has every task.
+pub const NOT_INSTALLED: &str = "not-installed";
 
 impl Folder {
     pub fn of(checkout: &Path) -> Self {
@@ -55,6 +59,16 @@ impl Folder {
 
     pub fn timings(&self) -> PathBuf {
         self.state().join("timings")
+    }
+
+    /// No task may run now: the JavaScript packages are not installed.
+    pub fn is_not_installed(&self) -> bool {
+        self.state().join(NOT_INSTALLED).is_file()
+    }
+
+    pub fn set_not_installed(&self, missing: bool) -> io::Result<()> {
+        let file = self.state().join(NOT_INSTALLED);
+        if missing { fs::write(file, "") } else { remove(&file) }
     }
 
     pub fn is_generated(&self) -> bool {

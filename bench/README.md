@@ -24,6 +24,8 @@ Each round of a project has four builds, one after the other:
 | full cache | the same commit again, only reading: the best case |
 | after an edit | one changed line in one source file, only reading: the everyday case |
 
+With a full cache tt-cache leaves out `pnpm install` ([why](../docs/reference.md#contract)), so the npm projects have their outputs then, but no `node_modules`.
+
 Python projects run their tests, because building pure Python is a copy. The others build.
 
 ## Why the numbers can be trusted

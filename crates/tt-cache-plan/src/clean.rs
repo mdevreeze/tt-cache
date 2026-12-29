@@ -49,15 +49,15 @@ pub fn check(decisions: &Decisions) -> Result<bool, String> {
         Some(_) => format!("{} untracked / git-ignored file(s) outside the declared outputs: {}{more}", files.len(), paths.join(", ")),
     };
     if wanted {
-        eprintln!(
+        decisions.say(&format!(
             "tt-cache: cache WRITES DISABLED for this run (reads stay on): the checkout is not clean: {what}. Keys only cover git-visible files, so only a \
              clean checkout may write the shared cache."
-        );
+        ));
     } else {
-        eprintln!(
+        decisions.say(&format!(
             "tt-cache: warning: the checkout is not clean ({what}); a build that reads such a file may differ from what its key says. CI would not write \
              the cache from this tree."
-        );
+        ));
     }
     Ok(!wanted)
 }

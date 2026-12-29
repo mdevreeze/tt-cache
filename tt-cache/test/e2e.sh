@@ -671,6 +671,28 @@ job reader run4 TT_CACHE_STORAGE_URL=http://127.0.0.1:1/cache
 check "storage that is down: the run goes on with the local cache" bash -c 'test "$2" = 0 && grep -q "remote reads OFF" <<<"$1" && grep -Eq "HIT  rust-a#build +local" <<<"$1"' _ "$out" "$rc"
 job reader run5 TT_CACHE_OFF=1
 check "TT_CACHE_OFF=1: no caches but the local one" bash -c 'test "$2" = 0 && grep -q "remote reads off (TT_CACHE_OFF=1" <<<"$1" && ! grep -q cache/ "$3"' _ "$out" "$rc" "$MOCK_LOG"
+# a JavaScript package: in CI, a run that finds every task in the cache does not install the packages
+mkdir -p "$w/js/a"; printf 'dist/\nnode_modules/\n' > "$w/js/.gitignore"; printf 'packages:\n  - a\n' > "$w/js/pnpm-workspace.yaml"
+echo '{"name": "root", "private": true}' > "$w/js/package.json"; echo '{"name": "a", "version": "1.0.0", "main": "dist/a.js", "scripts": {"build": "node build.js"}}' > "$w/js/a/package.json"
+echo 'const fs = require("fs"); fs.mkdirSync("dist", { recursive: true }); fs.writeFileSync("dist/a.js", "1");' > "$w/js/a/build.js"
+(cd "$w/js" && pnpm install --lockfile-only >/dev/null 2>&1 && git init -q); out=$(tt js gen 2>&1) || bad "run: gen of the package: $out"; commit "$w/js"
+fresh() { git clone -q "$w/js" "$w/$1"; }
+left_out() { grep -q 'pnpm install left out' <<<"$out"; }
+installed() { grep -q 'pnpm install (workspace)' <<<"$out" && ! left_out; }
+fresh js1; job js1 js1 TT_CACHE_WRITE=1 "$KEY=$RW"; v=$(grep -oE '^PUT[^ ]* /cache/turbo/[0-9a-f]+' "$MOCK_LOG" | head -1); v=${v##*/}
+check "a JavaScript package that is not in the cache: installed, built and stored" test "$rc" = 0 -a -n "$v"; check "  installed" installed; [ "$rc" = 0 ] || echo "$out" | tail -40
+fresh js2; job js2 js2
+check "every task in the cache: a hit without an install" bash -c 'test "$2" = 0 && grep -Eq "HIT  js-a#build +remote" <<<"$1"' _ "$out" "$rc"
+check "  left out" left_out; check "  no packages" test ! -e "$w/js2/node_modules"
+fresh js3; job js3 js3 TT_CACHE_WRITE=1 "$KEY=$RW"
+check "the same for a run that may write: it writes nothing" test "$rc" = 0 -a "$(turbo_puts)" = 0; check "  left out" left_out
+fresh js4; job js4 js4 TT_CACHE_INSTALL=always; check "TT_CACHE_INSTALL=always" installed
+fresh js5; job js5 js5 TF_BUILD=; check "a developer gets the packages" installed
+echo damaged > "$w/damaged"; plant "turbo/$v" "$w/damaged"
+fresh js6; job js6 js6 TT_CACHE_WRITE=1 "$KEY=$RW"
+check "a damaged entry: installed after all, and built" bash -c 'test "$2" = 0 && grep -q "installing the JavaScript packages now" <<<"$1" && grep -Eq "MISS js-a#build" <<<"$1"' _ "$out" "$rc"
+check "  the summary says that it was installed" grep -q 'pnpm install (workspace)' <<<"$out"
+[ "$rc" = 0 ] || echo "$out" | tail -40
 # a run that somebody stops while it builds. The build says its process id and then takes a minute
 printf 'fn main() { std::fs::write("%s", std::process::id().to_string()).unwrap(); std::thread::sleep(std::time::Duration::from_secs(60)); }\n' "$w/building" > "$w/reader/a/build.rs"
 commit "$w/reader"; out=$(tt reader gen 2>&1); commit "$w/reader"; newjob run6
