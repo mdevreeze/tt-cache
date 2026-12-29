@@ -9,7 +9,7 @@ use crate::{
     files::{remove, write_json},
     includes,
     manifest::{Manifest, Project},
-    refusals, secrets,
+    refusals, secrets, unread,
 };
 
 /// Project and reason.
@@ -19,6 +19,7 @@ pub fn find(decisions: &Decisions) -> Result<(), String> {
     let manifest = Manifest::read(&decisions.folder)?;
     let kept = developer::kept_builds(decisions, &manifest)?;
     developer::protect_tracked_files(decisions)?;
+    unread::find(decisions, &manifest)?;
 
     let mut direct = reasons(decisions, &manifest)?;
     let native: BTreeSet<_> = with_consumers(&manifest, direct.clone()).into_keys().collect();
