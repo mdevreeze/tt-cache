@@ -35,6 +35,11 @@ def run(*cmd, cwd=None, env=None, input=None):
     return subprocess.run(cmd, cwd=cwd, capture_output=True, text=True, env=env, input=input, timeout=300)
 
 
+def no_ci():
+    """the environment of a developer, also when the tests run in CI"""
+    return {name: value for name, value in os.environ.items() if name != "CI"}
+
+
 def stage_cmd(gen_dir):
     return [str(REPO / "bin" / "tt-cache"), "stage", str(gen_dir)]
 
@@ -776,7 +781,7 @@ class S1_ToolOwnedOutputs(T):
     def test_run_captures_only_declared_outputs_into_the_tool_owned_out_dir(self):
         self.t.task("a", "build", ['mkdir -p "$W/out/a/sub" "$W/obj"', 'echo X > "$W/out/a/x.txt"', 'echo Y > "$W/out/a/sub/y.txt"',
                                    'echo junk > "$W/obj/cache"', 'echo o > "$W/other.txt"'])
-        r = self.t.run_task("a", "build")
+        r = self.t.run_task("a", "build", env=no_ci())
         self.assertEqual(r.returncode, 0, r.stderr)
         files = self.t.gen / "pkgs/a/out/build/files"
         self.assertEqual(sorted(str(p.relative_to(files)) for p in files.rglob("*") if p.is_file()), ["out/a/sub/y.txt.tt-blob", "out/a/x.txt.tt-blob"])
@@ -785,6 +790,14 @@ class S1_ToolOwnedOutputs(T):
         self.assertFalse((self.t.gen / "local/node_modules/pkgs/a/work/build").exists(), "the redirected work dir is scratch space")
         self.assertFalse((self.t.root / "out").exists(), "a redirected build writes nothing at the real output path")
         self.assertEqual((self.t.root / "owned.txt").read_text(), "OWNED\n")
+
+    def test_ci_does_not_wait_for_the_deletion_of_the_work_folder(self):
+        self.t.task("a", "build", ['[ ! -e "$W/old" ] || exit 9', 'touch "$W/old"', 'mkdir -p "$W/out/a"', 'echo X > "$W/out/a/x.txt"'])
+        work = self.t.gen / "local/node_modules/pkgs/a/work/build"
+        for ci, stays in (("true", True), ("true", True), ("", False)):
+            r = self.t.run_task("a", "build", env={**no_ci(), "CI": ci})
+            self.assertEqual(r.returncode, 0, "each run starts with an empty one: " + r.stderr)
+            self.assertEqual(work.exists(), stays)
 
     def test_a_user_file_at_a_recorded_output_path_survives_a_redirected_run(self):
         self.t.w("out/a/x.txt", "MINE")
@@ -1390,7 +1403,7 @@ class R8_Fixes(unittest.TestCase):
         t.w("p/dist/p.js", "USER\n")
         before = (t.root / "p/dist/p.js").stat()
         for _ in range(2):
-            r = t.run_task("p", "build")
+            r = t.run_task("p", "build", env=no_ci())
             self.assertEqual(r.returncode, 1)
             self.assertIn("COLLISION p/dist/p.js: already in the output folder of p#build", r.stderr)
             self.assertNotIn("killed", r.stderr)
