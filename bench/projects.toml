@@ -321,11 +321,11 @@ tt_args = "--filter='./pkgs/py-werkzeug'"
 name = "uvicorn"
 language = "python"
 repo = "Kludex/uvicorn"
-base = "9d81c12a2c411d3bf104368472b708a3218d9b4e"
+base = "5ee2ea612b424e7cf9867807ff1b8b8144612c0d"
 commits = [
-  "b2a755c95407f907fa5a36f65b7425b212cbf65d",  # chore(deps): bump the python-packages group with 11 updates (#3248)
+  "f2f65902f0b8780bb9e404fb1998a47bc47c64c8",  # Add `--limit-connection-max-age` with an inline deadline per connection (#3275)
   "e1315645035c36af2a8d682ac9f8494aff57cfac",  # Prefer `zttp` over `httptools` and `h11` in `--http auto` (#3285)
-  "31f156ad105d6116cd53573632af8b511ab1cf5f",  # Prefer `zuvloop` over `uvloop` and `asyncio` in `--loop auto` (#3286)
+  "68d85a7a9ca890f3f1aaf692c7960f9f5ef04d98",  # Drop support for ASGI 2 (#3287)
   "934dad03dca4b59c1ece83eb4b23693b497be5d7",  # Drop automatic app factory detection (#3289)
   "2a9369d442e16d565f51f70d3520dfd7cfcbc87b",  # Flush zttp HTTP/1.1 response body and end_message in one write (#3294)
 ]
