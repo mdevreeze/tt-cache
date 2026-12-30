@@ -31,7 +31,6 @@ from pathlib import Path
 HERE = Path(__file__).resolve().parent
 S3_IMAGE = "versity/versitygw@sha256:6c597c8e9f7aa4ea25ebc1c414349949d1b385a08eac84705e1ec2a876bb8158"
 SCENARIOS = {"baseline": "normal build", "empty": "tt-cache, empty cache", "full": "tt-cache, full cache", "commit": "tt-cache, next commits"}
-COMMITS = 5                             # the builds start this many commits before the pinned one, and tt-cache then builds each of them
 MIN_FREE_GB = 20
 LOCK = Path("/tmp/tt-bench.lock")       # one for the machine, whatever --work says
 BUSY = 0.10                             # more than this share of the CPUs in use by something else: the time is not reliable
@@ -107,21 +106,26 @@ class Bench:
 
     # ---------------------------------------------------------------------------------------------- images
     def checkout(self, p):
-        """the pinned commit and the ones just before it, kept between runs"""
+        """the project at `base` with `commits` on top of it, kept between runs"""
         d = self.work / "src" / p["name"]
-        if not d.is_dir() or output("git", "rev-parse", "HEAD", cwd=d) != p["commit"] or not self.commits(d):
+        done, key = d / ".git/bench-commits", " ".join([p["base"], *p["commits"]])
+        if not done.is_file() or done.read_text() != key:
             shutil.rmtree(d, ignore_errors=True)
             d.mkdir()
+            identity = ["-c", "user.name=bench", "-c", "user.email=bench@localhost"]
             for cmd in (["init", "-q"], ["remote", "add", "origin", f"https://github.com/{p['repo']}"],
-                        ["fetch", "-q", "--depth", str(COMMITS + 1), "origin", p["commit"]], ["checkout", "-q", "--detach", "FETCH_HEAD"]):
+                        ["fetch", "-q", "--depth", "2", "origin", p["base"], *p["commits"]], ["checkout", "-q", "--detach", p["base"]]):
                 subprocess.run(["git", *cmd], cwd=d, check=True)
+            for c in p["commits"]:                 # a merge commit counts as what it brought to the main branch
+                merge = ["-m", "1"] if " " in output("git", "log", "-1", "--format=%P", c, cwd=d) else []
+                subprocess.run(["git", *identity, "cherry-pick", *merge, c], cwd=d, check=True, stdout=subprocess.DEVNULL)
+            done.write_text(key)
         return d
 
     @staticmethod
-    def commits(d):
-        """the last commits of the main branch, oldest first: (id, title). Empty if the checkout does not go back far enough"""
-        log = output("git", "log", "--first-parent", f"-{COMMITS + 1}", "--format=%h %s", cwd=d).splitlines()
-        return [tuple(x.split(" ", 1)) for x in reversed(log[:-1])] if len(log) == COMMITS + 1 else []
+    def commits(p, d):
+        """(id, title) of the next commits, oldest first"""
+        return [(c[:7], output("git", "log", "-1", "--format=%s", c, cwd=d)) for c in p["commits"]]
 
     def build(self, target, log, src=None, project=None):
         """an image from a build context that has only what it needs"""
@@ -146,7 +150,7 @@ class Bench:
             for k in PROXY:
                 cmd += ["--build-arg", k]
             if project:
-                cmd += ["--build-arg", f"APT={project['apt']}", "--build-arg", f"SETUP={project['setup']}", "--build-arg", f"COMMITS={COMMITS}"]
+                cmd += ["--build-arg", f"APT={project['apt']}", "--build-arg", f"SETUP={project['setup']}", "--build-arg", f"COMMITS={len(project['commits'])}"]
                 cmd += ["--build-arg", f"ADOPT={project['adopt']}"] if target == "tt" else []
             with open(log, "w") as f:
                 r = docker(*cmd, str(ctx), check=False, stdout=f, stderr=subprocess.STDOUT)
@@ -204,7 +208,7 @@ class Bench:
         elif res["rc"] == 0 and self.expected and not commit:       # another commit can have other files
             missing = sorted((self.expected - self.outputs(log)).elements())
             res |= {"outputs": self.expected.total(), "missing": len(missing), "missing_examples": missing[:5]}
-        res = {"project": p["name"], "language": p["language"], "pinned": p["commit"], "scenario": scenario, "repeat": repeat, "cpu_in_use_before": busy,
+        res = {"project": p["name"], "language": p["language"], "base": p["base"], "scenario": scenario, "repeat": repeat, "cpu_in_use_before": busy,
                "seconds": round(sum(res["ms"].values()) / 1000, 1), **({"commit": commit[0], "title": commit[1]} if commit else {}), **res}
         self.record(res)
         hits = f", {res['cached']} of {res['tasks']} tasks from cache" if "tasks" in res else ""
@@ -230,7 +234,7 @@ class Bench:
             f.write(json.dumps(row) + "\n")
 
     def project(self, p):
-        print(f"{p['name']} ({p['language']}, {p['repo']} at {p['commit'][:10]})", flush=True)
+        print(f"{p['name']} ({p['language']}, {p['repo']} at {p['base'][:10]})", flush=True)
         free = shutil.disk_usage(self.work).free / 1e9
         if free < MIN_FREE_GB:
             sys.exit(f"bench: only {free:.0f} GB free, a build may need {MIN_FREE_GB}")
@@ -256,8 +260,8 @@ class Bench:
                 if not self.measure(p, "empty", n, images[1], tt, {**storage, "TT_CACHE_WRITE": "1"}):
                     return False
                 ok &= self.measure(p, "full", n, images[1], tt, {k: v for k, v in storage.items() if not k.startswith("TT_CACHE_STORAGE_KEY_")})     # only the read key
-                for i, commit in enumerate(self.commits(src), 1):
-                    ok &= self.measure(p, "commit", n, images[1], tt, {**storage, "TT_CACHE_WRITE": "1", "BENCH_COMMIT": f"bench-{COMMITS - i}"}, commit)
+                for i, commit in enumerate(self.commits(p, src), 1):
+                    ok &= self.measure(p, "commit", n, images[1], tt, {**storage, "TT_CACHE_WRITE": "1", "BENCH_COMMIT": f"bench-{len(p['commits']) - i}"}, commit)
             return ok
         finally:
             if images and not self.args.keep_images:
@@ -305,7 +309,7 @@ def report(path):
     lines = [f"tt-cache `{(machine['tt_cache'] or 'not used')[:10]}`, {machine['cpus']} CPUs, {machine['memory_gb']} GB, "
              + ("shared cache on the same machine" if machine["storage"] == "local" else "shared cache in a real bucket")
              + ". Seconds, median of the successful builds; the percentage is the time compared with the normal build. "
-             f"Next commits: the mean of the {COMMITS} commits that came next in the project, hits of all of them. "
+             "Next commits: the mean of five real commits of the project, one after the other, and the hits of all of them. "
              "Files missing: the normal build leaves them, tt-cache does not, so that time does not count. "
              "Noisy: something else was using the CPUs when the build started.", "",
              "| Project | Language | " + " | ".join(SCENARIOS.values()) + " |", "| --- | --- |" + " ---: |" * len(SCENARIOS)]
@@ -365,7 +369,7 @@ def main():
     projects = select(load_projects(), args)
     if args.command == "list":
         for p in projects:
-            print(f"{p['name']:<18}{p['language']:<9}{p['repo']:<34}{p['commit'][:10]}  tt-cache run {p['tt_task']}")
+            print(f"{p['name']:<18}{p['language']:<9}{p['repo']:<34}{p['base'][:10]}  tt-cache run {p['tt_task']}")
         return
     signal.signal(signal.SIGTERM, lambda *_: sys.exit(143))        # so that the containers are removed then too
     Path(args.work).mkdir(parents=True, exist_ok=True)

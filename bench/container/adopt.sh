@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Makes `bench-<n>` for n = COMMITS..0: the project's commit n before the pinned one, with what a project that takes up tt-cache commits.
+# Makes `bench-<n>` for n = COMMITS..0: the project before its last n commits, with what a project that takes up tt-cache commits.
 # SETUP installs the toolchain that a commit pins, ADOPT makes the lockfiles that the project lacks; then the settings and the generated files.
 set -euo pipefail
 pin=$(git rev-parse bench-pin)

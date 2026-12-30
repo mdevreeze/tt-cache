@@ -15,17 +15,18 @@ Results, the output of every build and `report.md` are in `~/.local/share/tt-ben
 
 ## What is measured
 
-Each round of a project has nine builds, one after the other. The first three build the project as it was five commits before the pinned one:
+Each round of a project has nine builds, one after the other. The first three build the project at its pinned `base` commit:
 
 | Build | What it does |
 | --- | --- |
 | normal build | the project's own commands (`fetch`, then `build`) |
 | empty cache | `tt-cache run` in the role of trusted CI, writing to an empty shared cache: what tt-cache costs |
 | full cache | the same commit again, only reading: the best case |
-| next commits | the five commits that came next in the project itself, each on top of the cache of the ones before, as CI on the main branch: the everyday case |
+| next commits | five real commits of the project itself, each on top of the cache of the ones before, as CI on the main branch: the everyday case |
 
-Real commits are a mix: some change code that everything depends on, some one package, some only documentation. The report has the mean of the five, and a
-second table with each commit. The normal build is measured once, not for each commit.
+The commits are picked by hand in [projects.toml](projects.toml), so that each tests something else: code in different places, and at most one dependency
+update per project. One commit in the whole set changes only documentation. The commits in between are left out: each picked commit is applied on top of the
+one before. The report has the mean of the five, and a second table with each commit. The normal build is measured once, not for each commit.
 
 With a full cache tt-cache leaves out `pnpm install` ([why](../docs/reference.md#contract)), so the npm projects have their outputs then, but no `node_modules` and no files
 of install scripts. Files that `fetch` makes do not count as outputs of the normal build.
@@ -41,7 +42,7 @@ Python projects run their tests, because building pure Python is a copy. The oth
   minutes. If something else still uses more than 10%, the table marks the build as noisy. It cannot see work that starts during a build: leave the machine alone.
 - **Same environment.** All builds see the same variables, as in CI. As root, the runner also empties the kernel's file cache before each build.
 - **Missing files are reported.** A cached run that does not deliver the files of the normal build says so in the table. Its time does not count. The next commits are not checked: they can have other files.
-- **Pinned.** Projects are pinned by commit, and each result names the tt-cache commit. `--ref` measures another one; only committed files count.
+- **Pinned.** Projects and their commits are pinned, and each result names the tt-cache commit. `--ref` measures another one; only committed files count.
 
 The shared cache is an S3 server ([versitygw](https://github.com/versity/versitygw)) on the same machine, so reading is faster than from a real bucket.
 `--storage env` uses the bucket in the `TT_CACHE_STORAGE_*` [settings](../tt-cache/README.md#storage-settings) instead, with a new salt per round, and
@@ -52,7 +53,7 @@ The builds run code of other people's projects. They run as a normal user in a c
 
 ## Projects
 
-[projects.toml](projects.toml) lists them. To add one, copy an entry of the same language, pin a commit, and run `check`, then `run --repeat 1`. A project needs a
+[projects.toml](projects.toml) lists them. To add one, copy an entry of the same language, pin a `base` and five `commits`, and run `check`, then `run --repeat 1`. A project needs a
 lockfile that tt-cache reads: `pnpm-lock.yaml`, `Cargo.lock` or `uv.lock`; a .NET project needs a solution.
 What tt-cache asks of a project that takes it up goes in `config` (its `turboturbo.toml`) and `adopt` (a command). The .NET projects get their missing
 `packages.lock.json` files that way, on the tt-cache side only. Compare the same work on both sides: `tt_args` leaves out what the normal build leaves out, such as examples.
