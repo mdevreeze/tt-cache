@@ -2,6 +2,21 @@
 
 One entry per decision, newest first. Each entry says what was decided, why, and what it changes. Superseded entries stay, marked as such.
 
+## 2026-12-30 · Documentation and CI settings only count when the code can read them, in every language
+
+Michael asked why a commit that changes only documentation or CI files runs the tests again. The rule of 2026-12-28 was for Rust only, and too careful there: just, ripgrep, bat and
+starship still built again for most of these files, because a test or some data had a name such as `README.md`. Of the last 200 commits of the five Python projects of the benchmark each, 13 to 39% change
+only such files, and all of them ran all tests. The npm and .NET projects were mostly right already, because their documentation is outside the folders of their packages.
+
+- **The same rule for all languages** and for `docs/`. It goes by the names in the code, as before. Only documentation counts as such, by its ending: `docs/conf.py`, or a
+  setting in `docs/` that a build includes, is still an input.
+- **A Rust build reads less than the tests.** Only macros, attributes and build scripts read files while something is compiled. So a build has a state of its own.
+- **Not for `lint`**, which reads what it finds, **and not for `build` in Python**: the archive and the metadata have the documentation in them. That build is a copy and takes a second.
+
+Checked in the 20 projects by a change in each kind of file: what still builds or tests again has the name in its code, such as the changelog in the program of just. The search
+takes 0.5 s in TanStack Query, with 196 packages. A wrong hit is possible when code finds a file in a way that has no name and is not in the list in
+[the reference](reference.md#documentation-and-ci-settings). `unread` is now for every language.
+
 ## 2026-12-29 · CI installs only what a run needs, and an artifact has each file once
 
 Michael asked why three projects took longer with tt-cache than without on real commits, and for fixes that are not made for these projects. In seconds on 4 CPUs,

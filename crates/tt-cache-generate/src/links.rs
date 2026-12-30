@@ -114,9 +114,7 @@ pub fn apply_overrides(repository: &Repository, projects: &mut [Project], findin
                 task.optional.clear();
             }
         }
-        if !one.unread.is_empty() && project.lang != Lang::Rust {
-            findings.errors.push(format!("{FILE} override: unread is for Rust projects, and {:?} is {}", one.project, project.lang.id()));
-        } else if !one.unread.is_empty() {
+        if !one.unread.is_empty() {
             project.unread = one.unread.iter().map(|glob| join(&project.dir, glob)).collect();
             findings.notes.push(format!("OVERRIDE: {} never reads {} {}", project.slug, project.unread.join(", "), one.reason).trim_end().to_owned());
         }

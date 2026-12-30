@@ -4,6 +4,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use serde_json::{Map, Value, json};
+use tt_cache_plan::unread_state;
 
 use crate::{
     changes, graph, inputs,
@@ -59,6 +60,8 @@ pub fn render(repository: &Repository, projects: &[Project], facts: &Facts, find
             // a build does not wait for a project of which it uses a released version, but it could read that: the key has the sources instead
             let waits_less = !project.released.is_empty() && graph::waits_less(name);
             let mut inputs = inputs.clone();
+            inputs.extend(inputs::seldom_read(project, name));
+            inputs.push(state(project, unread_state(project.lang.id(), name)));
             if waits_less {
                 let first: BTreeSet<_> = graph::built_before(project, name, projects).into_iter().map(Project::key).collect();
                 let others = graph::closure(project, projects).into_iter().filter(|other| !first.contains(&other.key()));
@@ -99,16 +102,19 @@ pub fn render(repository: &Repository, projects: &[Project], facts: &Facts, find
 /// The key also covers how the task runs, and what `tt-cache run` finds out just before.
 fn own_state(project: &Project) -> Vec<String> {
     let mut paths = vec!["package.json".to_owned()];
-    let mut add = |path: &str| paths.push(format!("$TURBO_ROOT$/state/{}", path.replace('*', &project.slug)));
+    let mut add = |path: &str| paths.push(state(project, path));
     add("fp/*.json");
     add("installed/*.json");
     match project.lang {
         Lang::JavaScript => add("locks/*.slice"),
         Lang::Dotnet => add("docs/*.json"),
-        Lang::Rust => add("named/*.json"),
         _ => {}
     }
     paths
+}
+
+fn state(project: &Project, path: &str) -> String {
+    format!("$TURBO_ROOT$/state/{}", path.replace('*', &project.slug))
 }
 
 type Packages<'a> = BTreeMap<crate::project::Key, &'a Project>;

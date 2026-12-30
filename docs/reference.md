@@ -36,7 +36,7 @@ Reads that no key covers, unless you declare them:
 - environment variables that are not in the language's hashed list
 - old files left in an in-place output folder, which are captured with the outputs
 - the commit and the state of Git, which some build scripts put into a program: after a commit that changes no input, a hit still shows the older commit
-- in Rust projects, top-level Markdown and `.github/` that no Rust code names, see [Rust workspaces](#rust-workspaces)
+- documentation and CI settings that no code of the project names, see [Documentation and CI settings](#documentation-and-ci-settings)
 
 ## `turboturbo.toml`
 
@@ -63,7 +63,7 @@ reason = "self-signed localhost test certificate"
 project = "packages/app"
 outputs = [".next/**", "public/sw.js"]
 
-[[override]]                 # files that neither the build nor the tests of a Rust project read, relative to its folder
+[[override]]                 # files that no task of a project reads, relative to its folder
 project = "."
 unread = ["*.md", ".github/**", "docs/**"]
 ```
@@ -127,6 +127,28 @@ The [install package](../tt-dotnet/packaging/README.md) contains one.
 and tied to the folder. The solution must support graph builds. Web projects, custom targets and copied content fall back to the
 compile cache. Try it with `TT_CACHE_DEV=0 tt-cache run build --force`, twice, and compare the outputs before you rely on it.
 
+## Documentation and CI settings
+
+These files change often and are seldom read, so a change in one of them runs nothing, unless the code of the project can read it:
+
+- `*.md` and `*.rst` directly in the folder of a project or of a member of its workspace, and anywhere in `docs/` or `doc/` there
+- `.github`, `.gitlab`, `.circleci`, `.vscode`, `.idea`, `.devcontainer`, `.pre-commit-config.yaml` and `.readthedocs.yaml` there
+
+Every run looks for code that can read them, in the project and in the projects that it uses:
+
+- A file counts when its name is in the code, also in the data of a test, or when a link in the project leads to it. For a folder, its name counts.
+- All files with an ending count when the code has something like `"*.md"`, `"{name}.md"` or `"md"`.
+- All of these files count when the code lists the whole folder of the project, such as `WalkDir::new(".")` or `os.walk(".")`, or when `package.json` names a tool that
+  reads them by itself, such as Docusaurus or Tailwind.
+- A build of Rust code only reads files in macros, attributes and build scripts, so only names there count. For its tests all of the code does.
+- In `pyproject.toml` and `package.json`, what is only for publishing, linters or other scripts does not count.
+
+They always count for `lint`, and for `build` in Python, which packs the sources with their documentation. A task also runs again when a task that it needs does.
+
+`.turboturbo/state/named/<project>.json` has the files that count (`<project>.build.json` for a build of Rust code). If one of them is never read, or for other files, use
+`unread` (above). Then a wrong pattern gives a wrong hit: nothing checks it. tt-cache does not see a read by a script in another language, or a list of the folder under a
+path that is put together in a variable.
+
 ## Rust workspaces
 
 A Cargo workspace is one project: `build` runs `cargo build --workspace` and `test` runs `cargo test --workspace`. Any change in a member runs both again,
@@ -134,17 +156,6 @@ and sccache then supplies the crates that did not change. The key has the folder
 the workspace. When the workspace folder is a crate itself, the key has everything in it. A crate that cannot build with the others, for example because it is
 for another platform, goes in `exclude`: tt-cache passes it to Cargo as `--exclude`. The project has the name of the crate in the workspace folder, else of
 that folder.
-
-Some files change often and are seldom read: `*.md` directly in the folder of a member, and `.github`, `.gitlab`, `.circleci`, `.vscode` and `.idea` there.
-When the workspace folder is a crate, only that folder counts. A change in one of them runs nothing, unless the Rust code can read it. Every run looks for that:
-
-- A file counts when its name is in the Rust code, also in the data of a test, or when a link in the project leads to it. For the folders, their name counts.
-- All of the Markdown counts when the code has something like `"*.md"`, `"{name}.md"` or `"md"`.
-- All of these files count when the code lists the whole folder of the crate, such as `WalkDir::new(".")`.
-
-`.turboturbo/state/named/<project>.json` has the files that count. If one of them is never read, or for other files such as `docs/`, use `unread` (above). Then
-a wrong pattern gives a wrong hit: nothing checks it. tt-cache does not see a read by a script that a build script starts, or a list of the folder under a path that
-is put together in a variable.
 
 ## Rust and JavaScript in other folders
 

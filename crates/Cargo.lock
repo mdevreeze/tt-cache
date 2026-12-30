@@ -1813,6 +1813,7 @@ dependencies = [
  "serde_json",
  "tempfile",
  "tokio",
+ "toml",
  "tt-cache-run",
  "tt-cache-stage",
 ]
