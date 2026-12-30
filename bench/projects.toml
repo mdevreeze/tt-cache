@@ -307,11 +307,11 @@ apt = "less"
 name = "werkzeug"
 language = "python"
 repo = "pallets/werkzeug"
-base = "ec95ee993a7975460c2e6468ebeccdd7c67386ba"
+base = "6c4c680f5392342a68065114987f39160388064c"
 commits = [
-  "b73dce5a2ce14f7c7fd645699d1d878de48d2948",  # improve parsing performance (#3338)
+  "242a7380abcc325c7f0bc8f44eaf51377d6b5d8f",  # deprecate `Map.bind_to_environ` (#3336)
+  "ec95ee993a7975460c2e6468ebeccdd7c67386ba",  # deprecate passing WSGI environment to `parse_cookie` (#3337)
   "5f11cd39b40ac03296ab7db446bfb0a737d77590",  # move `TestResponse.text` to `Response` (#3341)
-  "67851024f747d71bc6614fc2d8ca4d7a8d558290",  # update dependencies
   "16ba8750921c8464a92b91b3d29f420e89320e36",  # `FileStorage.save` uses `open` as a context manager (#3348)
   "48d43973bb934b4dd918a071f88c59deea84fdf0",  # fix header_property caching
 ]
