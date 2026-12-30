@@ -44,7 +44,7 @@ impl Sdk {
         self.folder.file_name().unwrap_or_default().to_string_lossy().into_owned()
     }
 
-    fn major(&self) -> String {
+    pub fn major(&self) -> String {
         self.version().split('.').next().unwrap_or_default().to_owned()
     }
 

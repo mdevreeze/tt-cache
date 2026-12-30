@@ -1,4 +1,4 @@
-//! `tt-cache dotnet …`: what the generated step of a solution build calls, and the native library for it.
+//! `tt-cache dotnet …`: what the generated step of a solution build calls, and what the install package has for it.
 
 use std::{
     env,
@@ -9,7 +9,7 @@ use std::{
 use tt_cache_dotnet::{Build, Cache, NativeSources, guard};
 use tt_cache_run::{Folder, Vars, summary};
 
-/// `None` for a wrong call. Only the commands for the library can fail: without the cache, a build compiles as always.
+/// `None` for a wrong call. Only the commands for the install package can fail: without the cache, a build compiles as always.
 pub async fn run(home: &Path, args: &[&str]) -> Option<Result<u8, String>> {
     let cache = match args {
         ["prepare", _, _] => Cache::On,
@@ -22,6 +22,13 @@ pub async fn run(home: &Path, args: &[&str]) -> Option<Result<u8, String>> {
         ["counts", checkout] => {
             println!("{}", summary::compile_counts(&Folder::of(checkout.as_ref())));
             return Some(Ok(0));
+        }
+        ["bundle-task"] => {
+            let file = tt_cache_dotnet::bundle_task(home, &Vars::inherited()).await.map_err(|why| format!("no MSBuild task: {why}"));
+            return Some(file.map(|file| {
+                println!("{}", file.display());
+                0
+            }));
         }
         [action @ ("build-library" | "check-library"), folder] => return Some(library(home, action, folder.as_ref()).await),
         _ => return None,

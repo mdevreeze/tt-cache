@@ -1,4 +1,5 @@
-//! The assemblies with our MSBuild tasks. The compiler of the SDK makes them once for each SDK, without packages and without a restore.
+//! The assemblies with our MSBuild tasks. The compiler of the SDK makes them once for each SDK, without packages and without a restore. That takes more than a
+//! second on a fresh machine, so the install package has the one of the compile cache, made with the oldest SDK that it is for. .NET loads it in newer ones too.
 
 use std::{
     fs::{self, File},
@@ -16,6 +17,11 @@ use crate::{
 
 /// Changes when the way to compile them does.
 const VERSION: &str = "1";
+
+/// In an installation of tt-cache.
+const BUNDLED: &str = "tt-dotnet/prebuilt/msbuild";
+/// The oldest SDK that a bundled assembly can be for.
+const OLDEST: u32 = 9;
 
 #[derive(Clone, Copy)]
 pub enum Assembly {
@@ -42,19 +48,52 @@ impl Assembly {
 
     /// The assembly in the cache of this user, and its checksum.
     pub async fn build(self, home: &Path, sdk: &Sdk, vars: &Vars) -> Result<(PathBuf, String), String> {
-        let sources = self.sources(home);
-        let mut key = format!("{VERSION}\0{}", sdk.folder().display()).into_bytes();
-        for source in &sources {
-            key.push(0);
-            key.extend(fs::read(source).map_err(|e| format!("cannot read {}: {e}", source.display()))?);
+        if let Some(bundled) = self.bundled(home, sdk)? {
+            return Ok(bundled);
         }
-        let folder = user_cache(vars)?.join("dncache").join(short(&key, 24));
-        let file = folder.join(format!("{}.dll", self.name()));
+        let folder = user_cache(vars)?.join("dncache").join(self.key(home, &sdk.folder().display().to_string())?);
+        self.build_in(&folder, home, sdk, vars).await
+    }
+
+    /// Of these sources, made with this SDK or an older one.
+    fn bundled(self, home: &Path, sdk: &Sdk) -> Result<Option<(PathBuf, String)>, String> {
+        let Ok(newest) = sdk.major().parse::<u32>() else { return Ok(None) };
+        for major in (OLDEST..=newest).rev() {
+            let file = home.join(BUNDLED).join(self.key(home, &major.to_string())?).join(self.file());
+            if let Some(checksum) = intact(&file) {
+                return Ok(Some((file, checksum)));
+            }
+        }
+        Ok(None)
+    }
+
+    /// For the install package, into the installation at `home`.
+    pub async fn bundle(self, home: &Path, sdk: &Sdk, vars: &Vars) -> Result<PathBuf, String> {
+        let folder = home.join(BUNDLED).join(self.key(home, &sdk.major())?);
+        self.build_in(&folder, home, sdk, vars).await.map(|(file, _)| file)
+    }
+
+    fn file(self) -> String {
+        format!("{}.dll", self.name())
+    }
+
+    fn key(self, home: &Path, sdk: &str) -> Result<String, String> {
+        let mut key = format!("{VERSION}\0{sdk}").into_bytes();
+        for source in self.sources(home) {
+            key.push(0);
+            key.extend(fs::read(&source).map_err(|e| format!("cannot read {}: {e}", source.display()))?);
+        }
+        Ok(short(&key, 24))
+    }
+
+    async fn build_in(self, folder: &Path, home: &Path, sdk: &Sdk, vars: &Vars) -> Result<(PathBuf, String), String> {
+        let sources = self.sources(home);
+        let file = folder.join(self.file());
         if let Some(checksum) = intact(&file) {
             return Ok((file, checksum));
         }
         let failed = |e: std::io::Error| format!("cannot write to {}: {e}", folder.display());
-        fs::create_dir_all(&folder).map_err(failed)?;
+        fs::create_dir_all(folder).map_err(failed)?;
         let lock = File::create(folder.join(".lock")).map_err(failed)?;
         lock.lock().map_err(failed)?;
         // another build made it while we waited
@@ -126,4 +165,30 @@ fn intact(assembly: &Path) -> Option<String> {
 pub fn user_cache(vars: &Vars) -> Result<PathBuf, String> {
     let folder = vars.get("XDG_CACHE_HOME").map(PathBuf::from).or_else(|| Some(Path::new(vars.get("HOME")?).join(".cache")));
     Ok(folder.ok_or("neither HOME nor XDG_CACHE_HOME is set")?.join("turboturbo"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_bundled_assembly_is_for_its_sdk_and_newer_ones() {
+        let dir = tempfile::tempdir().unwrap();
+        let home = dir.path();
+        fs::create_dir(home.join("tt-dotnet")).unwrap();
+        Assembly::CompileCache.sources(home).iter().for_each(|source| fs::write(source, "code").unwrap());
+        let found = |version: &str| Assembly::CompileCache.bundled(home, &Sdk::at(home.join("sdk").join(version))).unwrap().map(|(file, _)| file);
+        let file = home.join(BUNDLED).join(Assembly::CompileCache.key(home, "10").unwrap()).join("TtCompileCache.dll");
+        assert_eq!(found("10.0.100"), None);
+        fs::create_dir_all(file.parent().unwrap()).unwrap();
+        write(&file, b"assembly").unwrap();
+        assert_eq!(found("10.0.100"), None, "nobody checked it");
+        write(&stamp(&file), checksum(&file).unwrap().as_bytes()).unwrap();
+        assert_eq!(["9.0.300", "10.0.100", "11.0.100-rc.1", "odd"].map(found), [None, Some(file.clone()), Some(file.clone()), None]);
+        fs::write(&file, "damaged").unwrap();
+        assert_eq!(found("10.0.100"), None);
+        write(&stamp(&file), checksum(&file).unwrap().as_bytes()).unwrap();
+        fs::write(home.join("tt-dotnet/Native.cs"), "other code").unwrap();
+        assert_eq!(found("10.0.100"), None);
+    }
 }

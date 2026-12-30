@@ -15,6 +15,12 @@ use crate::{
 /// Fixed, because the keys depend on patterns that lead out of its root. Newer versions can read these in another way.
 pub const TURBO: &str = "2.11.13";
 
+/// pnpm only starts the tasks here. It must not start the version that the project pins for that, or look for packages first: either takes
+/// about 0.6 s for each task. The project's own packages are not in this workspace, so its builds still get the pinned version.
+const WORKSPACE: &str = "packages:\n  - \"pkgs/*\"\nverifyDepsBeforeRun: false\npmOnFail: ignore\n";
+/// The lockfile is made by the version that the project pins.
+pub const NOT_FOR_LOCKFILE: &str = "pmOnFail: ignore\n";
+
 /// By the path in `.turboturbo`.
 pub type Files = BTreeMap<String, String>;
 
@@ -31,7 +37,7 @@ pub struct Facts {
 pub fn render(repository: &Repository, projects: &[Project], facts: &Facts, findings: &mut Findings) -> Files {
     let mut files = Files::from(
         [
-            ("pnpm-workspace.yaml", "packages:\n  - \"pkgs/*\"\n"),
+            ("pnpm-workspace.yaml", WORKSPACE),
             (".gitignore", "node_modules/\n.turbo/\nstate/\nout/\nwork/\nshared/\n.dncache/\n"),
             (".gitattributes", "* linguist-generated=true\n"),
         ]

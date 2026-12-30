@@ -2,7 +2,7 @@
 # Install a package of package.sh on an old, clean consumer (AlmaLinux 8: glibc 2.28, .NET 10 only, no Rust) and run a .NET
 # solution build with it: the packaged native library must write the compile-cache entries and restore them.
 #   smoke.sh <turboturbo-...-x86_64-linux.tar.gz>
-# Needs docker or podman, and network for the consumer's packages and for turbo.  No remote cache and no credentials.
+# Needs docker or podman, and network for the consumer's packages.  No remote cache and no credentials.
 set -euo pipefail
 
 CONSUMER_BASE=docker.io/library/almalinux@sha256:768bedc30fe0a536adb0a65d2eddb7caad364e514fbddd0ae9e026975f590342   # AlmaLinux 8

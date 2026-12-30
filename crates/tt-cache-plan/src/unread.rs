@@ -23,7 +23,7 @@ use code::{Code, Name};
 /// Endings of documentation: directly in the folder of a project, and anywhere in one of these folders there.
 const ENDS: [&str; 2] = ["md", "rst"];
 const DOCUMENTATION: [&str; 2] = ["docs", "doc"];
-const SETTINGS: [&str; 6] = [".github", ".gitlab", ".circleci", ".vscode", ".idea", ".devcontainer"];
+const SETTINGS: [&str; 8] = [".github", ".gitlab", ".circleci", ".vscode", ".idea", ".devcontainer", ".agents", ".claude"];
 const SETTINGS_FILES: [&str; 2] = [".pre-commit-config.yaml", ".readthedocs.yaml"];
 /// The files of a project in this many folders at most: Turborepo has a limit for the patterns of a task.
 const MOST_FOLDERS: usize = 64;
@@ -31,6 +31,11 @@ const MOST_FOLDERS: usize = 64;
 /// Whether the task can do without these files. A linter reads all that it finds, and a Python build packs the sources with their documentation.
 pub fn applies(lang: &str, task: &str) -> bool {
     task != "lint" && (lang, task) != ("py", "build")
+}
+
+/// Whether a file is in a folder with settings, directly in one of these folders or in that of the repository.
+pub fn is_setting<'a>(path: &str, folders: impl IntoIterator<Item = &'a str>) -> bool {
+    folders.into_iter().chain([""]).any(|folder| SETTINGS.iter().any(|name| is_below(path, &join(folder, name))))
 }
 
 /// What the generator leaves out of the inputs of a project with these folders.

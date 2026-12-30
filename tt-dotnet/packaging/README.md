@@ -1,7 +1,7 @@
 # tt-cache install package
 
-One archive with tt-cache, its [Rust program](../../crates/AGENTS.md) and the native library of the [.NET compile cache](../AGENTS.md), built from the same commit. Agents
-that install it need no Rust toolchain and never build or download native code. It is a build artifact only: nothing here
+One archive with tt-cache, its [Rust program](../../crates/AGENTS.md), the native library and the MSBuild task of the [.NET compile cache](../AGENTS.md), built from the same
+commit, and Turborepo. Agents that install it need no Rust toolchain, never build or download native code, and install no Turborepo in each run. It is a build artifact only: nothing here
 releases or deploys it.
 
 ```sh
@@ -28,9 +28,11 @@ one), and `TT_CACHE_DNCACHE_NATIVE=0` turns native code off.
 | In the package | |
 | --- | --- |
 | `libexec/tt-cache` | The Rust program, which `bin/tt-cache` starts |
+| `libexec/turbo-<version>` | Turborepo, from npm (27 MB of the download). The generated files name the version; for another one `tt-cache run` still installs it with pnpm |
 | `bin/`, `tt-gen/`, `tt-cache/`, `tt-dotnet/*.cs` | tt-cache itself, without tests |
 | `tt-dotnet/native/` | The library's sources. Required: tt-cache hashes them to check the library's stamp |
 | `tt-dotnet/prebuilt/x86_64-linux/` | `libtt_dncache_native.so` and its stamp, as `tt-cache dotnet build-library` wrote them |
+| `tt-dotnet/prebuilt/msbuild/` | The MSBuild task, compiled with .NET SDK 10. SDK 11 loads it too. For SDK 9 tt-cache compiles its own on first use |
 | `PACKAGE.json` | Commit, stamp, glibc floor, Rust version and build image |
 | `LICENSE`, `THIRD-PARTY-NOTICES.txt`, `THIRD-PARTY-LICENSES/` | tt-cache's license, and the [notices](#third-party-notices) of what the library and the program contain |
 
@@ -41,8 +43,7 @@ The library and the sources only work together. Replace the whole install when y
 - Linux x86_64 with glibc 2.28 or later (RHEL/AlmaLinux 8 and newer).
 - `bash` and `git`.
 - The .NET SDK the repository builds with. The package smoke uses only .NET 10.
-- Node and pnpm. The package does not contain Turborepo: as before, `tt-cache run` installs it into `.turboturbo/` with pnpm on
-  first use, so an agent needs its npm registry or a warm pnpm store.
+- pnpm, with which Turborepo starts the tasks.
 
 ## What is tested
 
@@ -57,7 +58,8 @@ The library and the sources only work together. Replace the whole install when y
 ## Pins and reproducibility
 
 The build image (`manylinux_2_28`, by digest), `rustup-init` (by SHA-256) and the Rust version are at the top of
-[package.sh](package.sh). Crates come from `Cargo.lock` (`--locked`). The consumer's base image is pinned by digest in
+[package.sh](package.sh), with the .NET SDK (by SHA-512) that compiles the MSBuild task. Turborepo is pinned in
+[install-turbo.sh](../../tt-cache/install-turbo.sh) (by SHA-256). Crates come from `Cargo.lock` (`--locked`). The consumer's base image is pinned by digest in
 [smoke.sh](smoke.sh); the packages installed on it are not pinned.
 
 The selected commit supplies the application sources, toolchain pins, build script and notice generator.
@@ -74,6 +76,8 @@ because the archive carries the commit id and time.
   its published source, and the copyright lines of its source file headers.
 - `THIRD-PARTY-LICENSES/rust-std/`: the pinned toolchain's `COPYRIGHT-library.html` and the license texts for the statically
   linked Rust standard library.
+
+Turborepo is not linked in. Its MIT license is `libexec/turbo-<version>.LICENSE`.
 
 The build fails on a crate without a license file, and on a license expression that is not in `REVIEWED` in notices.py.
 "Reviewed" means someone listed it here, not that a lawyer did. This is a collection of upstream texts, not legal advice.

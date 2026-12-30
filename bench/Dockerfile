@@ -32,7 +32,8 @@ COPY --chown=bench tt-cache/ /home/bench/tt/
 RUN cd ~/tt && cargo build --quiet --release --locked --manifest-path crates/Cargo.toml \
   && mkdir -p libexec "tt-dotnet/prebuilt/$(uname -m)-linux" && cp crates/target/release/tt-cache libexec/ \
   && bin/tt-cache dotnet build-library "tt-dotnet/prebuilt/$(uname -m)-linux" \
-  && TT_CACHE_TOOLS_DIR=$HOME/tt/sccache-bin tt-cache/install-sccache.sh \
+  && (mkdir /tmp/sdk10 && cd /tmp/sdk10 && echo '{"sdk":{"version":"10.0.100","rollForward":"latestFeature"}}' > global.json && TT_CACHE_HOME=$HOME/tt ~/tt/bin/tt-cache dotnet bundle-task) \
+  && tt-cache/install-turbo.sh && TT_CACHE_TOOLS_DIR=$HOME/tt/sccache-bin tt-cache/install-sccache.sh \
   && rm -rf crates tt-dotnet/native/target spikes fixtures
 
 FROM base AS project

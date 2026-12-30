@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# Build the install package of tt-cache: tt-cache's own files plus its Rust program and the native .NET
-# compile-cache library, built from exactly those files.
+# Build the install package of tt-cache: tt-cache's own files plus its Rust program, and the native library and the
+# MSBuild task of the .NET compile cache, built from exactly those files. Turborepo is in it too.
 # Needs git and docker or podman.  Publishes nothing.  See README.md next to this script.
 #   package.sh [--ref <commit>] [--out <dir>] [--check-reproducible]
 set -euo pipefail
@@ -12,6 +12,8 @@ BUILD_IMAGE=quay.io/pypa/manylinux_2_28_x86_64@sha256:70ef1f19865cfe172f19bc340a
 RUST_VERSION=1.100.1
 RUSTUP_VERSION=1.29.4
 RUSTUP_SHA256=dd881cd289f588cae10e098b675fe77e2dc66cba7246a2ef2381f33a0f363c13          # rustup-init, x86_64-unknown-linux-gnu
+DOTNET_VERSION=10.0.116         # the oldest SDK that the MSBuild task of the package is for
+DOTNET_SHA512=8b338a75393d4e3d1b0fbd9030dacfe6a4c6701c923f9734b92e8716bd44ca95dcf8c0e9278a4950b4295d51d2d1ce09009e9fbfdc5cbb3236f1e2a76b8f4e12   # dotnet-sdk, linux-x64
 GLIBC_MAX=2.28                  # the newest glibc symbol version the library and the program may refer to (the build image's own)
 PINS
 
@@ -58,6 +60,8 @@ BUILD_IMAGE=$(pin BUILD_IMAGE '^[[:alnum:]./_:-]+@sha256:[0-9a-f]{64}$')
 RUST_VERSION=$(pin RUST_VERSION '^[0-9]+\.[0-9]+\.[0-9]+$')
 RUSTUP_VERSION=$(pin RUSTUP_VERSION '^[0-9]+\.[0-9]+\.[0-9]+$')
 RUSTUP_SHA256=$(pin RUSTUP_SHA256 '^[0-9a-f]{64}$')
+DOTNET_VERSION=$(pin DOTNET_VERSION '^[0-9]+\.[0-9]+\.[0-9]+$')
+DOTNET_SHA512=$(pin DOTNET_SHA512 '^[0-9a-f]{128}$')
 GLIBC_MAX=$(pin GLIBC_MAX '^[0-9]+\.[0-9]+$')
 
 # Older versions of the recipe did not collect notices. When present, mount the selected revision's script.
@@ -72,6 +76,7 @@ build() {                       # <output dir>
     -v "$work/src:/src:ro" -v "$recipe/build.sh:/build.sh:ro" "${notices[@]}" -v "$1:/out" \
     -e TT_CACHE_COMMIT="$commit" -e SOURCE_DATE_EPOCH="$epoch" -e BUILD_IMAGE="$BUILD_IMAGE" -e GLIBC_MAX="$GLIBC_MAX" \
     -e RUST_VERSION="$RUST_VERSION" -e RUSTUP_VERSION="$RUSTUP_VERSION" -e RUSTUP_SHA256="$RUSTUP_SHA256" \
+    -e DOTNET_VERSION="$DOTNET_VERSION" -e DOTNET_SHA512="$DOTNET_SHA512" \
     "$BUILD_IMAGE" bash /build.sh
 }
 

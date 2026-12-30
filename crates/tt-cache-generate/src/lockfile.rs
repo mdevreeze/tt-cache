@@ -6,7 +6,7 @@ use crate::{
     MANIFEST,
     generated::write,
     javascript,
-    render::Files,
+    render::{Files, NOT_FOR_LOCKFILE},
     repository::{Findings, Repository},
 };
 
@@ -37,7 +37,7 @@ pub async fn resolve(repository: &Repository, files: &Files, start: Option<&[u8]
     let dir = tempfile::Builder::new().prefix("tt-gen-").tempdir().map_err(|e| failed(&e.to_string()))?;
     let prepare = || {
         let read = files.iter().filter(|(path, _)| ![MANIFEST, "turbo.json", FILE].contains(&path.as_str()));
-        read.into_iter().try_for_each(|(path, text)| write(&dir.path().join(path), text))?;
+        read.into_iter().try_for_each(|(path, text)| write(&dir.path().join(path), &text.replace(NOT_FOR_LOCKFILE, "")))?;
         start.map_or(Ok(()), |text| fs::write(dir.path().join(FILE), text))
     };
     prepare().map_err(|e| failed(&e.to_string()))?;

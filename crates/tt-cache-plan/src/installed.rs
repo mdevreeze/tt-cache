@@ -15,7 +15,7 @@ use crate::{
     Decisions, clean,
     files::{is_below, remove, write_json},
     manifest::Manifest,
-    secrets,
+    secrets, unread,
 };
 
 /// By path, with a checksum.
@@ -72,7 +72,9 @@ fn digest(decisions: &Decisions, path: &str) -> Option<String> {
 /// Puts them into the keys. A file belongs to the projects with the deepest folder around it.
 pub fn write_inputs(decisions: &Decisions, manifest: &Manifest, files: &Files) -> Result<(), String> {
     let mut inputs: BTreeMap<&str, BTreeMap<&str, &str>> = BTreeMap::new();
-    for (path, digest) in files {
+    // as for the files of Git: no build reads these, or the state of `unread` has them
+    let folders = || manifest.projects.values().flat_map(|project| project.folders()).map(String::as_str);
+    for (path, digest) in files.iter().filter(|(path, _)| !unread::is_setting(path, folders())) {
         let depth = |folders: &[String]| {
             folders.iter().filter(|folder| is_below(path, folder)).map(|folder| if folder == "." { 0 } else { folder.len() }).max()
         };
@@ -132,6 +134,13 @@ mod tests {
         sample.write("a/dist/gen.js", "edited");
         assert!(!sample.decisions.may_write().unwrap());
         assert_eq!((input(&sample, "a"), input(&sample, "all")), (Value::Null, json!(["top.js"])));
+    }
+
+    #[test]
+    fn settings_of_other_tools_are_in_no_key() {
+        let sample = sample();
+        assert!(install(&sample, &[(".agents/skills/x/SKILL.md", "1"), ("a/.claude/skills/x.md", "1"), ("a/claude/x.js", "1")]));
+        assert_eq!(["all", "a"].map(|project| input(&sample, project)), [Value::Null, json!(["a/claude/x.js"])]);
     }
 
     #[test]

@@ -2,6 +2,37 @@
 
 One entry per decision, newest first. Each entry says what was decided, why, and what it changes. Superseded entries stay, marked as such.
 
+## 2026-12-30 · What tt-cache adds to a build that runs again
+
+Michael asked for ways to speed up the eight projects of the benchmark that are slower with tt-cache, without building for edge cases. A sub-agent looked at each. In these
+projects one large task takes nearly all of the time and most commits change its sources, so it has to run. What is left is what tt-cache adds. In seconds on 4 CPUs, one
+next commit, the mean of three rounds; the normal build is of the same commit:
+
+| Project | Normal | Before | After | Full cache, before and after |
+| --- | ---: | ---: | ---: | ---: |
+| Flask | 4.1 | 5.3 | 4.5 | 1.1, 0.4 |
+| Jinja | 4.1 | 5.2 | 4.4 | 1.0, 0.5 |
+| Click | 8.6 | 9.7 | 9.0 | 1.2, 0.7 |
+| Werkzeug | 10.7 | 11.7 | 11.1 | 1.0, 0.4 |
+| uvicorn | 38.2 | 39.1 | 38.3 | 1.2, 0.4 |
+| FluentValidation | 14.3 | 15.8 | 14.5 | 1.2, 0.8 |
+| Vue Router | 9.3 | 11.6 | 10.7 | 4.1, 0.6 |
+| Redux Toolkit | 21.6 | 24.2 | 23.1 | 2.6, 2.0 |
+
+- **Turborepo comes with tt-cache**, as sccache does. Every run in a fresh checkout installed it with pnpm, for 0.6 to 1.3 s. `install-turbo.sh` puts it next to tt-cache, and it is in the
+  install package. Without it a run installs it as before. A job that downloads tt-cache each time now downloads these 27 MB there, and the benchmark does not count that.
+- **The MSBuild task comes compiled**, made with SDK 10 for SDK 10 and newer. Each fresh machine compiled it before the first solution build, for 1.4 s.
+- **pnpm only starts the tasks.** It started the version that the project pins for that, and looked for packages: `pmOnFail` and `verifyDepsBeforeRun` in the generated workspace.
+- **In CI nobody waits until a work folder is deleted**, such as the environment of a Python task: 0.2 s.
+- **`.agents` and `.claude` count as settings**, like `.github`. pnpm 12 can write links to skills there in an install. They were in the key of every task, so the look into the cache
+  before the install found nothing, and Vue Router installed its packages with a hit for every task. The rule for files that an install makes is now the same as for files in Git.
+
+Not done: to download packages while something else goes on (no gain in most rounds), to cache Python environments, bytecode or uv's store (as slow as a download), to run the tests of a
+project in parallel or in parts (it changes what the project tests), and to give Vue Router and Redux Toolkit finer tasks (that needs to know what each step reads, issue 28).
+
+The next commits of the benchmark are compared with the normal build of the base commit. For uvicorn that is wrong by up to 14 points either way: its tests take 28 to 40 s, depending on
+how pytest-xdist spreads five slow ones. The normal build of the same commit would be the fair one, at five more builds for each project.
+
 ## 2026-12-30 · Documentation and CI settings only count when the code can read them, in every language
 
 Michael asked why a commit that changes only documentation or CI files runs the tests again. The rule of 2026-12-28 was for Rust only, and too careful there: just, ripgrep, bat and

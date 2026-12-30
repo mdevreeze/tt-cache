@@ -37,7 +37,8 @@ Python projects run their tests, because building pure Python is a copy. The oth
 
 - **Nothing is kept between builds.** Each one gets a new container, without mounts. Before the clock starts, [measure.sh](container/measure.sh) stops
   if any package or compiler cache has content, or if the checkout has a file that Git does not track. Only the shared cache passes from one tt-cache build to the next.
-- **Downloads count** on both sides. Toolchains do not: they are in the image.
+- **Downloads count** on both sides. Toolchains do not: they are in the image. Neither does tt-cache itself, with sccache and Turborepo (27 MB): a CI
+  job downloads those once if its image does not have them, and the times here do not show that.
 - **One build at a time.** A second `bench.py` on the machine refuses to start. Before each build the runner waits until the CPUs are quiet, up to two
   minutes. If something else still uses more than 10%, the table marks the build as noisy. It cannot see work that starts during a build: leave the machine alone.
 - **Same environment.** All builds see the same variables, as in CI. As root, the runner also empties the kernel's file cache before each build.

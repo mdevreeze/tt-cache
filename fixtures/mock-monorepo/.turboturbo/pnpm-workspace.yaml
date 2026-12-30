@@ -1,2 +1,4 @@
 packages:
   - "pkgs/*"
+verifyDepsBeforeRun: false
+pmOnFail: ignore

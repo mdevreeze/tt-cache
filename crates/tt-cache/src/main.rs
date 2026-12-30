@@ -170,7 +170,7 @@ async fn main() -> ExitCode {
         }
         ["store", action, ..] if store::run(action, &args[2..]).await => {}
         ["dotnet", "guard", tracked, top, writes] => return compile_cache::check(tracked.as_ref(), top.as_ref(), writes.as_ref()),
-        ["dotnet", "prepare" | "save-local" | "counts" | "build-library" | "check-library", ..] => {
+        ["dotnet", "prepare" | "save-local" | "counts" | "bundle-task" | "build-library" | "check-library", ..] => {
             return with_checkout(async |home, _| {
                 let args: Vec<_> = args[1..].iter().map(String::as_str).collect();
                 compile_cache::run(home, &args).await.unwrap_or_else(|| Err(USAGE.to_owned()))

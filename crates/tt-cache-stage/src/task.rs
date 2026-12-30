@@ -84,7 +84,10 @@ pub fn run(checkout: &Checkout, task: &Task) -> Result<u8> {
     let folder = checkout.local(&format!("pkgs/{}/work", task.project))?;
     folder.fresh(&task.name, 0o700)?;
     let code = run.build();
-    folder.remove(&task.name)?;
+    // for example a Python environment. In CI nobody runs the task again here, so nobody waits for that; `fresh` does it otherwise
+    if !checkout.is_ci() {
+        folder.remove(&task.name)?;
+    }
     run.mark("done");
     code
 }

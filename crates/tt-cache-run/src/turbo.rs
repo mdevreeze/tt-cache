@@ -1,7 +1,7 @@
 use std::{
     fs::{self, File},
     io,
-    path::PathBuf,
+    path::{Path, PathBuf},
     process::Stdio,
     time::Duration,
 };
@@ -16,6 +16,8 @@ use crate::{
 
 /// Turborepo in `.turboturbo/`, for the tasks of this run.
 pub struct Turbo<'a> {
+    /// Where tt-cache is installed.
+    pub home: &'a Path,
     pub folder: &'a Folder,
     pub tasks: Vec<String>,
     /// The user's own arguments.
@@ -23,20 +25,35 @@ pub struct Turbo<'a> {
 }
 
 impl Turbo<'_> {
+    /// The one that comes with tt-cache (`install-turbo.sh`), when it has the version that the generated files ask for.
+    fn bundled(&self) -> Option<PathBuf> {
+        let package = json(&self.folder.path().join("package.json"));
+        let version = package["devDependencies"]["turbo"].as_str()?;
+        Some(self.home.join(format!("libexec/turbo-{version}"))).filter(|program| program.is_file())
+    }
+
     /// Never pnpm's link in `.bin`: that adds the path of the checkout to `NODE_PATH`, which is in the key of every JavaScript task, so none would hit
     /// in another folder.
-    fn program(&self) -> PathBuf {
+    fn installed(&self) -> PathBuf {
         self.folder.path().join("node_modules/turbo/bin/turbo")
     }
 
     fn command(&self, vars: &Vars) -> Command {
-        let mut command = vars.command(self.program(), self.folder.path());
+        let mut command = match self.bundled() {
+            Some(program) => {
+                let mut command = vars.command(program, self.folder.path());
+                // else it starts the one of `node_modules`, when an earlier version of tt-cache left one there
+                command.arg("--skip-infer");
+                command
+            }
+            None => vars.command(self.installed(), self.folder.path()),
+        };
         command.arg("run");
         command
     }
 
     pub fn is_installed(&self) -> bool {
-        self.program().is_file()
+        self.bundled().is_some() || self.installed().is_file()
     }
 
     /// The generated workspace has its own lockfile.
@@ -117,7 +134,7 @@ mod tests {
     }
 
     fn turbo(folder: &Folder) -> Turbo<'_> {
-        Turbo { folder, tasks: vec!["build".into(), "test".into()], args: vec!["--filter=x".into(), "--".into(), "-v".into()] }
+        Turbo { home: Path::new("/nonexistent"), folder, tasks: vec!["build".into(), "test".into()], args: vec!["--filter=x".into(), "--".into(), "-v".into()] }
     }
 
     #[tokio::test]
@@ -130,6 +147,26 @@ mod tests {
         let expected = "run build test --continue=dependencies-successful --summarize --output-logs=new-only --filter=x -- -v\n\
                         run build --filter=@tt-cache/a --only --force --root-turbo-json local/node_modules/state/run.turbo.json --summarize --output-logs=new-only\n";
         assert_eq!(fs::read_to_string(folder.path().join("calls")).unwrap(), expected);
+    }
+
+    #[tokio::test]
+    async fn the_program_that_comes_with_tt_cache() {
+        let (dir, folder) = with_turbo("echo installed >> calls");
+        let home = dir.path().join("home");
+        fs::create_dir_all(home.join("libexec")).unwrap();
+        let program = home.join("libexec/turbo-1.2.3");
+        fs::copy(folder.path().join("node_modules/turbo/bin/turbo"), &program).unwrap();
+        fs::write(&program, "#!/bin/sh\necho \"bundled $1 $2\" >> calls\n").unwrap();
+        let turbo = Turbo { home: &home, ..turbo(&folder) };
+        for version in ["1.2.3", "1.2.4"] {
+            fs::write(folder.path().join("package.json"), format!(r#"{{"devDependencies": {{"turbo": "{version}"}}}}"#)).unwrap();
+            assert_eq!(turbo.run(&Vars::inherited()).await, 0);
+        }
+        assert_eq!(fs::read_to_string(folder.path().join("calls")).unwrap(), "bundled --skip-infer run\ninstalled\n");
+        fs::remove_dir_all(folder.path().join("node_modules")).unwrap();
+        assert!(!turbo.is_installed());
+        fs::write(folder.path().join("package.json"), r#"{"devDependencies": {"turbo": "1.2.3"}}"#).unwrap();
+        assert!(turbo.is_installed());
     }
 
     #[tokio::test]

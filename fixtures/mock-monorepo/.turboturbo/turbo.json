@@ -134,6 +134,8 @@
         "!$TURBO_ROOT$/../dotnet/App/.vscode/**",
         "!$TURBO_ROOT$/../dotnet/App/.idea/**",
         "!$TURBO_ROOT$/../dotnet/App/.devcontainer/**",
+        "!$TURBO_ROOT$/../dotnet/App/.agents/**",
+        "!$TURBO_ROOT$/../dotnet/App/.claude/**",
         "!$TURBO_ROOT$/../dotnet/App/.pre-commit-config.yaml",
         "!$TURBO_ROOT$/../dotnet/App/.readthedocs.yaml",
         "$TURBO_ROOT$/state/named/dotnet-app.json"
@@ -214,6 +216,8 @@
         "!$TURBO_ROOT$/../dotnet/Lib/.vscode/**",
         "!$TURBO_ROOT$/../dotnet/Lib/.idea/**",
         "!$TURBO_ROOT$/../dotnet/Lib/.devcontainer/**",
+        "!$TURBO_ROOT$/../dotnet/Lib/.agents/**",
+        "!$TURBO_ROOT$/../dotnet/Lib/.claude/**",
         "!$TURBO_ROOT$/../dotnet/Lib/.pre-commit-config.yaml",
         "!$TURBO_ROOT$/../dotnet/Lib/.readthedocs.yaml",
         "$TURBO_ROOT$/state/named/dotnet-lib.json"
@@ -283,6 +287,8 @@
         "!$TURBO_ROOT$/../packages/ui-lib/.vscode/**",
         "!$TURBO_ROOT$/../packages/ui-lib/.idea/**",
         "!$TURBO_ROOT$/../packages/ui-lib/.devcontainer/**",
+        "!$TURBO_ROOT$/../packages/ui-lib/.agents/**",
+        "!$TURBO_ROOT$/../packages/ui-lib/.claude/**",
         "!$TURBO_ROOT$/../packages/ui-lib/.pre-commit-config.yaml",
         "!$TURBO_ROOT$/../packages/ui-lib/.readthedocs.yaml",
         "$TURBO_ROOT$/state/named/js-mock-ui-lib.json"
@@ -353,6 +359,8 @@
         "!$TURBO_ROOT$/../packages/ui-lib/.vscode/**",
         "!$TURBO_ROOT$/../packages/ui-lib/.idea/**",
         "!$TURBO_ROOT$/../packages/ui-lib/.devcontainer/**",
+        "!$TURBO_ROOT$/../packages/ui-lib/.agents/**",
+        "!$TURBO_ROOT$/../packages/ui-lib/.claude/**",
         "!$TURBO_ROOT$/../packages/ui-lib/.pre-commit-config.yaml",
         "!$TURBO_ROOT$/../packages/ui-lib/.readthedocs.yaml",
         "$TURBO_ROOT$/state/named/js-mock-ui-lib.json"
@@ -422,6 +430,8 @@
         "!$TURBO_ROOT$/../packages/utils/.vscode/**",
         "!$TURBO_ROOT$/../packages/utils/.idea/**",
         "!$TURBO_ROOT$/../packages/utils/.devcontainer/**",
+        "!$TURBO_ROOT$/../packages/utils/.agents/**",
+        "!$TURBO_ROOT$/../packages/utils/.claude/**",
         "!$TURBO_ROOT$/../packages/utils/.pre-commit-config.yaml",
         "!$TURBO_ROOT$/../packages/utils/.readthedocs.yaml",
         "$TURBO_ROOT$/state/named/js-mock-utils.json"
@@ -492,6 +502,8 @@
         "!$TURBO_ROOT$/../packages/utils/.vscode/**",
         "!$TURBO_ROOT$/../packages/utils/.idea/**",
         "!$TURBO_ROOT$/../packages/utils/.devcontainer/**",
+        "!$TURBO_ROOT$/../packages/utils/.agents/**",
+        "!$TURBO_ROOT$/../packages/utils/.claude/**",
         "!$TURBO_ROOT$/../packages/utils/.pre-commit-config.yaml",
         "!$TURBO_ROOT$/../packages/utils/.readthedocs.yaml",
         "$TURBO_ROOT$/state/named/js-mock-utils.json"
@@ -561,6 +573,8 @@
         "!$TURBO_ROOT$/../apps/web/.vscode/**",
         "!$TURBO_ROOT$/../apps/web/.idea/**",
         "!$TURBO_ROOT$/../apps/web/.devcontainer/**",
+        "!$TURBO_ROOT$/../apps/web/.agents/**",
+        "!$TURBO_ROOT$/../apps/web/.claude/**",
         "!$TURBO_ROOT$/../apps/web/.pre-commit-config.yaml",
         "!$TURBO_ROOT$/../apps/web/.readthedocs.yaml",
         "$TURBO_ROOT$/state/named/js-mock-web.json"
@@ -632,6 +646,8 @@
         "!$TURBO_ROOT$/../apps/web/.vscode/**",
         "!$TURBO_ROOT$/../apps/web/.idea/**",
         "!$TURBO_ROOT$/../apps/web/.devcontainer/**",
+        "!$TURBO_ROOT$/../apps/web/.agents/**",
+        "!$TURBO_ROOT$/../apps/web/.claude/**",
         "!$TURBO_ROOT$/../apps/web/.pre-commit-config.yaml",
         "!$TURBO_ROOT$/../apps/web/.readthedocs.yaml",
         "$TURBO_ROOT$/state/named/js-mock-web.json"
@@ -702,6 +718,8 @@
         "!$TURBO_ROOT$/../apps/web/.vscode/**",
         "!$TURBO_ROOT$/../apps/web/.idea/**",
         "!$TURBO_ROOT$/../apps/web/.devcontainer/**",
+        "!$TURBO_ROOT$/../apps/web/.agents/**",
+        "!$TURBO_ROOT$/../apps/web/.claude/**",
         "!$TURBO_ROOT$/../apps/web/.pre-commit-config.yaml",
         "!$TURBO_ROOT$/../apps/web/.readthedocs.yaml",
         "$TURBO_ROOT$/state/named/js-mock-web.json"
@@ -850,6 +868,8 @@
         "!$TURBO_ROOT$/../py/analytics/.vscode/**",
         "!$TURBO_ROOT$/../py/analytics/.idea/**",
         "!$TURBO_ROOT$/../py/analytics/.devcontainer/**",
+        "!$TURBO_ROOT$/../py/analytics/.agents/**",
+        "!$TURBO_ROOT$/../py/analytics/.claude/**",
         "!$TURBO_ROOT$/../py/analytics/.pre-commit-config.yaml",
         "!$TURBO_ROOT$/../py/analytics/.readthedocs.yaml",
         "$TURBO_ROOT$/state/named/py-analytics.json"
@@ -933,6 +953,8 @@
         "!$TURBO_ROOT$/../rust/cli/.vscode/**",
         "!$TURBO_ROOT$/../rust/cli/.idea/**",
         "!$TURBO_ROOT$/../rust/cli/.devcontainer/**",
+        "!$TURBO_ROOT$/../rust/cli/.agents/**",
+        "!$TURBO_ROOT$/../rust/cli/.claude/**",
         "!$TURBO_ROOT$/../rust/cli/.pre-commit-config.yaml",
         "!$TURBO_ROOT$/../rust/cli/.readthedocs.yaml",
         "!$TURBO_ROOT$/../rust/core/*.md",
@@ -947,6 +969,8 @@
         "!$TURBO_ROOT$/../rust/core/.vscode/**",
         "!$TURBO_ROOT$/../rust/core/.idea/**",
         "!$TURBO_ROOT$/../rust/core/.devcontainer/**",
+        "!$TURBO_ROOT$/../rust/core/.agents/**",
+        "!$TURBO_ROOT$/../rust/core/.claude/**",
         "!$TURBO_ROOT$/../rust/core/.pre-commit-config.yaml",
         "!$TURBO_ROOT$/../rust/core/.readthedocs.yaml",
         "$TURBO_ROOT$/state/named/rust-rust.build.json"
@@ -1031,6 +1055,8 @@
         "!$TURBO_ROOT$/../rust/cli/.vscode/**",
         "!$TURBO_ROOT$/../rust/cli/.idea/**",
         "!$TURBO_ROOT$/../rust/cli/.devcontainer/**",
+        "!$TURBO_ROOT$/../rust/cli/.agents/**",
+        "!$TURBO_ROOT$/../rust/cli/.claude/**",
         "!$TURBO_ROOT$/../rust/cli/.pre-commit-config.yaml",
         "!$TURBO_ROOT$/../rust/cli/.readthedocs.yaml",
         "!$TURBO_ROOT$/../rust/core/*.md",
@@ -1045,6 +1071,8 @@
         "!$TURBO_ROOT$/../rust/core/.vscode/**",
         "!$TURBO_ROOT$/../rust/core/.idea/**",
         "!$TURBO_ROOT$/../rust/core/.devcontainer/**",
+        "!$TURBO_ROOT$/../rust/core/.agents/**",
+        "!$TURBO_ROOT$/../rust/core/.claude/**",
         "!$TURBO_ROOT$/../rust/core/.pre-commit-config.yaml",
         "!$TURBO_ROOT$/../rust/core/.readthedocs.yaml",
         "$TURBO_ROOT$/state/named/rust-rust.json"
