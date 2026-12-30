@@ -53,6 +53,22 @@ const SPARE_LIMIT: Duration = Duration::from_secs(8);
 /// For a plan of all tasks, when nothing else limits it.
 const PLAN_LIMIT: Duration = Duration::from_secs(120);
 
+type Fingerprints = JoinHandle<Result<Vec<String>, String>>;
+
+/// The JavaScript packages that a run needs.
+enum Packages {
+    Nothing,
+    /// Those of these folders of the workspace, and what they need. `""` is the root.
+    Of(Vec<String>),
+    All,
+}
+
+/// Also in the folders below it: a new store has a folder for the version of pnpm.
+fn has_files(folder: &Path) -> bool {
+    let mut entries = fs::read_dir(folder).into_iter().flatten().flatten();
+    entries.any(|entry| entry.file_type().is_ok_and(|kind| !kind.is_dir() || has_files(&entry.path())))
+}
+
 /// Why the run ends early: the exit code, and what the user must know, when nobody has said it yet.
 struct Failed(u8, String);
 
@@ -85,6 +101,7 @@ pub async fn run(home: &Path, folder: &Folder, args: &[String]) -> u8 {
         started: Instant::now(),
         service: Service::Off,
         has_sccache: false,
+        has_some_packages: false,
         fingerprints: None,
     };
     let code = tokio::select! {
@@ -136,8 +153,10 @@ struct Run<'a> {
     started: Instant,
     service: Service,
     has_sccache: bool,
+    /// Only the JavaScript packages that the tasks need are installed.
+    has_some_packages: bool,
     /// Finds the versions of the tools while other things go on. Its result is what changed, for the user.
-    fingerprints: Option<JoinHandle<Result<Vec<String>, String>>>,
+    fingerprints: Option<Fingerprints>,
 }
 
 impl Run<'_> {
@@ -200,53 +219,76 @@ impl Run<'_> {
 
     /// Turborepo, the package stores, and the JavaScript packages of the repository.
     async fn install(&mut self) -> Result<(), Failed> {
-        self.folder.mark("tt-cache: turbo install check");
-        if !self.turbo.is_installed() {
-            eprintln!("tt-cache: installing turbo into .turboturbo/ ...");
-            if !self.folder.path().join("pnpm-lock.yaml").is_file() {
-                return Err(Failed(2, format!("{}/pnpm-lock.yaml missing - run 'tt-cache gen'", self.folder.path().display())));
-            }
-            if !self.turbo.install(&self.vars).await {
-                return Err(Failed(1, "turbo install failed".to_owned()));
-            }
-        }
-
-        self.folder.mark("tt-cache: package store restores");
-        let env = self.env();
-        if let Some(budget) = store::budget_for_all(&env).filter(|_| !self.local_only) {
-            let (manifest, logs) = (self.folder.path().join("manifest.json"), self.folder.state());
-            let restores = within(budget, |stop| async move { store::restore_all(&env, &manifest, &logs, &stop).await }).await;
-            self.vars.apply(restores.unwrap_or_default());
-        }
-
-        // while pnpm installs, but not before the stores: a toolchain is looked up as the build will see it
-        let (home, folder, vars) = (self.home.to_owned(), Folder::of(self.folder.checkout()), self.vars.clone());
-        self.fingerprints = Some(tokio::spawn(async move { tt_cache_plan::write_fingerprints(&home, &folder, &vars).await }));
+        self.folder.mark("tt-cache: turbo install check, package store restores");
+        let (installed, restored) = tokio::join!(self.install_turbo(), self.restore_stores());
+        (self.vars, self.fingerprints) = (restored.0, Some(restored.1));
+        installed?;
 
         if !self.folder.checkout().join("pnpm-lock.yaml").is_file() {
             return Ok(());
         }
         self.folder.mark("tt-cache: is the js install needed");
-        if self.can_leave_out_install().await? {
+        let packages = self.needed_packages().await?;
+        if matches!(packages, Packages::Nothing) {
             eprintln!("tt-cache: the cache has every task: pnpm install left out (TT_CACHE_INSTALL=always installs anyway)");
             // nothing is built, so there is nothing to write
             self.vars.set("TT_CACHE_WRITE", "0");
             return self.folder.set_not_installed(true).map_err(|e| Failed(1, format!("cannot write the state of the run: {e}")));
         }
         self.folder.mark("tt-cache: js install");
-        self.install_packages().await
+        self.install_packages(&packages).await
     }
 
-    /// In CI, a run whose tasks are all in the shared cache builds nothing, so it needs no packages. This only looks which entries there are, and what is
-    /// decided here is decided again later.
-    async fn can_leave_out_install(&mut self) -> Result<bool, Failed> {
-        if self.local_only || !Decisions::of(self.folder.checkout(), self.vars.clone()).may_spare_install() {
-            return Ok(false);
+    async fn install_turbo(&self) -> Result<(), Failed> {
+        if self.turbo.is_installed() {
+            return Ok(());
         }
+        eprintln!("tt-cache: installing turbo into .turboturbo/ ...");
+        if !self.folder.path().join("pnpm-lock.yaml").is_file() {
+            return Err(Failed(2, format!("{}/pnpm-lock.yaml missing - run 'tt-cache gen'", self.folder.path().display())));
+        }
+        if self.turbo.install(&self.vars).await { Ok(()) } else { Err(Failed(1, "turbo install failed".to_owned())) }
+    }
+
+    /// Returns the variables with the restored stores, and the search for the versions of the tools.
+    async fn restore_stores(&self) -> (Vars, Fingerprints) {
+        let (env, mut vars) = (self.env(), self.vars.clone());
+        if let Some(budget) = store::budget_for_all(&env).filter(|_| !self.local_only) {
+            let (manifest, logs) = (self.folder.path().join("manifest.json"), self.folder.state());
+            let restores = within(budget, |stop| async move { store::restore_all(&env, &manifest, &logs, &stop).await }).await;
+            vars.apply(restores.unwrap_or_default());
+        }
+        // while other things go on, but not before the stores: a toolchain is looked up as the build will see it
+        let (home, folder, seen) = (self.home.to_owned(), Folder::of(self.folder.checkout()), vars.clone());
+        (vars, tokio::spawn(async move { tt_cache_plan::write_fingerprints(&home, &folder, &seen).await }))
+    }
+
+    /// In CI, a run installs only what it needs: nothing when all of its tasks are in the shared cache, else the packages of the projects that it builds.
+    async fn needed_packages(&mut self) -> Result<Packages, Failed> {
+        if !Decisions::of(self.folder.checkout(), self.vars.clone()).may_spare_install() {
+            return Ok(Packages::All);
+        }
+        if self.has_every_task().await? {
+            return Ok(Packages::Nothing);
+        }
+        // what a run puts in an empty store is saved for all runs with this lockfile
+        if self.vars.get("pnpm_config_store_dir").is_some_and(|store| !has_files(Path::new(store))) {
+            return Ok(Packages::All);
+        }
+        // Turborepo has made its plan by now, if it looked for the tasks
+        if !self.turbo.has_plan() && !self.turbo.plan(&self.vars, SPARE_LIMIT).await {
+            return Ok(Packages::All);
+        }
+        let plan = self.turbo.plan_file();
+        let folders = self.plan(move |decisions| Ok(decisions.folders_to_install(&plan))).await;
+        Ok(folders.ok().flatten().map_or(Packages::All, Packages::Of))
+    }
+
+    /// Whether the shared cache has all tasks of the run. This only looks which entries there are, and what is decided here is decided again later.
+    async fn has_every_task(&mut self) -> Result<bool, Failed> {
         let env = self.env();
-        let Some((storage, _)) = Job::open(&env).and_then(|job| remote::open(&env, &job).ok()) else {
-            return Ok(false);
-        };
+        let storage = if self.local_only { None } else { Job::open(&env).and_then(|job| remote::open(&env, &job).ok()) };
+        let Some((storage, _)) = storage else { return Ok(false) };
         // next to the fingerprints: both take a while, and the install waits for them
         let decisions = Decisions::of(self.folder.checkout(), self.vars.clone()).quietly();
         let decided = tokio::task::spawn_blocking(move || decisions.find_uncached().and_then(|()| decisions.may_write()));
@@ -269,12 +311,13 @@ impl Run<'_> {
     async fn install_after_all(&mut self) -> Result<(), Failed> {
         eprintln!("tt-cache: not every task came from the cache: installing the JavaScript packages now");
         self.folder.set_not_installed(false).map_err(|e| Failed(1, format!("cannot write the state of the run: {e}")))?;
-        self.install_packages().await?;
+        self.install_packages(&Packages::All).await?;
         self.decide().await
     }
 
     /// Never changes the lockfile.
-    async fn install_packages(&self) -> Result<(), Failed> {
+    async fn install_packages(&mut self, packages: &Packages) -> Result<(), Failed> {
+        self.has_some_packages = matches!(packages, Packages::Of(_));
         let start = Instant::now();
         let log = self.folder.state().join("pnpm-install.log");
         let note = async |step: fn(&Checkout) -> Result<(), Error>| {
@@ -285,8 +328,14 @@ impl Run<'_> {
         note(tt_cache_stage::before_install).await;
         self.plan(Decisions::before_install).await.map_err(|why| Failed(2, why))?;
         let mut pnpm = self.vars.command("pnpm", self.folder.checkout());
+        pnpm.args(["install", "--frozen-lockfile"]);
+        if let Packages::Of(folders) = packages {
+            eprintln!("tt-cache: pnpm installs what {} package(s) of the workspace need (TT_CACHE_INSTALL=always installs all)", folders.len());
+            // the dots: with the packages of the workspace that it needs
+            pnpm.args(folders.iter().map(|folder| if folder.is_empty() { "--filter={.}".to_owned() } else { format!("--filter={{{folder}}}...") }));
+        }
         let status = match File::create(&log).and_then(|output| Ok((output.try_clone()?, output))) {
-            Ok((out, err)) => pnpm.args(["install", "--frozen-lockfile"]).stdout(out).stderr(err).status().await,
+            Ok((out, err)) => pnpm.stdout(out).stderr(err).status().await,
             Err(error) => Err(error),
         };
         if !status.is_ok_and(|status| status.success()) {
@@ -435,6 +484,11 @@ impl Run<'_> {
         }
         if check != 0 {
             eprintln!("tt-cache: artifact check failed (rc={check}): the run is NOT successful");
+        }
+        if code != 0 && self.has_some_packages {
+            eprintln!(
+                "tt-cache: only the packages that these projects declare were installed. If a build misses one, declare it, or set TT_CACHE_INSTALL=always"
+            );
         }
         Ok(if code == 0 { check.min(1) } else { code })
     }

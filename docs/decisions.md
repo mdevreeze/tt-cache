@@ -2,6 +2,32 @@
 
 One entry per decision, newest first. Each entry says what was decided, why, and what it changes. Superseded entries stay, marked as such.
 
+## 2026-12-29 · CI installs only what a run needs, and an artifact has each file once
+
+Michael asked why three projects took longer with tt-cache than without on real commits, and for fixes that are not made for these projects. In seconds on 4 CPUs,
+one round, the normal build, an empty cache, a full cache and the mean of five real commits: Jellyfin 76.4, 51.9, 6.4 and 30.2, tRPC 17.8, 13.6, 1.0 and
+13.6, Redux Toolkit 16.2, 19.0, 2.0 and 19.2.
+
+- **tRPC: `pnpm install`.** It installed 2,072 packages for 55 projects, and the seven builds need 842 of them. In CI, a run that builds only JavaScript now installs what
+  its projects, the ones that they use, and the root declare. The two entries below left this alone because pnpm then hoists other packages and no key shows
+  that. But no key shows it for a whole install either: a key has the packages that the project declares, by the lockfile, and what an unrelated project adds
+  is not in it. A smaller install is closer to the key. The 368 files that tRPC builds are the same both ways.
+  The cost: a build that uses a package that it does not declare can fail in CI, and a later step can miss packages. The log then names `TT_CACHE_INSTALL=always`. This
+  default was chosen while the pull request was made, for Michael to review. A failed build is not tried again with everything: that would hide the mistake, and
+  make every failing build slower. A run that fills an empty store for `tt-cache store` installs everything, because the key of that store is the whole lockfile.
+- **Jellyfin: copies.** A solution build puts a library in the folder of every project that uses it: 6,067 files, of which 982 differ. An artifact now has a
+  file with the same name and content once (`same_as` in its list). Only with the same name, because the search for secrets goes by name. Outputs are also
+  put in place side by side.
+- **Jellyfin: the benchmark.** It turned NuGet's audit off with a file next to `Microsoft.Common.targets`. With such a file tt-cache cannot be sure how a project is
+  compiled, and it caches no compile. Every .NET result since that change was measured that way. The file is now in `Microsoft.Common.props`.
+- **All:** Turborepo is installed while the stores are restored and the tools are looked up, which saves about 1 s.
+
+Redux Toolkit stays slower. One package takes nearly all of its build time and changes in every one of these commits, so there is nothing to take from the cache.
+
+To cache the installed `node_modules` was measured for tRPC, and not done. Installing the 842 packages takes 8.6 s: 0.7 s to put them in place and the rest to
+download and unpack. An archive of `node_modules` is 223 MB and takes 4.2 s to unpack, before the time to download it. An archive of pnpm's store is 255 MB and
+takes 4.7 s in total. That one exists already as `tt-cache store`, and works for every project.
+
 ## 2026-12-29 · Tasks wait only for what they use
 
 Michael asked for faster builds with an empty cache. In seconds on 4 CPUs, before and after, with an empty cache: Redux Toolkit went from 25.4 to 20.4 (a normal
@@ -16,7 +42,7 @@ already faster than a normal build, so nothing changed there.
   has a `[[link]]` still waits. Bytecode goes to a folder of the task. It was turned off, so every Python process that a test started compiled all its imports.
 - **pnpm** says where its store is only when Git finds unexpected files. That question took 0.4 s, three times in each run.
 
-`pnpm install` was left alone. To install only the selected packages would be faster, but it changes what pnpm hoists, and no key shows that.
+Superseded by the entry above: `pnpm install` was left alone. To install only the selected packages would be faster, but it changes what pnpm hoists, and no key shows that.
 
 ## 2026-12-29 · No `pnpm install` in CI when the cache has every task
 
@@ -27,7 +53,7 @@ installed and the tasks run as before, without writing.
 
 The cost: `node_modules` is missing after such a run, so a job whose later steps need it must set `TT_CACHE_INSTALL=always`. Without it, that job fails only when
 everything is in the cache. This default was chosen while the pull request was made, for Michael to review. An install script of an unrelated package that
-writes into a package of the run is not noticed. Installing only the packages of the selected projects was not done: pnpm would hoist others, and no key shows that.
+writes into a package of the run is not noticed. Installing only the packages of the selected projects was not done: pnpm would hoist others, and no key shows that (superseded, see above).
 
 The versions of node and pnpm are now asked once for all packages where nothing chooses another version, not in each folder: 1.3 instead of 5 s for trpc.
 

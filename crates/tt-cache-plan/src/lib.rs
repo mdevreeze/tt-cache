@@ -3,7 +3,7 @@
 //! First, what a run may cache. A key can only cover what Git knows about the checkout. So a task whose build could read something else runs uncached, with
 //! everything that depends on it, and a checkout with such files does not write to the shared cache.
 //!
-//! It also decides when a run needs no install (`spare.rs`).
+//! It also decides how much of the install a run needs (`spare.rs`).
 //!
 //! Second, what the keys need to know about the tools: their versions, and the parts of lockfiles and settings that a task uses.
 
@@ -72,14 +72,19 @@ impl Decisions {
         installed::after_install(self)
     }
 
-    /// Whether the install of the JavaScript packages can be left out when the cache has every task.
+    /// Whether this run may install less than all JavaScript packages.
     pub fn may_spare_install(&self) -> bool {
         spare::is_possible(self)
     }
 
-    /// Which hashes the cache must have for that. `Err` says why the install is needed anyway. `plan` is the report of Turborepo's dry run.
+    /// Which hashes the cache must have to install nothing. `Err` says why the install is needed anyway. `plan` is the report of Turborepo's dry run.
     pub fn hashes_that_spare_install(&self, plan: &Path) -> Result<Vec<String>, String> {
         spare::hashes(self, plan)
+    }
+
+    /// The folders whose JavaScript packages the run needs when it does build. `None` is all of them.
+    pub fn folders_to_install(&self, plan: &Path) -> Option<Vec<String>> {
+        spare::needed(self, plan)
     }
 
     /// Whether this run may write: not when the checkout has files that Git does not know.

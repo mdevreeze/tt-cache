@@ -21,10 +21,12 @@ What tt-cache promises, the settings that need explaining, and what it does not 
   `pnpm-lock.yaml`, does not wait for that one, and any change in its sources still rebuilds it. Python tests run from the sources, without a wheel.
 - **Only a clean checkout writes to the shared cache.** Files that the repository's own install scripts make are allowed: their content is in the key of the
   project that they are in, or of every project. So is the folder of Git's hooks, which is in no key.
-- **In CI, no `pnpm install` when the shared cache has every task of the run.** Nothing is built then. The log and the summary say so, and `node_modules` and
-  what install scripts make are missing: set `TT_CACHE_INSTALL=always` in a job whose later steps need it. The install still runs when a task is not cached, when an entry turns out to be damaged,
-  or when a package that the tasks need, or the root, has an install script of its own (other than one for Git hooks): its files are in the keys. An install script
-  of any other package does not count. A run outside CI always installs.
+- **In CI, `pnpm install` installs only what the run needs.** Nothing when the shared cache has every task of the run, because nothing is built then. Otherwise,
+  when only JavaScript projects are built, the packages of these projects, of the projects that they use, and of the root. The log says so. Set
+  `TT_CACHE_INSTALL=always` to install everything: in a job whose later steps need other packages or what install scripts make, or when a build uses a
+  package that no project of the run declares. A run that fills an empty store for [`tt-cache store`](../tt-cache/README.md) installs everything by itself.
+- **What an install script makes is in the keys.** So the install is never skipped when a package that the tasks need, or the root, has an install script
+  of its own (other than one for Git hooks). An install script of any other package does not count. A run outside CI always installs everything.
 - **One run at a time per checkout.** `gen`, `run` and `verify` wait for each other.
 
 Reads that no key covers, unless you declare them:

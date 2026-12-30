@@ -104,7 +104,7 @@ class Tree:
                 p.write_text(content)
             meta[rel] = {"sha256": hashlib.sha256(content.encode()).hexdigest(), "size": len(content.encode()), "mode": 0o644}
         d.mkdir(parents=True, exist_ok=True)
-        (d / "MANIFEST").write_text(json.dumps({"v": 3, "slug": slug, "task": task, "files": meta, "ms": 1}))
+        (d / "MANIFEST").write_text(json.dumps({"v": 4, "slug": slug, "task": task, "files": meta, "ms": 1}))
 
     def close(self):
         self.td.cleanup()
@@ -1730,6 +1730,48 @@ class P3_FromSourceCapture(unittest.TestCase):
         r = self.t.stage("check", self.t.summary([("a", "build", "HIT", 0)]))
         self.assertEqual(r.returncode, 3, r.stderr)
         self.assertIn("no secret source", r.stderr)
+
+
+class CopiesAreStoredOnce(unittest.TestCase):
+    """a solution build puts the same library in the folder of each project"""
+    def setUp(self):
+        self.t = Tree({"a": {"lang": "js", "dir": "a", "outputs": {"build": ["out/a/**"]}}})
+        self.addCleanup(self.t.close)
+        self.t.task("a", "build", 'mkdir -p "$W/out/a/1" "$W/out/a/2" && echo lib > "$W/out/a/1/x.dll" && cp "$W/out/a/1/x.dll" "$W/out/a/2/x.dll" && '
+                                  'chmod +x "$W/out/a/2/x.dll" && echo lib > "$W/out/a/2/y.dll" && echo LIB > "$W/out/a/x.dll"')
+        r = self.t.run_task("a", "build")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.out = self.t.gen / "pkgs/a/out/build"
+        self.list = json.loads((self.out / "MANIFEST").read_text())
+
+    def restore(self, *flags):
+        (self.out / "MANIFEST").write_text(json.dumps(self.list))
+        return self.t.stage("check", self.t.summary([("a", "build", "HIT", 0)]), *flags)
+
+    def test_a_file_with_the_same_name_and_content_is_stored_once(self):
+        same = {path: file.get("same_as") for path, file in self.list["files"].items()}
+        self.assertEqual(same, {"out/a/1/x.dll": None, "out/a/2/x.dll": "out/a/1/x.dll", "out/a/2/y.dll": None, "out/a/x.dll": None})
+        self.assertFalse((self.out / "files/out/a/2/x.dll.tt-blob").exists())
+        for folder in ("1", "2"):
+            shutil.rmtree(self.t.root / "out/a" / folder, ignore_errors=True)
+        r = self.restore("--materialize")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        texts = {p: (self.t.root / p).read_text() for p in same}
+        self.assertEqual(texts, {"out/a/1/x.dll": "lib\n", "out/a/2/x.dll": "lib\n", "out/a/2/y.dll": "lib\n", "out/a/x.dll": "LIB\n"})
+        self.assertEqual([os.access(self.t.root / f"out/a/{n}/x.dll", os.X_OK) for n in "12"], [False, True], "each has its own mode")
+        self.assertIn("4 already identical", self.restore("--materialize").stderr)
+
+    def test_a_copy_of_something_else_is_invalid(self):
+        for first in ("out/a/x.dll", "out/a/2/y.dll", "out/a/2/x.dll", "out/a/gone/x.dll", "../x.dll"):
+            with self.subTest(first):
+                self.list["files"]["out/a/2/x.dll"]["same_as"] = first
+                r = self.restore()
+                self.assertEqual(r.returncode, 3, r.stderr)
+                self.assertIn("is no copy of", r.stderr)
+
+    def test_a_damaged_file_damages_its_copies(self):
+        (self.out / "files/out/a/1/x.dll.tt-blob").write_text("bad\n")
+        self.assertEqual(self.restore().returncode, 3)
 
 
 class P3_PartialPlacement(unittest.TestCase):
