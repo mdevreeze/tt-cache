@@ -4,7 +4,7 @@ use std::{collections::BTreeSet, sync::LazyLock};
 
 use tt_cache_plan::{
     files::{is_below, join},
-    unread_patterns,
+    leaves_out_unread, unread_patterns,
 };
 use tt_cache_stage::policy::Policy;
 
@@ -43,11 +43,14 @@ pub fn of(project: &Project, repository: &Repository, findings: &mut Findings) -
             inputs.push(reference(shared));
         }
     }
-    if project.lang == Lang::Rust {
-        inputs.extend(unread_patterns(project.folders()).map(|pattern| without(&pattern)));
-    }
     inputs.extend(project.unread.iter().map(|pattern| without(pattern)));
     inputs
+}
+
+/// The files that a task leaves out, unless `tt-cache run` finds that the code can read them.
+pub fn seldom_read(project: &Project, task: &str) -> impl Iterator<Item = String> {
+    let folders = if leaves_out_unread(project.lang.id(), task) { project.folders() } else { &[] };
+    unread_patterns(folders).map(|pattern| without(&pattern))
 }
 
 /// The sources of a project alone, for the key of another one.

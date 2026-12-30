@@ -1,152 +1,139 @@
-//! Markdown files and the settings of a code host or an editor, directly in the folder of a crate, change often, and most builds never read them. But Rust code
-//! can: `include_str!("../README.md")`, or a test that opens a workflow. So the generator leaves these files out of the inputs of a Rust project, and in every
-//! run the checksums of those that its code can name go to `state/named/<project>.json`, which is an input.
+//! Documentation, and the settings of a code host or an editor, change often, and most builds and tests never read them. But code can:
+//! `include_str!("../README.md")`, or a test that opens a workflow. So the generator leaves these files out of the inputs, and in every run the checksums of
+//! those that the code of a project can name go to `state/named/<project>.json`, which is an input. For a build of Rust code that is
+//! `<project>.build.json`: it can read less than the tests.
+
+mod code;
+mod rust;
 
 use std::{
     collections::{BTreeMap, BTreeSet},
     fs,
-    sync::LazyLock,
 };
 
-use regex::Regex;
-use tt_cache_stage::{Glob, hash, parallel, policy::Policy};
+use tt_cache_stage::{Glob, hash, policy::Policy};
 
 use crate::{
     Decisions,
     files::{is_below, join, keep_only, walk, write_json},
     manifest::{Manifest, Project},
 };
+use code::{Code, Name};
 
-const FOLDERS: [&str; 5] = [".github", ".gitlab", ".circleci", ".vscode", ".idea"];
+/// Endings of documentation: directly in the folder of a project, and anywhere in one of these folders there.
+const ENDS: [&str; 2] = ["md", "rst"];
+const DOCUMENTATION: [&str; 2] = ["docs", "doc"];
+const SETTINGS: [&str; 6] = [".github", ".gitlab", ".circleci", ".vscode", ".idea", ".devcontainer"];
+const SETTINGS_FILES: [&str; 2] = [".pre-commit-config.yaml", ".readthedocs.yaml"];
 /// The files of a project in this many folders at most: Turborepo has a limit for the patterns of a task.
 const MOST_FOLDERS: usize = 64;
 
-/// Code that finds Markdown files without a full name: `"*.md"`, `"{name}.md"`, `with_extension("md")`. The text is in small letters.
-static ANY_MARKDOWN: LazyLock<Regex> = LazyLock::new(|| Regex::new(r#"(?:^|[^\w-])\.md\b|"md"|cargo_pkg_readme"#).expect("a constant"));
-/// Code that takes the whole folder of the crate.
-static ANY_FILE: LazyLock<Regex> = LazyLock::new(|| {
-    let takes = r"(?:\bfolder\s*=|\binclude_dir!\s*\(|\bread_dir\s*\(|\bwalk\w*::new\s*\()";
-    Regex::new(&format!(r#"{takes}\s*&?(?:"(?:\./?|\$cargo_manifest_dir/?)"|env!\s*\(\s*"cargo_manifest_dir"\s*\)\s*\))"#)).expect("a constant")
-});
-
-/// What the generator leaves out of the inputs of a Rust project with these folders.
-pub fn patterns(folders: &[String]) -> impl Iterator<Item = String> {
-    let of = |folder: &String| {
-        let settings = FOLDERS.iter().map(|name| join(folder, name) + "/**");
-        [join(folder, "*.md")].into_iter().chain(settings).collect::<Vec<_>>()
-    };
-    folders.iter().take(MOST_FOLDERS).flat_map(of)
+/// Whether the task can do without these files. A linter reads all that it finds, and a Python build packs the sources with their documentation.
+pub fn applies(lang: &str, task: &str) -> bool {
+    task != "lint" && (lang, task) != ("py", "build")
 }
 
-/// Writes the state of every Rust project.
+/// What the generator leaves out of the inputs of a project with these folders.
+pub fn patterns(folders: &[String]) -> impl Iterator<Item = String> {
+    let documentation = ENDS.iter().flat_map(|end| {
+        let below = DOCUMENTATION.iter().map(move |folder| format!("{folder}/**/*.{end}"));
+        [format!("*.{end}")].into_iter().chain(below)
+    });
+    let settings = SETTINGS.iter().map(|folder| format!("{folder}/**")).chain(SETTINGS_FILES.map(str::to_owned));
+    let patterns: Vec<_> = documentation.chain(settings).collect();
+    folders.iter().take(MOST_FOLDERS).flat_map(move |folder| patterns.iter().map(|pattern| join(folder, pattern)).collect::<Vec<_>>())
+}
+
+/// The state that is an input of a task, for the project `*`.
+pub fn state(lang: &str, task: &str) -> &'static str {
+    if lang == "rust" && task != "test" { "named/*.build.json" } else { "named/*.json" }
+}
+
+/// Writes the state of every project.
 pub fn find(decisions: &Decisions, manifest: &Manifest) -> Result<(), String> {
-    let projects: Vec<_> = manifest.projects.iter().filter(|(_, project)| project.lang == "rust").collect();
-    let folder = decisions.folder.path().join("state/named");
-    for (name, project) in &projects {
-        write_json(folder.join(format!("{name}.json")), &named(decisions, project))?;
+    let folder = decisions.folder.path().join("state");
+    let (mut names, mut codes) = (BTreeSet::new(), BTreeMap::new());
+    for (name, project) in &manifest.projects {
+        let candidates = candidates(decisions, project);
+        let mut write = |task: &str, code: &[&Code]| {
+            let file = state(&project.lang, task).replace('*', name);
+            names.insert(file.trim_start_matches("named/").to_owned());
+            write_json(folder.join(file), &named(decisions, &candidates, code))
+        };
+        // what a project uses runs in its tasks too
+        let all = [name].into_iter().chain(&project.closure).filter(|_| !candidates.is_empty());
+        let all: Vec<_> = all.filter_map(|name| Some((name, manifest.projects.get(name)?))).collect();
+        for (name, project) in &all {
+            codes.entry((*name).clone()).or_insert_with(|| Code::of(decisions.root(), project));
+        }
+        let code: Vec<_> = all.iter().map(|(name, _)| &codes[*name]).collect();
+        write("test", &code)?;
+        if project.lang == "rust" {
+            let code: Vec<_> = code.into_iter().map(Code::of_build).collect();
+            write("build", &code.iter().collect::<Vec<_>>())?;
+        }
     }
-    keep_only(&folder, &projects.iter().map(|(name, _)| format!("{name}.json")).collect())
+    keep_only(&folder.join("named"), &names)
 }
 
 /// The files that the generator left out and that the code can read, with their checksums.
-fn named(decisions: &Decisions, project: &Project) -> BTreeMap<String, String> {
-    let candidates = candidates(decisions, project);
-    if candidates.is_empty() {
-        return BTreeMap::new();
-    }
-    let names: BTreeSet<_> = candidates.values().map(String::as_str).collect();
-    let (code, links) = code_and_links(decisions, project);
-    let used = used(&code, &names);
-    let is_linked = |path: &str| links.iter().any(|target| target == path || is_below(path, target));
+fn named(decisions: &Decisions, candidates: &BTreeMap<String, Vec<Name>>, code: &[&Code]) -> BTreeMap<String, String> {
+    let names: BTreeSet<_> = candidates.values().flatten().collect();
+    let used: BTreeSet<_> = names.into_iter().filter(|name| code.iter().any(|code| code.can_name(name))).collect();
+    // for a link that is a candidate itself, its state has the content
+    let links = code.iter().flat_map(|code| &code.links).filter(|(link, _)| !candidates.contains_key(link));
+    let targets: BTreeSet<_> = links.map(|(_, target)| target).collect();
+    let is_linked = |path: &str| targets.iter().any(|target| *target == path || is_below(path, target));
     let digest = |path: &String| fs::File::open(decisions.root().join(path)).ok().and_then(|mut file| hash::of(&mut file).ok());
     let state = |path: &String| digest(path).map_or_else(|| "unreadable".to_owned(), |digest| digest.to_string());
-    let is_named = |(path, name): &(&String, &String)| used.contains(name.as_str()) || is_linked(path);
+    let is_named = |(path, names): &(&String, &Vec<Name>)| names.iter().any(|name| used.contains(name)) || is_linked(path);
     candidates.iter().filter(is_named).map(|(path, _)| (path.clone(), state(path))).collect()
 }
 
-/// By path, with the name that code would use: of the file, or of the folder with the settings.
-fn candidates(decisions: &Decisions, project: &Project) -> BTreeMap<String, String> {
+/// By path, with the names that code could use. They are in small letters.
+fn candidates(decisions: &Decisions, project: &Project) -> BTreeMap<String, Vec<Name>> {
     let declared: Vec<_> = project.unread.iter().map(|pattern| Glob::from(pattern.clone())).collect();
     let policy = Policy::get();
     let mut found = BTreeMap::new();
-    let mut add = |path: &str, name: &str| {
+    let mut add = |path: &str, names: Vec<Name>| {
         // no key may have the checksum of a secret
         if !policy.is_secret(path) && !policy.is_never_input(path) && !declared.iter().any(|glob| glob.matches(path)) {
-            found.insert(path.to_owned(), name.to_lowercase());
+            found.insert(path.to_owned(), names);
         }
+    };
+    let text = |name: &str| {
+        let end = ENDS.into_iter().find(|end| name.strip_suffix(end).is_some_and(|rest| rest.ends_with('.')))?;
+        Some(Name::Text(name.to_lowercase(), end))
     };
     for folder in project.folders() {
         walk(decisions.root(), &join("", folder), &mut |entry| {
-            if !entry.is_folder && entry.name.ends_with(".md") {
-                add(&entry.path, &entry.name);
+            if !entry.is_folder && SETTINGS_FILES.contains(&&*entry.name) {
+                add(&entry.path, vec![Name::Settings(entry.name.clone())]);
+            } else if let Some(text) = text(&entry.name).filter(|_| !entry.is_folder) {
+                add(&entry.path, vec![text]);
             }
             false
         });
-        for name in FOLDERS {
+        for name in SETTINGS {
             walk(decisions.root(), &join(folder, name), &mut |entry| {
                 if !entry.is_folder {
-                    add(&entry.path, name);
+                    add(&entry.path, vec![Name::Settings(name.to_owned())]);
+                }
+                true
+            });
+        }
+        for name in DOCUMENTATION {
+            walk(decisions.root(), &join(folder, name), &mut |entry| {
+                if let Some(text) = text(&entry.name).filter(|_| !entry.is_folder) {
+                    let path = entry.path.strip_prefix(&join("", folder)).unwrap_or(&entry.path).trim_start_matches('/').to_lowercase();
+                    let around = path.match_indices('/').map(|(end, _)| Name::Folder(path[..end].to_owned()));
+                    add(&entry.path, around.chain([text]).collect());
                 }
                 true
             });
         }
     }
     found
-}
-
-/// All Rust code that the project builds, in small letters. And where its links lead: code can use the name of the link.
-fn code_and_links(decisions: &Decisions, project: &Project) -> (Vec<String>, BTreeSet<String>) {
-    let root = decisions.root();
-    let real_root = root.canonicalize().unwrap_or_else(|_| root.to_owned());
-    let (mut files, mut links) = (BTreeSet::new(), BTreeSet::new());
-    for folder in project.folders().iter().map(String::as_str).chain(project.shared_folders()) {
-        walk(root, &join("", folder), &mut |entry| {
-            let path = root.join(&entry.path);
-            if let Ok(target) = fs::read_link(&path) {
-                links.insert(join(entry.path.rsplit_once('/').map_or("", |(folder, _)| folder), &target.to_string_lossy()));
-                // the end of a chain, or of an absolute path
-                let end = path.canonicalize().ok();
-                links.extend(end.and_then(|end| Some(end.strip_prefix(&real_root).ok()?.to_str()?.to_owned())));
-            }
-            if !entry.is_folder && entry.name.ends_with(".rs") {
-                files.insert(entry.path.clone());
-            }
-            // Cargo marks the folder that it builds in
-            entry.is_folder
-                && ![".git", "node_modules", ".turboturbo"].contains(&&*entry.name)
-                && !path.join("CACHEDIR.TAG").exists()
-        });
-    }
-    let files: Vec<_> = files.into_iter().collect();
-    let read = |path: &String| Ok::<_, std::convert::Infallible>(fs::read(root.join(path)).map(|data| without_comments(&data)).unwrap_or_default());
-    let Ok(code) = parallel::each(&files, read);
-    (code, links)
-}
-
-/// Only lines that are nothing but a comment. Documentation stays, because its examples are tests.
-fn without_comments(source: &[u8]) -> String {
-    let source = String::from_utf8_lossy(source).to_lowercase();
-    let is_comment = |line: &str| line.starts_with("//") && !line.starts_with("///") && !line.starts_with("//!");
-    source.lines().filter(|line| !is_comment(line.trim_start())).fold(String::with_capacity(source.len()), |text, line| text + line + "\n")
-}
-
-/// When in doubt, a file is used: a name in the data of a test counts too.
-fn used<'a>(code: &[String], names: &BTreeSet<&'a str>) -> BTreeSet<&'a str> {
-    if code.iter().any(|text| ANY_FILE.is_match(text)) {
-        return names.clone();
-    }
-    let any_markdown = code.iter().any(|text| ANY_MARKDOWN.is_match(text));
-    let is_used = |name: &&&str| match name.ends_with(".md") {
-        true => any_markdown || code.iter().any(|text| text.contains(**name)),
-        false => code.iter().any(|text| has_folder(text, name)),
-    };
-    names.iter().filter(is_used).copied().collect()
-}
-
-/// `.github` is also in `api.github.com`.
-fn has_folder(text: &str, name: &str) -> bool {
-    let goes_on = |rest: &str| rest.starts_with(|next: char| next.is_alphanumeric() || matches!(next, '_' | '-' | '.' | '='));
-    text.match_indices(name).any(|(at, _)| !goes_on(&text[at + name.len()..]))
 }
 
 #[cfg(test)]
@@ -159,11 +146,14 @@ mod tests {
     use super::*;
     use crate::tests::Sample;
 
-    const FILES: [&str; 4] = ["README.md", "CHANGELOG.md", ".github/workflows/ci.yml", "a/README.md"];
+    const FILES: [&str; 5] = ["README.md", "CHANGELOG.md", ".github/workflows/ci.yml", "a/README.md", "a/docs/x/y.md"];
+
+    /// Of a project in another language, in the order of the state.
+    const ALL: [&str; 6] = [".github/workflows/ci.yml", ".pre-commit-config.yaml", "CHANGES.rst", "README.md", "docs/a/b.rst", "docs/guide.md"];
 
     fn sample(project: Value) -> Sample {
         let sample = Sample::new(json!({ "all": project }));
-        FILES.iter().chain(&["docs/guide.md", ".github/.env"]).for_each(|path| sample.write(path, "1"));
+        FILES.iter().chain(&["notes/guide.md", ".github/.env"]).for_each(|path| sample.write(path, "1"));
         sample
     }
 
@@ -189,7 +179,7 @@ mod tests {
             ("glob(\"*.md\")", &["CHANGELOG.md", "README.md"]),
             ("format!(\"{name}.md\")", &["CHANGELOG.md", "README.md"]),
             ("path.with_extension(\"md\")", &["CHANGELOG.md", "README.md"]),
-            ("env!(\"CARGO_PKG_README\")", &["CHANGELOG.md", "README.md"]),
+            ("env!(\"CARGO_PKG_README\")", &["README.md"]),
             ("write(\"日本語.md\")", &[]),
             ("root.join(\".github\").join(\"workflows\")", &[".github/workflows/ci.yml"]),
             ("File::open(\".github/workflows/ci.yml\")", &[".github/workflows/ci.yml"]),
@@ -219,6 +209,18 @@ mod tests {
     }
 
     #[test]
+    fn a_build_reads_less_than_the_tests() {
+        let sample = sample(json!({ "lang": "rust", "dir": "." }));
+        sample.write("src/lib.rs", "#![doc = include_str!(\"../CHANGELOG.md\")]\nfn test() { read(\"README.md\"); walkdir::new(\".\"); }");
+        sample.write("Cargo.toml", "[package]\nname = \"a\"");
+        sample.write("tests/a.rs", "include_str!(\"../README.md\")");
+        assert_eq!(names(&sample).len(), 3);
+        let build = json(&sample.dir.path().join(".turboturbo/state/named/all.build.json"));
+        assert_eq!(build.as_object().unwrap().keys().collect::<Vec<_>>(), ["CHANGELOG.md"]);
+        assert_eq!((super::state("rust", "build"), super::state("js", "build")), ("named/*.build.json", "named/*.json"));
+    }
+
+    #[test]
     fn a_link_to_a_file_names_it() {
         let sample = sample(json!({ "lang": "rust", "dir": "." }));
         sample.write("src/lib.rs", "include_str!(\"text\")");
@@ -227,7 +229,47 @@ mod tests {
         assert_eq!(names(&sample), ["CHANGELOG.md"], "and no other file");
         link("../.github", "settings");
         link("text", "more");
+        sample.write("docs/x.md", "1");
+        symlink("../README.md", sample.dir.path().join("docs/more.md")).unwrap();
         assert_eq!(names(&sample), [".github/workflows/ci.yml", "CHANGELOG.md"]);
+    }
+
+    #[test]
+    fn every_language() {
+        for (lang, file, code, expected) in [
+            ("py", "a/x.py", "# README.md\n\"\"\"See the docs: https://x.org/docs/ \"\"\"", &[][..]),
+            ("py", "a/x.py", "open('CHANGES.rst')", &["CHANGES.rst"]),
+            ("py", "a/x.py", "Path('docs').rglob('*.txt')", &["docs/a/b.rst", "docs/guide.md"]),
+            ("py", "a/x.py", "Path('docs/a')", &["docs/a/b.rst"]),
+            ("py", "a/x.py", "glob('*.rst')", &["CHANGES.rst", "docs/a/b.rst"]),
+            ("py", "a/x.py", "Path(__file__).parent.rglob('*')", &ALL),
+            ("py", "a/x.py", "tmp_path.rglob('**/*'); {'**': 1}; version('x')", &[]),
+            ("py", "a/x.py", "metadata('x')['description']", &["README.md"]),
+            ("py", "docs/conf.py", "'README.md'", &[]),
+            ("py", "a/x.py", "open('.pre-commit-config.yaml')", &[".pre-commit-config.yaml"]),
+            ("js", "a/x.ts", "import text from '../README.md?raw'", &["README.md"]),
+            ("js", "a/x.ts", "fs.readdirSync(process.cwd())", &ALL),
+            ("js", "dist/x.js", "'README.md'", &[]),
+            ("js", "package.json", "{ \"files\": [\"README.md\"], \"devDependencies\": { \"prettier\": \"3\" } }", &[]),
+            ("js", "package.json", "{ \"dependencies\": { \"@docusaurus/core\": \"3\" } }", &ALL),
+            ("dotnet", "a.csproj", "<PackageReadmeFile>README.md</PackageReadmeFile>", &["README.md"]),
+            ("dotnet", "a.csproj", "<EmbeddedResource Include=\"**\\*\" />", &ALL),
+            ("dotnet", "a.csproj", "<Compile Include=\"..\\x\\**\\*.cs\" />", &[]),
+        ] {
+            let sample = Sample::new(json!({ "all": { "lang": lang, "dir": ".", "outputs": { "build": ["dist/**"] } } }));
+            ALL.iter().for_each(|path| sample.write(path, "1"));
+            sample.write(file, code);
+            assert_eq!(names(&sample), expected, "{code}");
+        }
+    }
+
+    #[test]
+    fn what_a_package_uses_can_read_it_too() {
+        let projects = json!({ "all": { "lang": "js", "dir": "a", "closure": ["lib"] }, "lib": { "lang": "js", "dir": "lib" } });
+        let sample = Sample::new(projects);
+        sample.write("a/README.md", "1");
+        sample.write("lib/x.js", "read('README.md')");
+        assert_eq!(names(&sample), ["a/README.md"]);
     }
 
     #[test]
@@ -237,7 +279,7 @@ mod tests {
         sample.write("b/lib.rs", "");
         assert_eq!(names(&sample), [""; 0]);
         sample.write("shared/lib.rs", "\"README.md\"");
-        assert_eq!(names(&sample), ["a/README.md"], "without the one that the user declared");
+        assert_eq!(names(&sample), ["a/README.md"], "without those that the user declared");
     }
 
     #[test]
@@ -248,6 +290,6 @@ mod tests {
         sample.write("lib.rs", "WalkDir::new(\".\")");
         assert_eq!(names(&sample).len(), FILES.len());
         assert!(FILES.iter().all(|path| globs.iter().any(|glob| glob.matches(path))));
-        assert!(!["docs/guide.md", "src/x.rs", "Cargo.toml", "a/b/README.md"].iter().any(|path| globs.iter().any(|glob| glob.matches(path))));
+        assert!(!["notes/guide.md", "docs/x.toml", "src/x.rs", "Cargo.toml", "a/b/README.md"].iter().any(|path| globs.iter().any(|glob| glob.matches(path))));
     }
 }

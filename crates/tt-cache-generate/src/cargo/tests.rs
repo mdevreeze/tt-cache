@@ -143,10 +143,12 @@ async fn files_that_builds_seldom_read() {
     sample.write("turboturbo.toml", "[[override]]\nproject = \".\"\nunread = [\"x/notes/**\"]");
     let (mut all, mut findings) = ([workspace(&sample).await], Findings::default());
     crate::links::apply_overrides(&sample.repository(), &mut all, &mut findings);
-    let inputs = inputs_of(&all[0], &sample);
-    for path in ["x/*.md", "y/.github/**", "x/notes/**"] {
+    let mut inputs = inputs_of(&all[0], &sample);
+    inputs.extend(inputs::seldom_read(&all[0], "test"));
+    for path in ["x/*.md", "y/docs/**/*.md", "y/.github/**", "x/notes/**"] {
         assert!(inputs.contains(&format!("!$TURBO_ROOT$/../{path}")), "{path}: {inputs:?}");
     }
+    assert_eq!(inputs::seldom_read(&all[0], "lint").count(), 0, "a linter reads all that it finds");
     assert!(findings.errors.is_empty() && findings.notes[0].contains("never reads x/notes/**"), "{findings:?}");
 }
 

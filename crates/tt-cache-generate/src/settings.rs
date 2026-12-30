@@ -69,7 +69,7 @@ pub struct Override {
     /// What the build script of a JavaScript package writes, relative to the package, instead of what tt-cache finds.
     #[serde(default)]
     pub outputs: Vec<String>,
-    /// Files of a Rust project that neither its build nor its tests read, relative to its folder.
+    /// Files of a project that none of its tasks read, relative to its folder.
     #[serde(default)]
     pub unread: Vec<String>,
 }
