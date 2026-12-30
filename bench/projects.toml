@@ -166,13 +166,13 @@ config = "[dotnet]\nsolution = \"Serilog.sln\"\n"
 name = "fluentvalidation"
 language = "dotnet"
 repo = "FluentValidation/FluentValidation"
-base = "a712e36fdb3b5fc92559c0d19367bf3b046d4e8d"
+base = "7af1c799b0a0d23df4ad95d56834b17bfeeff59a"
 commits = [
-  "78421663ecbf6da2a8ac73b633ac89239f8513cd",  # Update .NET SDK to 10.0 and update tests to additionally run against .NET 10  (#2347)
+  "ea299fe59719950018fa240dab86da414190d7f4",  # Bump Zomp.SyncMethodGenerator to 1.6.17 and add sync/async parity tests
   "fa9787a0d4fd0c0b99f9682292d76d5ad97ba6cb",  # fix: reject inverted range when comparer returns negative other than -1
   "ef4933f197829f8b6689e83ac82159400cd88901",  # Fix PropertyChain.IsChildChainOf for sibling chains that share a name prefix
+  "aab9419556ad021ebe0659ac8ef6efc7027913fe",  # fix(CollectionPropertyRule): initialize context for CanExecute
   "82348e50e1d4a74ae9b93d29b4a10a7118c81286",  # Reject non-ASCII digits in CreditCard validator
-  "f7fab32616087cff42682a3ff7b27bdc148ccbf3",  # Select a flags enum's underlying type by type code, not by name
 ]
 fetch = "dotnet restore FluentValidation.sln"
 build = "dotnet build FluentValidation.sln -c Release --no-restore"
