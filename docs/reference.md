@@ -27,6 +27,7 @@ What tt-cache promises, the settings that need explaining, and what it does not 
   package that no project of the run declares. A run that fills an empty store for [`tt-cache store`](../tt-cache/README.md) installs everything by itself.
 - **What an install script makes is in the keys.** So the install is never skipped when a package that the tasks need, or the root, has an install script
   of its own (other than one for Git hooks). An install script of any other package does not count. A run outside CI always installs everything.
+- **In CI, the work folder of a task stays** in `.turboturbo/local/` until the machine is gone or the task runs again: deleting a Python environment took 0.2 s of every run.
 - **One run at a time per checkout.** `gen`, `run` and `verify` wait for each other.
 
 Reads that no key covers, unless you declare them:
@@ -132,7 +133,7 @@ compile cache. Try it with `TT_CACHE_DEV=0 tt-cache run build --force`, twice, a
 These files change often and are seldom read, so a change in one of them runs nothing, unless the code of the project can read it:
 
 - `*.md` and `*.rst` directly in the folder of a project or of a member of its workspace, and anywhere in `docs/` or `doc/` there
-- `.github`, `.gitlab`, `.circleci`, `.vscode`, `.idea`, `.devcontainer`, `.pre-commit-config.yaml` and `.readthedocs.yaml` there
+- `.github`, `.gitlab`, `.circleci`, `.vscode`, `.idea`, `.devcontainer`, `.agents`, `.claude`, `.pre-commit-config.yaml` and `.readthedocs.yaml` there
 
 Every run looks for code that can read them, in the project and in the projects that it uses:
 

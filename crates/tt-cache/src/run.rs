@@ -94,7 +94,7 @@ pub async fn run(home: &Path, folder: &Folder, args: &[String]) -> u8 {
     let mut run = Run {
         folder,
         home,
-        turbo: Turbo { folder, tasks, args: args.to_vec() },
+        turbo: Turbo { home, folder, tasks, args: args.to_vec() },
         publish,
         vars: Vars::inherited(),
         local_only: std::env::var("TT_CACHE_OFF").is_ok_and(|off| off == "1"),

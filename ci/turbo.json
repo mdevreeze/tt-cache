@@ -16,7 +16,7 @@
         "package.json", "$TURBO_ROOT$/*.*",
         "$TURBO_ROOT$/../.github/workflows/tt-tests.yml",
         "$TURBO_ROOT$/../crates/**", "!$TURBO_ROOT$/../crates/target/**", "$TURBO_ROOT$/../tt-gen/policy.json",
-        "$TURBO_ROOT$/../tt-dotnet/Native.cs",
+        "$TURBO_ROOT$/../tt-dotnet/Native.cs", "$TURBO_ROOT$/../tt-cache/install-turbo.sh",
         "$TURBO_ROOT$/../tt-dotnet/native/**", "!$TURBO_ROOT$/../tt-dotnet/native/target/**",
         "!$TURBO_ROOT$/../**/*.md"
       ]

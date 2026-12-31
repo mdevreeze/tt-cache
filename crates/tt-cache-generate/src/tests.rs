@@ -38,3 +38,9 @@ impl Sample {
         Repository::open(&home, self.dir.path(), &Vars::inherited())
     }
 }
+
+#[test]
+fn the_turborepo_that_comes_with_tt_cache_is_the_pinned_one() {
+    let script = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tt-cache/install-turbo.sh");
+    assert!(fs::read_to_string(script).unwrap().lines().any(|line| line.split_whitespace().next() == Some(&format!("VERSION={}", crate::render::TURBO))));
+}

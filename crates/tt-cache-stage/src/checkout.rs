@@ -279,6 +279,11 @@ impl Checkout {
         })
     }
 
+    pub fn is_ci(&self) -> bool {
+        let ci = self.env.get(OsStr::new("CI")).and_then(|value| value.to_str()).unwrap_or_default();
+        !matches!(&*ci.trim().to_lowercase(), "" | "0" | "false")
+    }
+
     pub fn command(&self, program: impl AsRef<OsStr>, folder: &Path) -> Command {
         let mut command = Command::new(program);
         command.env_clear().envs(&self.env).current_dir(folder);

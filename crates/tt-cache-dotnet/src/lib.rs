@@ -23,8 +23,18 @@ mod sdk;
 mod task;
 mod xml;
 
+use std::path::{Path, PathBuf};
+
+use tt_cache_run::Vars;
+
 pub use native::Sources as NativeSources;
 pub use prepare::{Build, Cache};
+
+/// Compiles the MSBuild task of the compile cache with the SDK of the current folder, into the installation of tt-cache at `home`. Returns the file.
+pub async fn bundle_task(home: &Path, vars: &Vars) -> Result<PathBuf, String> {
+    let sdk = sdk::Sdk::of(vars, Path::new(".")).await.ok_or("SDK not found")?;
+    task::Assembly::CompileCache.bundle(home, &sdk, vars).await
+}
 
 /// Changes with every change of this crate. It is a part of every key, because this code decides what goes into one.
 const VERSION: &str = env!("TT_CACHE_SOURCES");

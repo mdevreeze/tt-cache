@@ -40,6 +40,14 @@ find "$root" -name AGENTS.md -delete
 mkdir -p "$bundle"
 cp "$lib" /tmp/native/tt-dncache-native.json "$bundle/"
 
+# the MSBuild task, by the oldest SDK that the package is for. .NET loads it in newer ones too
+curl -fsSL --retry 3 -o /tmp/dotnet.tar.gz "https://builds.dotnet.microsoft.com/dotnet/Sdk/$DOTNET_VERSION/dotnet-sdk-$DOTNET_VERSION-linux-x64.tar.gz"
+echo "$DOTNET_SHA512  /tmp/dotnet.tar.gz" | sha512sum -c --quiet
+mkdir /tmp/dotnet && tar -xzf /tmp/dotnet.tar.gz -C /tmp/dotnet
+(cd /tmp/dotnet && PATH=/tmp/dotnet:$PATH DOTNET_NOLOGO=1 DOTNET_CLI_TELEMETRY_OPTOUT=1 DOTNET_SYSTEM_GLOBALIZATION_INVARIANT=1 "$root/bin/tt-cache" dotnet bundle-task)
+find "$root/tt-dotnet/prebuilt/msbuild" -name .lock -delete
+"$root/tt-cache/install-turbo.sh"
+
 # the licenses of what is linked into the library and the program, from the sources and the toolchain that just built it
 "$py" -B -I /notices.py "$root" /src/tt-dotnet/native/Cargo.toml /src/crates/tt-cache/Cargo.toml
 

@@ -67,8 +67,10 @@ loaded || die "second: the native library was not loaded"
 expect second 's["hits"] === 2 && s["compiles"] === 0 && !s["errors"].length'
 app second
 
-built=$HOME/.cache/turboturbo/dnnative
-[ ! -e "$built" ] || die "a library was built on this consumer ($built)"
+for built in "$HOME"/.cache/turboturbo/{dnnative,dncache}; do
+  [ ! -e "$built" ] || die "something was built on this consumer that is in the package ($built)"
+done
+[ ! -e .turboturbo/node_modules ] || die "Turborepo was installed, although it is in the package"
 
 # an explicit directory replaces the bundled library, also one that holds none
 TT_CACHE_DNCACHE_NATIVE_DIR=/nonexistent run override --force
