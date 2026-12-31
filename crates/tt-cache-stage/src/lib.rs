@@ -11,6 +11,7 @@
 mod archive;
 mod artifact;
 mod cargo;
+mod changed;
 mod check;
 mod checkout;
 mod digests;
@@ -39,6 +40,7 @@ mod undeclared;
 
 pub use archive::Limits;
 pub use cargo::take_programs;
+pub use changed::{CHANGED, note_sources};
 pub use check::check_report;
 pub use checkout::{Checkout, Settings, Task};
 pub use docs::include;

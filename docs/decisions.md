@@ -2,6 +2,17 @@
 
 One entry per decision, newest first. Each entry says what was decided, why, and what it changes. Superseded entries stay, marked as such.
 
+## 2026-12-31 · A result is not stored when an input changed during the run
+
+Turborepo makes all keys before the first task. So an edit during a build stored the output of the new source under the key of the old one, and whoever had the old source again
+got the wrong output, also from the shared cache. The comparison with mise, which checks this, brought it up.
+
+- **Compared by content, with Git.** `tt-cache run` notes the commit and the checksums of what differs from it. After a task, `git diff` against that commit names the changed files, so a
+  commit or a checkout during the run does not confuse it. In a repository of 20,000 files this took 0.06 s for a task.
+- **A task that writes the same bytes to a source stays cached.** So a change that is undone before the task ends is not seen.
+- **New files do not count**: tasks write some, and Git does not know whose they are.
+- **It is a refusal like any other**: the task and what needs it run again uncached. But it is not remembered, because it says nothing about these inputs.
+
 ## 2026-12-31 · The tools that mise installs come from the shared cache
 
 Michael asked for the caching of mise as the next step. This was read as: the tools that mise installs, not the results of mise's tasks, for which mise has a remote cache protocol of its own.

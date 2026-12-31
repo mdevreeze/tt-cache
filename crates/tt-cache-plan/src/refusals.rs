@@ -6,7 +6,7 @@ use std::{collections::BTreeMap, fs, path::Path};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use tt_cache_run::{Folder, json};
-use tt_cache_stage::hash;
+use tt_cache_stage::{CHANGED, hash};
 
 use crate::{files::write_json, manifest::Manifest};
 
@@ -67,7 +67,8 @@ pub fn unexpected(folder: &Folder) -> Vec<Refusal> {
 
 pub fn remember(folder: &Folder, plan: &Path) -> Result<(), String> {
     let (mut known, inputs) = (known(folder), inputs_of_tasks(plan));
-    for refusal in of_this_run(folder) {
+    // an edit during that run is no reason against the next one
+    for refusal in of_this_run(folder).into_iter().filter(|refusal| !refusal.why.starts_with(CHANGED)) {
         if let Some(inputs) = inputs.get(&refusal.id()) {
             known.insert(refusal.id(), Known { inputs: inputs.clone(), why: refusal.why });
         }
@@ -105,6 +106,7 @@ fn inputs_of_tasks(plan: &Path) -> BTreeMap<String, String> {
 #[cfg(test)]
 mod tests {
     use serde_json::json;
+    use tt_cache_stage::CHANGED;
 
     use crate::tests::Sample;
 
@@ -119,6 +121,7 @@ mod tests {
         };
         write_plan("1");
         sample.write_state("refused/a.build", "a/bin/app.json holds a key\n");
+        sample.write_state("refused/b.build", &format!("{CHANGED}: b/x.cs"));
         sample.write_state("refused/gone.build", "not in the plan");
         assert!(sample.decisions.has_new_refusals());
         sample.decisions.remember_refusals(&plan).unwrap();
