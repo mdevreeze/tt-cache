@@ -39,6 +39,16 @@ Reads that no key covers, unless you declare them:
 - the commit and the state of Git, which some build scripts put into a program: after a commit that changes no input, a hit still shows the older commit
 - documentation and CI settings that no code of the project names, see [Documentation and CI settings](#documentation-and-ci-settings)
 
+## `.turboturbo/`
+
+`tt-cache run` writes this folder when it is missing, and again when the projects or the version of tt-cache changed. It says so, and never runs on an old
+graph. So CI and developers may have different versions of tt-cache, but then they share less.
+
+- **Commit it or ignore it.** A fresh checkout with the folder skips the search for projects: 0.1 s for a small repository, and 1 to 2 s for the 196 packages of
+  TanStack Query. A large .NET solution was not measured. With `tt-cache gen --check` CI can insist that the committed files are up to date.
+- `tt-cache gen` writes it without a build, and shows suggestions for `turboturbo.toml`.
+- A file of your own in it that Turborepo reads, such as `turbo.jsonc`, stops the run: it would change the graph.
+
 ## `turboturbo.toml`
 
 `[[link]]` is shown in the [mock monorepo](../fixtures/mock-monorepo/turboturbo.toml). The rest:
@@ -195,6 +205,7 @@ An edit to a public API recompiles every dependent project. On OrchardCore the c
 
 - A build that is killed together with everything around it (`kill -9` of the whole run, a crash of the machine) leaves its half-written output.
   The next run cannot tell it from your files and refuses until you delete it. After Ctrl-C or a failed build this does not happen.
-- The committed files in `.turboturbo/`, such as `manifest.json` and `turbo.json`, are not in Prettier's style. Put `.turboturbo/` in `.prettierignore`.
+- JavaScript projects need pnpm and a `pnpm-lock.yaml`. Those of npm, Yarn or Bun do not run.
+- The files in `.turboturbo/`, such as `manifest.json` and `turbo.json`, are not in Prettier's style. Put `.turboturbo/` in `.prettierignore`.
 - A symlink in the outputs keeps the task out of the cache. A task that reads a copy of those outputs gets the linked file, but no linked folder.
 - A .NET project that builds in place and refers to a project that asks for a `packages.lock.json` but has none fails. Commit the lockfile.

@@ -27,7 +27,7 @@ glibc=$(objdump -T "$lib" "$program" | grep -oE 'GLIBC_[0-9]+(\.[0-9]+)+' | sed 
 [ -n "$glibc" ] && [ "$(printf '%s\n%s\n' "$glibc" "$GLIBC_MAX" | sort -V | tail -n 1)" = "$GLIBC_MAX" ] \
   || { echo "build.sh: the package needs glibc ${glibc:-?}, newer than $GLIBC_MAX" >&2; exit 1; }
 
-name=turboturbo-${TT_CACHE_COMMIT:0:12}
+name=tt-cache
 root=/tmp/stage/$name
 bundle=$root/tt-dotnet/prebuilt/$(uname -m)-linux
 mkdir -p "$root"
@@ -47,6 +47,7 @@ mkdir /tmp/dotnet && tar -xzf /tmp/dotnet.tar.gz -C /tmp/dotnet
 (cd /tmp/dotnet && PATH=/tmp/dotnet:$PATH DOTNET_NOLOGO=1 DOTNET_CLI_TELEMETRY_OPTOUT=1 DOTNET_SYSTEM_GLOBALIZATION_INVARIANT=1 "$root/bin/tt-cache" dotnet bundle-task)
 find "$root/tt-dotnet/prebuilt/msbuild" -name .lock -delete
 "$root/tt-cache/install-turbo.sh"
+TT_CACHE_TOOLS_DIR=$root/libexec "$root/tt-cache/install-sccache.sh"
 
 # the licenses of what is linked into the library and the program, from the sources and the toolchain that just built it
 "$py" -B -I /notices.py "$root" /src/tt-dotnet/native/Cargo.toml /src/crates/tt-cache/Cargo.toml
@@ -57,7 +58,7 @@ find "$root/tt-dotnet/prebuilt/msbuild" -name .lock -delete
 GLIBC=$glibc "$py" -B -I - "$bundle/tt-dncache-native.json" > "$root/PACKAGE.json" <<'PY'
 import json, os, sys
 stamp = json.load(open(sys.argv[1]))
-print(json.dumps({"commit": os.environ["TT_CACHE_COMMIT"], "native": stamp, "needs_glibc": os.environ["GLIBC"],
+print(json.dumps({"version": os.environ["TT_CACHE_VERSION"], "commit": os.environ["TT_CACHE_COMMIT"], "native": stamp, "needs_glibc": os.environ["GLIBC"],
                   "rust": os.environ["RUST_VERSION"], "build_image": os.environ["BUILD_IMAGE"]}, indent=2))
 PY
 cat "$root/PACKAGE.json" >&2

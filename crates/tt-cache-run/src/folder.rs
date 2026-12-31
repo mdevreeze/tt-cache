@@ -71,10 +71,6 @@ impl Folder {
         if missing { fs::write(file, "") } else { remove(&file) }
     }
 
-    pub fn is_generated(&self) -> bool {
-        self.path.join("turbo.json").is_file()
-    }
-
     /// Removes what an earlier run left. `Err` names a folder that is a link: the files behind it are not ours to remove.
     pub fn start_run(&self) -> Result<(), String> {
         let state = self.state();

@@ -22,8 +22,9 @@ mod summary;
 
 use std::{
     fs,
+    os::unix::process::CommandExt,
     path::{Path, PathBuf},
-    process::ExitCode,
+    process::{Command, ExitCode},
     time::Duration,
 };
 
@@ -36,17 +37,20 @@ use env::Env;
 
 const USAGE: &str = "tt-cache - runs builds through Turborepo with a shared cache. Call it in the root of a repository.
 
-  tt-cache gen [--check]          write .turboturbo/ (turbo.json and wrappers) from the metadata of the projects.
-                                  --check only compares, for CI
   tt-cache run [--materialize] <task> [turbo args]
-                                  start the caches, restore the package stores, run Turborepo, upload, print a summary.
+                                  build or test with the caches, and print a summary. This is all you need to start.
+                                  It writes .turboturbo/ (turbo.json and wrappers) from the metadata of the projects.
                                   Tasks: build | test | bundle | lint | all (build,test,bundle) | a,b (several in one run).
                                   tt-cache never writes a file that you own. --materialize also copies the cached outputs
                                   to their real places, and never over your files
+  tt-cache gen [--check]          only write .turboturbo/, and show suggestions. --check only compares, for CI
   tt-cache verify [--sample N] [--seed S] [--task a,b] [--keep] [--filter=!<package>]
                                   build N random tasks again without the cache, in a copy, and compare. A difference is an
                                   input that nobody declared (exit 1). By hand, when a repository starts to use tt-cache
   tt-cache summary                print the summary of the last run
+  tt-cache login [<address>]      connect this computer to the shared storage, with a key that may only read
+  tt-cache check-storage          try the write key and the read-only key on an S3 bucket, once, when you set it up
+  tt-cache version
 
 One cache without a run (tt-cache/README.md):
   tt-cache store restore|save|bench pnpm|uv|nuget <lockfile>...
@@ -63,7 +67,6 @@ Settings (more in docs/reference.md and tt-cache/README.md):
   TT_CACHE_STORAGE_FILE           a file with these settings (~/.config/turboturbo/storage)
   TT_CACHE_WRITE=1                also write. Only trusted CI can
   TT_CACHE_OFF=1                  local caches only
-  TT_CACHE_AUTO_GEN=1             write an outdated .turboturbo/ again instead of refusing to run
   TT_CACHE_DEV=0                  build a .NET solution from clean outputs, as CI does, and not on top of bin/ and obj/
   TT_CACHE_DNCACHE=0              no compile cache for each project in a .NET solution build
   TT_CACHE_BUDGET (10), TT_CACHE_STORE_RESTORE_BUDGET (30, at most 30, 0: no restores), TT_CACHE_BACKGROUND_SAVE_BUDGET (30)
@@ -78,9 +81,6 @@ async fn main() -> ExitCode {
     match args.iter().map(String::as_str).collect::<Vec<_>>()[..] {
         ["run", ..] => {
             return with_checkout(async |home, folder| {
-                if !folder.is_generated() {
-                    return Err(format!("{} missing - run 'tt-cache gen' first", folder.path().display()));
-                }
                 match stage::under_lock(folder, &args)? {
                     Some(code) => Ok(code),
                     None => Ok(run::run(home, folder, &args[1..]).await),
@@ -120,6 +120,10 @@ async fn main() -> ExitCode {
         }
         ["summary"] if !summary::print(&Env::read(), &Folder::of(Path::new(".")), None) => return ExitCode::FAILURE,
         ["summary"] => {}
+        ["login", ref rest @ ..] => return script("login.sh", rest),
+        ["check-storage"] => return script("s3-check.sh", &[]),
+        ["version" | "--version"] => println!("tt-cache {}", version()),
+        ["help" | "--help" | "-h"] => println!("{USAGE}"),
         ["stage", ref step @ ..] => {
             if let Some(code) = stage::run(step) {
                 return code;
@@ -187,6 +191,21 @@ async fn main() -> ExitCode {
         }
     }
     ExitCode::SUCCESS
+}
+
+/// One of the scripts of this install takes the place of this process.
+fn script(name: &str, args: &[&str]) -> ExitCode {
+    let path = std::env::var_os("TT_CACHE_HOME").map(PathBuf::from).unwrap_or_default().join("tt-cache").join(name);
+    eprintln!("tt-cache: cannot start {}: {}", path.display(), Command::new(&path).args(args).exec());
+    ExitCode::from(2)
+}
+
+/// The release, which only the install package knows.
+fn version() -> String {
+    let home = std::env::var_os("TT_CACHE_HOME").map(PathBuf::from).unwrap_or_default();
+    let package = tt_cache_run::json(&home.join("PACKAGE.json"));
+    let part = |name: &str| package[name].as_str().map(str::to_owned);
+    part("version").zip(part("commit")).map_or_else(|| format!("from the sources in {}", home.display()), |(version, commit)| format!("{version} ({commit})"))
 }
 
 /// For a command that works on the whole checkout: the installation of tt-cache and the current folder. An error is a wrong set-up.

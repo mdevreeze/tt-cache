@@ -137,11 +137,11 @@ async fn try_start(env: &Env) -> Result<Vec<Change>, String> {
     if budget.is_spent() {
         return Err("no time left to start".to_owned());
     }
-    let scripts = env.path("TT_CACHE_HOME").ok_or("TT_CACHE_HOME is not set, call it as bin/tt-cache")?.join("tt-cache");
-    let wrapper = scripts.join("sccache-wrap");
+    let home = env.path("TT_CACHE_HOME").ok_or("TT_CACHE_HOME is not set, call it as bin/tt-cache")?;
+    let wrapper = home.join("tt-cache/sccache-wrap");
     let path = env.get("PATH").unwrap_or_default();
     let path: Vec<PathBuf> = std::env::split_paths(path).filter(|dir| *dir != wrapper).collect();
-    let program = program(env, &path, &scripts, &budget).await?;
+    let program = program(env, &path, &home, &budget).await?;
 
     // a lock or a pipe of the caller must not stay open for as long as the server lives
     close_fds::set_fds_cloexec(3, &[]);
@@ -183,12 +183,12 @@ async fn try_start(env: &Env) -> Result<Vec<Change>, String> {
     Ok(changes)
 }
 
-/// The pinned sccache: from the tools folder, from `PATH` when it is that very version, or a verified download when the settings allow one.
-async fn program(env: &Env, path: &[PathBuf], scripts: &Path, budget: &Budget) -> Result<PathBuf, String> {
+/// The pinned sccache: from the tools folder, from the install package, from `PATH` when it is that very version, or a verified download when the settings allow one.
+async fn program(env: &Env, path: &[PathBuf], home: &Path, budget: &Budget) -> Result<PathBuf, String> {
     let cache = || env.path("XDG_CACHE_HOME").unwrap_or_else(|| env.path("HOME").unwrap_or_default().join(".cache"));
-    let tools = env.path("TT_CACHE_TOOLS_DIR").unwrap_or_else(|| cache().join("tt-cache/bin"));
+    let tools = env.path("TT_CACHE_TOOLS_DIR").map_or_else(|| vec![cache().join("tt-cache/bin"), home.join("libexec")], |dir| vec![dir]);
     let mut found = None;
-    if let Some(program) = on(&[tools], "sccache").or_else(|| on(path, "sccache")) {
+    if let Some(program) = on(&tools, "sccache").or_else(|| on(path, "sccache")) {
         let version = output(Command::new(&program).arg("--version"), budget.at_most(5)).await;
         found = Some(version.as_deref().and_then(|text| text.split_whitespace().nth(1)).unwrap_or("one that does not answer").to_owned());
         if found.as_deref() == Some(VERSION) {
@@ -196,7 +196,7 @@ async fn program(env: &Env, path: &[PathBuf], scripts: &Path, budget: &Budget) -
         }
     }
     if env.get("TT_CACHE_SCCACHE_AUTO_INSTALL") == Some("1") {
-        let dir = output(Command::new("bash").arg(scripts.join("install-sccache.sh")), budget.at_most(120)).await;
+        let dir = output(Command::new("bash").arg(home.join("tt-cache/install-sccache.sh")), budget.at_most(120)).await;
         if let Some(program) = dir.and_then(|dir| on(&[dir.trim_end().into()], "sccache")) {
             return Ok(program);
         }

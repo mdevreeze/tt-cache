@@ -1,23 +1,25 @@
 # tt-cache install package
 
 One archive with tt-cache, its [Rust program](../../crates/AGENTS.md), the native library and the MSBuild task of the [.NET compile cache](../AGENTS.md), built from the same
-commit, and Turborepo. Agents that install it need no Rust toolchain, never build or download native code, and install no Turborepo in each run. It is a build artifact only: nothing here
-releases or deploys it.
+commit, with Turborepo and sccache. A machine that installs it needs no Rust toolchain or Node, and downloads nothing in a run.
 
 ```sh
 tt-dotnet/packaging/package.sh --out dist --check-reproducible   # committed files of HEAD (or --ref <commit>)
-tt-dotnet/packaging/smoke.sh dist/turboturbo-*-x86_64-linux.tar.gz
+tt-dotnet/packaging/smoke.sh dist/tt-cache-x86_64-linux.tar.gz
 ```
 
 Both need docker or podman (`CONTAINER_ENGINE` picks one) and network. `package.sh` also needs git. The
-[workflow](../../.github/workflows/tt-native-package.yml) runs the two commands and uploads `dist/` as a CI artifact.
+[workflow](../../.github/workflows/tt-native-package.yml) runs the two commands, and tries the [GitHub Action](../../action.yml) with the result. On `main` it then
+publishes a release, `v0.1.<number of the run>`.
 
 ## Install
 
+[install.sh](../../install.sh) does it for one user. For a whole machine or an image:
+
 ```sh
-sha256sum -c turboturbo-<commit>-x86_64-linux.tar.gz.sha256
-tar -xzf turboturbo-<commit>-x86_64-linux.tar.gz -C /opt
-ln -s /opt/turboturbo-<commit>/bin/tt-cache /usr/local/bin/tt-cache
+sha256sum -c tt-cache-x86_64-linux.tar.gz.sha256
+tar -xzf tt-cache-x86_64-linux.tar.gz -C /opt
+ln -s /opt/tt-cache/bin/tt-cache /usr/local/bin/tt-cache
 ```
 
 Nothing else to set: tt-cache uses the library in its own `tt-dotnet/prebuilt/` if its stamp matches the packaged sources. If it
@@ -28,12 +30,13 @@ one), and `TT_CACHE_DNCACHE_NATIVE=0` turns native code off.
 | In the package | |
 | --- | --- |
 | `libexec/tt-cache` | The Rust program, which `bin/tt-cache` starts |
-| `libexec/turbo-<version>` | Turborepo, from npm (27 MB of the download). The generated files name the version; for another one `tt-cache run` still installs it with pnpm |
+| `libexec/turbo-<version>` | Turborepo, from npm (27 MB of the download) |
+| `libexec/sccache` | sccache, from its GitHub release |
 | `bin/`, `tt-gen/`, `tt-cache/`, `tt-dotnet/*.cs` | tt-cache itself, without tests |
 | `tt-dotnet/native/` | The library's sources. Required: tt-cache hashes them to check the library's stamp |
 | `tt-dotnet/prebuilt/x86_64-linux/` | `libtt_dncache_native.so` and its stamp, as `tt-cache dotnet build-library` wrote them |
 | `tt-dotnet/prebuilt/msbuild/` | The MSBuild task, compiled with .NET SDK 10. SDK 11 loads it too. For SDK 9 tt-cache compiles its own on first use |
-| `PACKAGE.json` | Commit, stamp, glibc floor, Rust version and build image |
+| `PACKAGE.json` | Version, commit, stamp, glibc floor, Rust version and build image |
 | `LICENSE`, `THIRD-PARTY-NOTICES.txt`, `THIRD-PARTY-LICENSES/` | tt-cache's license, and the [notices](#third-party-notices) of what the library and the program contain |
 
 The library and the sources only work together. Replace the whole install when you upgrade.
@@ -43,13 +46,12 @@ The library and the sources only work together. Replace the whole install when y
 - Linux x86_64 with glibc 2.28 or later (RHEL/AlmaLinux 8 and newer).
 - `bash` and `git`.
 - The .NET SDK the repository builds with. The package smoke uses only .NET 10.
-- pnpm, with which Turborepo starts the tasks.
 
 ## What is tested
 
 | Target | State |
 | --- | --- |
-| AlmaLinux 8.10, glibc 2.28, .NET SDK 10.0.116, no Python, cargo or rustc | `smoke.sh`: tt-cache finds its Rust program and the bundled library by itself; it writes entries and restores them; `TT_CACHE_DNCACHE_NATIVE_DIR` replaces it; managed code reads the entries too |
+| AlmaLinux 8.10, glibc 2.28, .NET SDK 10.0.116, no Python, pnpm, cargo or rustc | `smoke.sh`: tt-cache finds its Rust program and the bundled library by itself; it writes entries and restores them; `TT_CACHE_DNCACHE_NATIVE_DIR` replaces it; managed code reads the entries too |
 | glibc 2.27 (Ubuntu 18.04) and 2.17 (CentOS 7) | Unsupported. A forced immediate-binding load fails on `statx@GLIBC_2.28` |
 | Other glibc distributions from 2.28 on | Expected to work, not tested |
 | aarch64 | Unsupported: `package.sh` refuses to build there; no artifact and no test |
@@ -58,8 +60,8 @@ The library and the sources only work together. Replace the whole install when y
 ## Pins and reproducibility
 
 The build image (`manylinux_2_28`, by digest), `rustup-init` (by SHA-256) and the Rust version are at the top of
-[package.sh](package.sh), with the .NET SDK (by SHA-512) that compiles the MSBuild task. Turborepo is pinned in
-[install-turbo.sh](../../tt-cache/install-turbo.sh) (by SHA-256). Crates come from `Cargo.lock` (`--locked`). The consumer's base image is pinned by digest in
+[package.sh](package.sh), with the .NET SDK (by SHA-512) that compiles the MSBuild task. Turborepo and sccache are pinned in
+[install-turbo.sh](../../tt-cache/install-turbo.sh) and [install-sccache.sh](../../tt-cache/install-sccache.sh) (by SHA-256). Crates come from `Cargo.lock` (`--locked`). The consumer's base image is pinned by digest in
 [smoke.sh](smoke.sh); the packages installed on it are not pinned.
 
 The selected commit supplies the application sources, toolchain pins, build script and notice generator.
@@ -77,7 +79,7 @@ because the archive carries the commit id and time.
 - `THIRD-PARTY-LICENSES/rust-std/`: the pinned toolchain's `COPYRIGHT-library.html` and the license texts for the statically
   linked Rust standard library.
 
-Turborepo is not linked in. Its MIT license is `libexec/turbo-<version>.LICENSE`.
+Turborepo (MIT) and sccache (Apache-2.0) are not linked in. Their licenses are `libexec/turbo-<version>.LICENSE` and `libexec/sccache.LICENSE`.
 
 The build fails on a crate without a license file, and on a license expression that is not in `REVIEWED` in notices.py.
 "Reviewed" means someone listed it here, not that a lawyer did. This is a collection of upstream texts, not legal advice.
@@ -99,7 +101,7 @@ Expressions that are not the usual MIT or Apache-2.0 choice, as of the current `
 | `liblzma-sys` | `MIT OR Apache-2.0` | It contains liblzma in C, which is `0BSD`. Its GPL files are for tools that are not built |
 | `icu_*`, `zerovec` and related | `Unicode-3.0` | Host names in URLs |
 
-Open points, to settle before passing the package on outside the organization:
+Open points. The releases are public, so they matter now:
 
 - Dual-licensed crates: all texts are included and no license is chosen.
 - `ring`'s fiat-crypto license refers to an `AUTHORS` file that the published crate does not contain.

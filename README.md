@@ -13,21 +13,39 @@ Storage, Cloudflare R2 or Amazon S3.
 
 It is early software and runs on Linux only. Read the [known limits](docs/reference.md#known-limits) first.
 
-## Try it
+## Start
 
-You need Bash, Git, Node, pnpm, Rust 1.89 or later to build tt-cache once, and the tools your repository already builds with.
+You need Linux on x86_64, Git, and the tools your repository already builds with. JavaScript projects need a `pnpm-lock.yaml`.
 
 ```sh
-git clone https://github.com/mdevreeze/tt-cache ~/tt-cache
-cargo build --release --locked --manifest-path ~/tt-cache/crates/Cargo.toml
-~/tt-cache/tt-cache/install-turbo.sh   # optional: else every fresh checkout installs Turborepo
+curl -fsSL https://raw.githubusercontent.com/mdevreeze/tt-cache/main/install.sh | sh
 cd your-repository
-~/tt-cache/bin/tt-cache gen          # generate .turboturbo/, then commit it
-~/tt-cache/bin/tt-cache run build    # or test, bundle, all
+tt-cache run build            # or test, bundle, lint, all
 ```
 
-Without storage settings it uses a cache on your own machine. To share one, follow the setup for
-[Azure](tt-cache/README.md#azure-configuration), [Cloudflare R2](tt-cache/README.md#cloudflare-r2) or [S3](tt-cache/README.md#s3).
+The first run finds your projects and writes `.turboturbo/`. There is nothing to configure. Commit that folder to spare every fresh checkout this step, or
+add it to `.gitignore`. Without shared storage the cache is on your own machine. Run the first line again to update.
+
+### In GitHub Actions
+
+```yaml
+- uses: actions/checkout@v6
+- uses: mdevreeze/tt-cache@main          # or a release
+  with:
+    run: build,test
+    storage-url: ${{ vars.TT_CACHE_STORAGE_URL }}
+    key-id: ${{ secrets.TT_CACHE_STORAGE_KEY_ID }}
+    key-secret: ${{ secrets.TT_CACHE_STORAGE_KEY_SECRET }}
+```
+
+Set up the tools of your repository before it, as you do now. Leave out the last three lines to try it without shared storage: then every run starts empty.
+
+### Share the cache
+
+1. Make a bucket and two keys, one that writes and one that only reads: [Cloudflare R2](tt-cache/README.md#cloudflare-r2), [S3](tt-cache/README.md#s3) or
+   [Azure](tt-cache/README.md#azure-configuration).
+2. Give the address and the write key to GitHub Actions, as above.
+3. Everyone else runs `tt-cache login <address>` once, with the read-only key.
 
 ## Measured
 

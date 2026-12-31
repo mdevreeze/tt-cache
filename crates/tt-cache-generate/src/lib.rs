@@ -11,7 +11,6 @@ mod graph;
 mod inputs;
 mod javascript;
 mod links;
-mod lockfile;
 mod project;
 mod python;
 mod render;
@@ -43,43 +42,86 @@ pub struct Generator<'a> {
     pub vars: &'a Vars,
 }
 
-struct Output {
-    repository: Repository,
-    files: Files,
+/// Why the files that are there cannot be used.
+struct Problem {
+    why: String,
+    /// The right ones, when finding out has made them.
+    files: Option<Files>,
+}
+
+impl From<String> for Problem {
+    fn from(why: String) -> Self {
+        Self { why, files: None }
+    }
 }
 
 impl Generator<'_> {
     /// Writes the files. An error is one that the user has to solve first: then nothing changes.
     pub async fn write(&self) -> Result<(), String> {
-        let Output { files, .. } = self.generate().await.map_err(|why| format!("refusing to generate:\n  {why}"))?;
-        let old = Generated::read(self.folder, &files);
-        old.mention_others();
-        let written = old.replace(self.folder, &files)?;
-        tt_cache_plan::files::remove(&self.folder.state().join(VERIFIED))?;
-        let manifest: Value = serde_json::from_str(&files[MANIFEST]).unwrap_or_default();
-        let list =
-            |name: &str| manifest[name].as_array().into_iter().flatten().filter_map(|line| line.as_str().map(str::to_owned)).collect::<Vec<_>>();
-        let count = manifest["projects"].as_object().map_or(0, |projects| projects.len());
-        println!("tt-cache gen: {count} projects ({}); {written} file(s) written to .turboturbo/", list("langs").join(", "));
-        list("warnings").into_iter().chain(old.surprises()).for_each(|line| eprintln!("  warning: {line}"));
-        list("notes").iter().for_each(|line| println!("  not derivable from metadata: {line}"));
-        list("suggestions").iter().for_each(|line| println!("  suggestion: {line}"));
+        let files = self.files().await?;
+        let manifest = manifest(&files);
+        let (written, old) = self.replace(&files)?;
+        println!("tt-cache gen: {}; {written} file(s) written to .turboturbo/", projects(&manifest));
+        list(&manifest, "warnings").into_iter().chain(old.surprises()).for_each(|line| eprintln!("  warning: {line}"));
+        list(&manifest, "notes").iter().for_each(|line| println!("  not derivable from metadata: {line}"));
+        list(&manifest, "suggestions").iter().for_each(|line| println!("  suggestion: {line}"));
         Ok(())
+    }
+
+    /// Before a run: keys of an old graph are wrong, so the files are written when they are missing or do not fit the sources. An error is one that the
+    /// user has to solve first.
+    pub async fn bring_up_to_date(&self) -> Result<(), String> {
+        let is_first = self.folder.manifest().is_null();
+        let files = match self.find_problem().await {
+            Ok(()) => return Ok(()),
+            Err(_) if is_first => self.files().await?,
+            Err(Problem { why, files }) => {
+                eprintln!("tt-cache: {why}");
+                match files {
+                    Some(files) => files,
+                    None => self.files().await?,
+                }
+            }
+        };
+        let (written, old) = self.replace(&files)?;
+        // Turborepo reads them, so the graph is another one than ours
+        let surprises: Vec<_> = old.surprises().collect();
+        if !surprises.is_empty() {
+            return Err(format!("files in .turboturbo/ that change the graph:\n  {}", surprises.join("\n  ")));
+        }
+        let manifest = manifest(&files);
+        let what = if is_first { "set up this repository:" } else { "brought .turboturbo/ up to date:" };
+        eprintln!("tt-cache: {what} {}; {written} file(s) written", projects(&manifest));
+        list(&manifest, "warnings").iter().for_each(|line| eprintln!("  warning: {line}"));
+        if is_first {
+            let suggestions = list(&manifest, "suggestions").len();
+            if suggestions > 0 {
+                eprintln!("  {suggestions} suggestion(s) for turboturbo.toml: `tt-cache gen` shows them");
+            }
+            eprintln!("  commit .turboturbo/ to spare every fresh checkout this step, or add it to .gitignore");
+        }
+        Ok(())
+    }
+
+    async fn files(&self) -> Result<Files, String> {
+        self.generate().await.map_err(|why| format!("refusing to generate:\n  {why}"))
+    }
+
+    /// Returns how many files changed, and what was there before.
+    fn replace(&self, files: &Files) -> Result<(usize, Generated), String> {
+        let old = Generated::read(self.folder, files);
+        old.mention_others();
+        let written = old.replace(self.folder, files)?;
+        tt_cache_plan::files::remove(&self.folder.state().join(VERIFIED))?;
+        Ok((written, old))
     }
 
     /// Whether the files are what [`Self::write`] would make. It says what differs.
     pub async fn check(&self) -> Result<bool, String> {
-        let Output { files, repository, .. } = self.generate().await.map_err(|why| format!("refusing to generate:\n  {why}"))?;
+        let files = self.files().await?;
         let old = Generated::read(self.folder, &files);
         old.mention_others();
-        let mut differences = old.differences(&files);
-        // the usual one starts from the lockfile that is there, so it cannot notice a change in that
-        let fresh = lockfile::resolve(&repository, &files, None).await;
-        let fresh = fresh.map_err(|why| format!("the independent lockfile resolution FAILED, so pnpm-lock.yaml is not verified:\n  {why}"))?;
-        let is_same = old.get(lockfile::FILE).is_none_or(|old| old == fresh.as_bytes());
-        if !is_same && !differences.iter().any(|line| line.contains(lockfile::FILE)) {
-            differences.push(format!("  changed: {} (differs from a fresh resolution)", lockfile::FILE));
-        }
+        let differences = old.differences(&files);
         if differences.is_empty() {
             println!("tt-cache gen --check: .turboturbo/ is up to date ({} files)", files.len());
         } else {
@@ -88,25 +130,25 @@ impl Generator<'_> {
         Ok(differences.is_empty())
     }
 
-    /// Before a run: keys of an old graph are wrong. Usually it only has to look at the checksums of the sources. Says why it is not.
+    /// Usually it only has to look at the checksums of the sources. Says why it is not.
     pub async fn is_current(&self) -> bool {
         match self.find_problem().await {
             Ok(()) => true,
-            Err(why) => {
-                eprintln!("tt-cache: {why}");
+            Err(problem) => {
+                eprintln!("tt-cache: {}", problem.why);
                 false
             }
         }
     }
 
-    async fn find_problem(&self) -> Result<(), String> {
+    async fn find_problem(&self) -> Result<(), Problem> {
         let (manifest, version) = (self.folder.manifest(), version());
         if manifest.is_null() {
-            return Err(format!(".turboturbo/{MANIFEST} missing: run `tt-cache gen`"));
+            return Err(format!(".turboturbo/{MANIFEST} missing").into());
         }
         let by = manifest["ttVersion"].as_str().unwrap_or("unversioned");
         if by != version {
-            return Err(format!(".turboturbo/ was generated by another tt-cache version ({by}, this tt-cache is {version}): run `tt-cache gen`"));
+            return Err(format!(".turboturbo/ was generated by another tt-cache version ({by}, this tt-cache is {version})").into());
         }
         let repository = Repository::open(self.home, self.folder.checkout(), self.vars)?;
         let watched = serde_json::from_value(manifest["watched"].clone()).unwrap_or_default();
@@ -121,15 +163,13 @@ impl Generator<'_> {
             return Ok(());
         }
         eprintln!("tt-cache: graph inputs changed since `tt-cache gen` ({}); re-deriving to compare ...", changed(&manifest["graph"], &sources));
-        let Output { files, .. } = self.generate().await.map_err(|why| format!("generation errors:\n  {why}"))?;
+        let files = self.generate().await.map_err(|why| format!("refusing to generate:\n  {why}"))?;
         let old = Generated::read(self.folder, &files);
         old.mention_others();
         let differences = old.differences(&files);
         if !differences.is_empty() {
-            return Err(format!(
-                "generated files are STALE for the current sources (run `tt-cache gen`, or TT_CACHE_AUTO_GEN=1 tt-cache run ...):\n{}",
-                differences.join("\n")
-            ));
+            let why = format!("generated files are STALE for the current sources:\n{}", differences.join("\n"));
+            return Err(Problem { why, files: Some(files) });
         }
         seen.push(checksum);
         tt_cache_plan::files::write_json(verified, &&seen[seen.len().saturating_sub(20)..])?;
@@ -137,19 +177,29 @@ impl Generator<'_> {
         Ok(())
     }
 
-    async fn generate(&self) -> Result<Output, String> {
+    async fn generate(&self) -> Result<Files, String> {
         let repository = Repository::open(self.home, self.folder.checkout(), self.vars)?;
         let mut findings = Findings::default();
-        let mut files = generate(&repository, &mut findings).await?;
+        let files = generate(&repository, &mut findings).await?;
         if !findings.errors.is_empty() {
             return Err(findings.errors.join("\n  "));
         }
-        // from the one that is there, an unchanged workspace needs no registry and gives the same file
-        let old = std::fs::read(self.folder.path().join(lockfile::FILE)).ok();
-        let lockfile = lockfile::resolve(&repository, &files, old.as_deref()).await?;
-        files.insert(lockfile::FILE.to_owned(), lockfile);
-        Ok(Output { repository, files })
+        Ok(files)
     }
+}
+
+fn manifest(files: &Files) -> Value {
+    serde_json::from_str(&files[MANIFEST]).unwrap_or_default()
+}
+
+fn list(manifest: &Value, name: &str) -> Vec<String> {
+    manifest[name].as_array().into_iter().flatten().filter_map(|line| line.as_str().map(str::to_owned)).collect()
+}
+
+/// `3 projects (js, rust)`
+fn projects(manifest: &Value) -> String {
+    let count = manifest["projects"].as_object().map_or(0, |projects| projects.len());
+    format!("{count} projects ({})", list(manifest, "langs").join(", "))
 }
 
 /// The first few sources that differ.
@@ -160,7 +210,6 @@ fn changed(before: &Value, after: &Value) -> String {
     format!("{}{}", changed[..changed.len().min(6)].join(", "), if changed.len() > 6 { " ..." } else { "" })
 }
 
-/// All files but the lockfile.
 async fn generate(repository: &Repository, findings: &mut Findings) -> Result<Files, String> {
     let mut projects = javascript::find(repository, findings).await?;
     projects.extend(cargo::find(repository, findings).await?);
@@ -184,8 +233,7 @@ async fn generate(repository: &Repository, findings: &mut Findings) -> Result<Fi
     graph::check_outputs(repository, &projects, findings);
     graph::spread_uncached(&mut projects, findings);
     graph::find_restores(&mut projects);
-    let package_manager = lockfile::package_manager(repository, findings).await;
-    Ok(render(repository, &projects, &Facts { secret_files, public_env, filters, package_manager }, findings))
+    Ok(render(repository, &projects, &Facts { secret_files, public_env, filters }, findings))
 }
 
 #[cfg(test)]

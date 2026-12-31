@@ -1,0 +1,8 @@
+#!/bin/sh
+# Not pnpm. Turborepo starts each task as `pnpm run <task>` in `.turboturbo/pkgs/<project>`, and tt-cache puts this folder first in Turborepo's
+# PATH. So a repository without JavaScript needs neither Node nor pnpm, and a task does not wait 0.6 s for them to start.
+[ "$1" = run ] || { echo "tt-cache: Turborepo asked for 'pnpm $*', which it should not need" >&2; exit 1; }
+shift
+here=$(dirname "$0")
+case $PATH in "$here":*) PATH=${PATH#"$here":} ;; esac     # the task itself gets the real pnpm
+exec "${TT_CACHE_HOME:?run through bin/tt-cache}/bin/tt-cache" stage ../.. run "${PWD##*/}" "$@"

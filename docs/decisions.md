@@ -2,6 +2,23 @@
 
 One entry per decision, newest first. Each entry says what was decided, why, and what it changes. Superseded entries stay, marked as such.
 
+## 2026-12-31 · Install with one line, and nothing to do before the first run
+
+Michael asked to make installing and onboarding much easier, and faster. A new user had to clone this repository, build it for three minutes with a new enough Rust, install Node and
+pnpm (also for a repository in Rust or Python), download Turborepo and sccache with two scripts, run `gen`, and commit the result.
+
+- **Releases.** Every change of the package on `main` becomes a public release after its tests, `v0.1.<run>`. `install.sh` puts it in the user's folder. sccache is in
+  the package too, because without it a Rust workspace gets little from the cache. The open points about licenses in the packaging README are not settled.
+- **A GitHub Action** in this repository, which installs the release and runs the tasks. Only that step gets the keys.
+- **`run` writes `.turboturbo/` itself**, when it is missing or out of date, also in CI. It refused before, and `TT_CACHE_AUTO_GEN=1` turned that off. A run never uses an old graph
+  either way, and a refusal only made the user type the command that the message named. What is lost: CI does not notice by itself that the committed files are old.
+  `gen --check` is there for that. So the folder may also stay out of Git.
+- **No pnpm for our own workspace.** Turborepo starts each task as `pnpm run <task>`. That is now a small script, `tt-gen/start/pnpm`. A task starts 0.6 s sooner, `gen` asks no
+  registry, and the generated files no longer depend on the pnpm of the machine that made them. The projects still get the real pnpm.
+- **`tt-cache login <address>` and `tt-cache check-storage`** instead of paths to scripts.
+
+Every cached result is built once more after this change, because the generated files are in the keys.
+
 ## 2026-12-30 · What tt-cache adds to a build that runs again
 
 Michael asked for ways to speed up the eight projects of the benchmark that are slower with tt-cache, without building for edge cases. A sub-agent looked at each. In these

@@ -521,6 +521,8 @@ aws_login "$rwkeys"; rc=$?; check "S3 login: keys that may write are refused, no
 aws_login "${rokeys/dummyro/wrong}"; rc=$?; check "S3 login: keys the bucket rejects are refused" test "$rc" != 0 -a ! -e "$o"
 key_login() { s3login --keys <<<"$1"$'\n'"$2"; }
 key_login AKIARO dummyro+/secret; rc=$?; check "S3 login --keys: a typed read-only key is stored as ro, no aws CLI" bash -c 'test "$1" = 0 && grep -qx TT_CACHE_STORAGE_READ_KEY_ID=AKIARO "$2" && [ "$(stat -c %a "$2")" = 600 ]' _ "$rc" "$o"
+o=$T/s3dev.address/storage; TT_CACHE_HOME=$REPO TT_CACHE_STORAGE_URL= TT_CACHE_STORAGE_FILE=$o "$SERVICE" login "http://127.0.0.1:$PORT/cache" --keys <<<$'AKIARO\ndummyro+/secret' >/dev/null 2>&1; rc=$?
+check "tt-cache login <address>: stored with the key" bash -c 'test "$1" = 0 && grep -qx "TT_CACHE_STORAGE_URL=$3" "$2" && grep -qx TT_CACHE_STORAGE_READ_KEY_ID=AKIARO "$2"' _ "$rc" "$o" "http://127.0.0.1:$PORT/cache"
 key_login "" ""; rc=$?; check "S3 login --keys: nothing typed, no file" test "$rc" != 0 -a ! -e "$o"
 s3check() { # <secret of the write key> <id and secret of the read-only key>
   out=$(TT_CACHE_STORAGE_URL=http://127.0.0.1:$PORT/cache TT_CACHE_STORAGE_KEY_ID=AKIARW TT_CACHE_STORAGE_KEY_TOKEN=dummy/token+rw== TT_CACHE_STORAGE_KEY_SECRET=$1 \
@@ -648,7 +650,13 @@ printf '[package]\nname = "a"\nversion = "0.1.0"\nedition = "2021"\n' > "$w/new/
 commit() { git -C "$1" add -A; git -C "$1" -c user.name=t -c user.email=t@example.invalid commit -qm x; }
 tt() { (cd "$w/$1" && shift && TT_CACHE_HOME=$REPO exec "$SERVICE" "$@"); }
 (cd "$w/new" && cargo generate-lockfile --offline -q && git init -q)
-out=$(tt new gen 2>&1) || { bad "run: gen: $out"; unset TMPDIR; return; }
+commit "$w/new"
+# the first run, without pnpm: this one says when somebody asks for it
+mkdir -p "$w/nopnpm"; printf '#!/bin/sh\necho "$*" >> "%s/pnpm.log"; exit 1\n' "$w" > "$w/nopnpm/pnpm"; chmod +x "$w/nopnpm/pnpm"
+newjob run0; out=$(PATH=$w/nopnpm:$PATH; export PATH SCCACHE_DIR=$T/run0.disk; tt new run build 2>&1); rc=$?
+check "a repository that never saw tt-cache: the first run sets it up and builds" bash -c 'test "$2" = 0 && grep -q "set up this repository: 1 projects (rust)" <<<"$1" && grep -Eq "MISS rust-a#build" <<<"$1"' _ "$out" "$rc"
+[ "$rc" = 0 ] || echo "$out" | tail -40
+check "  without pnpm" test ! -e "$w/pnpm.log"
 commit "$w/new"
 checkout() { git clone -q "$w/new" "$w/$1"; }
 # <checkout> <job> [VAR=value...]: a run, with a job folder and a local sccache of its own. Sets out and rc

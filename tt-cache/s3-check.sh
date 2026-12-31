@@ -12,6 +12,7 @@ set -uo pipefail
 [ "$TT_CACHE_ACTIVE_BACKEND" = s3 ] || { echo "s3-check: TT_CACHE_STORAGE_URL is not that of an S3 bucket" >&2; exit 1; }
 [ -n "${TT_CACHE_STORAGE_KEY_SECRET:-}" ] && [ -n "${TT_CACHE_STORAGE_READ_KEY_SECRET:-}" ] \
   || { echo "s3-check: set TT_CACHE_STORAGE_KEY_ID and TT_CACHE_STORAGE_KEY_SECRET (write key), TT_CACHE_STORAGE_READ_KEY_ID and TT_CACHE_STORAGE_READ_KEY_SECRET (read-only key)" >&2; exit 2; }
+command -v python3 >/dev/null || { echo "s3-check: needs python3 to sign the requests" >&2; exit 1; }
 W=$(mktemp -d) || exit 1; trap 'rm -rf "${W:?}"' EXIT
 P=access-check/$(date +%s)-$$-$RANDOM; bad=0
 expect() { # <what> <wanted codes, a|b> <got>
