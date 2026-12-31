@@ -3,6 +3,7 @@
 # No secret ever touches argv or xtrace: callers disable xtrace before sourcing.
 
 tt_log() { echo "[tt-cache] $*" >&2; }
+tt_at_most() { if command -v timeout >/dev/null; then timeout "$@"; else shift; "$@"; fi; }       # <seconds> <command>... macOS has no `timeout`, and bash 3.2
 
 # ---- storage ------------------------------------------------------------------------------
 # The same settings for every provider (crates/tt-cache/src/storage_settings.rs reads them for the cache service: change both):
@@ -16,24 +17,24 @@ tt_log() { echo "[tt-cache] $*" >&2; }
 #                                                     The environment wins, and a file for another URL does not count
 # A bad setting never falls back to something else: no credential is loaded, so every cache stays local.
 _tt_storage_file() { # settings of the file that the environment does not have -> shell variables, never exported: builds do not see them
-  local f=${TT_CACHE_STORAGE_FILE:-${HOME:-}/.config/turboturbo/storage} line k v p url=${TT_CACHE_STORAGE_URL:-}
-  local -A file=()
+  local f=${TT_CACHE_STORAGE_FILE:-${HOME:-}/.config/turboturbo/storage} line k v p url=${TT_CACHE_STORAGE_URL:-} names=''
+  # a setting is in file_<name>: bash 3.2 has no maps
   [ -r "$f" ] || return 0
   while IFS= read -r line || [ -n "$line" ]; do
     line=${line//[$'\r\n\t ']/}; k=${line%%=*}
-    case $k in TT_CACHE_STORAGE_*[!A-Z_]*) ;; TT_CACHE_STORAGE_?*) [ "$k" = "$line" ] || file[$k]=${line#*=} ;; esac
+    case $k in TT_CACHE_STORAGE_*[!A-Z_]*) ;; TT_CACHE_STORAGE_?*) [ "$k" = "$line" ] || { local "file_$k=${line#*=}"; names+=" $k"; } ;; esac
   done <"$f"
-  url=${url//[$'\r\n\t ']/} v=${file[TT_CACHE_STORAGE_URL]:-}
+  url=${url//[$'\r\n\t ']/} v=${file_TT_CACHE_STORAGE_URL:-}
   while [[ $url == */ ]]; do url=${url%/}; done; while [[ $v == */ ]]; do v=${v%/}; done
   [ -z "$url" ] || [ -z "$v" ] || [ "$url" = "$v" ] || return 0
   # a key comes whole from one place, so that half of one never meets half of another
   for p in TT_CACHE_STORAGE_KEY TT_CACHE_STORAGE_READ_KEY; do
     k=${p}_SECRET; v=${!k:-}
     for k in ID SECRET TOKEN EXPIRES; do
-      if [ -n "${v//[$'\r\n\t ']/}" ]; then unset "file[${p}_$k]"; else export -n "${p}_$k="; fi
+      if [ -n "${v//[$'\r\n\t ']/}" ]; then names=${names//" ${p}_$k"/}; else export -n "${p}_$k="; fi
     done
   done
-  for k in "${!file[@]}"; do [ -n "${!k:-}" ] || export -n "$k=${file[$k]}"; done
+  for k in $names; do v=file_$k; [ -n "${!k:-}" ] || export -n "$k=${!v}"; done
 }
 _tt_storage_target() {
   local url=${TT_CACHE_STORAGE_URL:-} provider=${TT_CACHE_STORAGE_PROVIDER:-} host
@@ -97,7 +98,7 @@ tt_sas_field() { # <name> -> value of a query parameter in $TT_CACHE_SAS
 tt_sas_expired() { # true if se= is in the past
   local se ts now
   se=$(tt_sas_field se); se=${se//%3A/:}; [ -n "$se" ] || return 1
-  ts=$(date -u -d "$se" +%s 2>/dev/null) || return 1
+  ts=$(date -u -d "$se" +%s 2>/dev/null || date -u -j -f %Y-%m-%dT%H:%M:%S "${se:0:16}:00" +%s 2>/dev/null) || return 1       # GNU, macOS
   now=$(date +%s); [ "$ts" -le "$now" ]
 }
 # Returns 0 if a usable SAS is loaded (present + not expired), logging why otherwise.

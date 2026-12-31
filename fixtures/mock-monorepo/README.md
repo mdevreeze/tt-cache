@@ -2,7 +2,6 @@
 
 Small polyglot fixture used to exercise a cache-first build setup (Turborepo, pnpm, uv, sccache, dotnet)
 before touching real repos. This is the **"before" state**: plain native commands, no Turborepo, no caching config.
-Linux only.
 
 ## Layout
 

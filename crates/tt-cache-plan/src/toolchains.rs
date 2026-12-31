@@ -11,7 +11,7 @@ use futures_util::{StreamExt, stream};
 use regex::Regex;
 use rustix::system::uname;
 use serde_json::Value;
-use tokio::{sync::Mutex, time::timeout};
+use tokio::{process::Command, sync::Mutex, time::timeout};
 use tt_cache_run::Vars;
 
 /// What a tool says about itself, by name.
@@ -123,10 +123,23 @@ impl<'a> Tools<'a> {
     /// The system that the outputs are for. Native code is linked with its C library.
     pub async fn platform(&self) -> Versions {
         let system = uname();
-        let libc = in_one_line(&self.ask(&["getconf", "GNU_LIBC_VERSION"], Path::new("/")).await);
+        let libc = match macos().await {
+            None => in_one_line(&self.ask(&["getconf", "GNU_LIBC_VERSION"], Path::new("/")).await),
+            Some(macos) => macos,
+        };
         let text = |name: &std::ffi::CStr| name.to_string_lossy().into_owned();
         [("system", text(system.sysname())), ("machine", text(system.machine())), ("libc", libc)].map(|(name, value)| (name.to_owned(), value)).into()
     }
+}
+
+/// `macos 15`, or `None` on another system. Its C library comes with it, and a program that is built on one version may not run on an older one.
+pub async fn macos() -> Option<String> {
+    if !cfg!(target_os = "macos") {
+        return None;
+    }
+    let asked = Command::new("/usr/bin/sw_vers").arg("-productVersion").stdin(Stdio::null()).output().await.ok()?;
+    let version = String::from_utf8(asked.stdout).ok()?;
+    Some(format!("macos {}", version.trim().split('.').next().filter(|major| !major.is_empty())?))
 }
 
 /// The nearest folder, from this one upwards, that can choose the versions of node and pnpm. Folders with the same one have the same versions.

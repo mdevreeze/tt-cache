@@ -12,12 +12,12 @@ use crate::{
 
 /// What an install on this computer depends on, apart from the lockfile.
 pub struct Machine {
-    /// `linux`
+    /// `linux` or `macos`, as in the lockfile
     pub system: String,
-    /// `x86_64`
+    /// `x86_64`, `aarch64` or `arm64`, as the system says it
     pub processor: String,
     pub is_musl: bool,
-    /// The distribution and its version, such as `ubuntu 24.04`. Tools are linked with its libraries.
+    /// The distribution and its version, such as `ubuntu 24.04`, or `macos 15`. Tools are linked with its libraries.
     pub distribution: Option<String>,
     pub home: PathBuf,
     /// `mise settings --json`: what the configuration files set.
@@ -60,7 +60,7 @@ impl Machine {
         if backend == "core:ruby" && self.home.join(DEFAULT_GEMS).exists() {
             return Err(format!("~/{DEFAULT_GEMS} adds packages to it"));
         }
-        let distribution = self.distribution.as_ref().ok_or("this Linux distribution has no name and version")?;
+        let distribution = self.distribution.as_ref().ok_or("this system has no name and version")?;
         let mut with = Value::Null;
         if let Some(other) = other {
             let mut versions = all.iter().filter(|tool| tool.name == other);
@@ -96,7 +96,7 @@ impl Machine {
     fn platforms(&self, entry: &Map<String, Value>) -> Result<Map<String, Value>, String> {
         let processor = match self.processor.as_str() {
             "x86_64" => "x64",
-            "aarch64" => "arm64",
+            "aarch64" | "arm64" => "arm64",
             other => return Err(format!("processor {other} is not supported")),
         };
         let own = format!("platforms.{}-{processor}", self.system);

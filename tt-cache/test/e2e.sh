@@ -1,13 +1,16 @@
 #!/usr/bin/env bash
 # Local e2e for tt-cache against a mock Azure Blob and S3 server (no real storage, dummy credentials).
 #   TT_CACHE_E2E_BACKEND=azure (default) | s3 | r2 (s3 with the limits of Cloudflare R2, see mock_s3.py): the storage the scopes run on (infra always tests both providers' scripts)
-#   tt-cache/test/e2e.sh [store|nuget|buildkit|timeouts|service|sccache|mise|run|infra|dotnet|all]      (all but infra and dotnet need crates/ built;
+#   tt-cache/test/e2e.sh [store|nuget|buildkit|timeouts|service|sccache|mise|run|monorepo|infra|dotnet|all]      (all but infra and dotnet need crates/ built;
 #   dotnet needs mise with dotnet@10 - TT_CACHE_E2E_DOTNET="9 10 11" for more SDKs - and Microsoft.CodeAnalysis.CSharp 4.0.0 from NuGet)
 set -uo pipefail
 HERE=$(cd "$(dirname "$0")" && pwd); TT=$(cd "$HERE/.." && pwd); REPO=$(cd "$TT/.." && pwd)
 SCOPE=${1:-all}
 SERVICE=$REPO/crates/target/release/tt-cache
-T=$(mktemp -d "${TMPDIR:-/tmp}/tt-e2e.XXXXXX"); PORT=${TT_CACHE_E2E_PORT:-}
+ON_MAC=; SO=so; tmp=${TMPDIR:-/tmp}
+# macOS: a short folder, because a socket path has 104 bytes at most, and that of the system is long. Its real name, because /tmp is a link
+if [ "$(uname -s)" = Darwin ]; then ON_MAC=1 SO=dylib tmp=/private/tmp; export TMPDIR=$tmp; command -v sha256sum >/dev/null || sha256sum() { shasum -a 256 "$@"; }; fi
+T=$(mktemp -d "$tmp/tt-e2e.XXXXXX"); PORT=${TT_CACHE_E2E_PORT:-}
 # below 32768: from there on the kernel gives ports to outgoing connections, and the mock could find its port taken
 while [ -z "$PORT" ]; do PORT=$((20000 + RANDOM % 12000)); (: < "/dev/tcp/127.0.0.1/$PORT") 2>/dev/null && PORT=; done
 BACKEND=${TT_CACHE_E2E_BACKEND:-azure}; if [ "$BACKEND" = r2 ]; then BACKEND=s3; export MOCK_R2=1; fi
@@ -33,6 +36,8 @@ export TT_CACHE_STORE_PNPM=on TT_CACHE_TIMINGS_DIR=$T/timings
 # writes are a trusted-CI privilege (tt-cache-storage/src/writer.rs): the writer scenarios below run as an Azure Pipelines job
 export TF_BUILD=True; unset SYSTEM_PULLREQUEST_ISFORK SYSTEM_PULLREQUEST_PULLREQUESTID BUILD_REASON GITHUB_ACTIONS GITHUB_EVENT_NAME GITHUB_EVENT_PATH
 FAILS=0; PASS=0; PARTS_PIDS=()
+ms() { perl -MTime::HiRes=time -e 'printf "%d", time * 1000'; }
+edit() { sed "$1" "$2" > "$2.new" && mv "$2.new" "$2"; }       # `sed -i` has another syntax on macOS
 ok() { PASS=$((PASS+1)); echo "  ok   $*"; }
 bad() { FAILS=$((FAILS+1)); echo "  FAIL $*"; }
 check() { local d=$1; shift; if "$@"; then ok "$d"; else bad "$d"; fi; }
@@ -160,10 +165,10 @@ if [ "$BACKEND" = s3 ]; then   # S3 only: a commit that answers 200 and fails in
 fi
 # 9. bogus host + breaker
 newjob 12; export TT_CACHE_STORE_DIR=$T/store9; rm -rf "${TT_CACHE_STORE_DIR:?}"; SAS=$RO
-s=$(date +%s%3N); out=$(at http://127.0.0.1:9 store restore pnpm "$LOCK"); e1=$(( $(date +%s%3N) - s ))
-s=$(date +%s%3N); out2=$(at http://127.0.0.1:9 store restore pnpm "$LOCK"); e2=$(( $(date +%s%3N) - s ))
+s=$(ms); out=$(at http://127.0.0.1:9 store restore pnpm "$LOCK"); e1=$(( $(ms) - s ))
+s=$(ms); out2=$(at http://127.0.0.1:9 store restore pnpm "$LOCK"); e2=$(( $(ms) - s ))
 check "bogus host: first ${e1}ms, breaker opened" grep -q 'circuit breaker OPEN' <<<"$out"; check "  second call ${e2}ms (breaker, <500ms)" test "$e2" -lt 500
-newjob 13; s=$(date +%s%3N); out=$(TT_CACHE_CONNECT_TIMEOUT=2 TT_CACHE_PROBE_TIME=3 at http://192.0.2.1 store restore pnpm "$LOCK"); e3=$(( $(date +%s%3N) - s ))
+newjob 13; s=$(ms); out=$(TT_CACHE_CONNECT_TIMEOUT=2 TT_CACHE_PROBE_TIME=3 at http://192.0.2.1 store restore pnpm "$LOCK"); e3=$(( $(ms) - s ))
 check "blackholed host: gives up in ${e3}ms" test "$e3" -le 4500
 # 9b. all stores of a repository: one budget for everything, each its own log; 0 = no restores
 newjob 16; unset TT_CACHE_STORE_DIR; ctl reset=1; local R=$T/all; mkdir -p "$R/logs"; git init -q "$R" 2>/dev/null; echo x > "$R/a.lock"; echo '{"locks":{"pnpm":["a.lock"],"uv":["a.lock"],"nuget":[]}}' > "$R/m.json"
@@ -173,7 +178,7 @@ check "  each store has its log" bash -c 'grep -q "pnpm: MISS" "$1/store-pnpm.lo
 mkstore "$(sdir)" 20000000; mkdir -p "$UV_CACHE_DIR/archive-v0"; head -c 20000000 /dev/urandom > "$UV_CACHE_DIR/archive-v0/x"; all save-all >/dev/null
 check "save-all: both saved" bash -c 'grep -q SAVED "$1/store-pnpm.log" && grep -q SAVED "$1/store-uv.log"' _ "$R/logs"
 newjob 17; out=$(TT_CACHE_STORE_RESTORE_BUDGET=0 all restore-all); check "budget 0: no restores, not no limit" test -z "$out" -a -z "$(ls -A "$TT_CACHE_JOB_DIR")"
-ctl slow=6; s=$(date +%s%3N); TT_CACHE_STORE_RESTORE_BUDGET=2 all restore-all >/dev/null; e=$(( $(date +%s%3N) - s )); ctl slow=0
+ctl slow=6; s=$(ms); TT_CACHE_STORE_RESTORE_BUDGET=2 all restore-all >/dev/null; e=$(( $(ms) - s )); ctl slow=0
 check "two slow stores cost one 2 s budget (${e}ms)" test "$e" -le 4500; check "  and leave no part of a store" bash -c '! find "$1" -name ".tt-stage*" -o -type f -path "*/store-*" | grep -v marker | grep -q .' _ "$TT_CACHE_JOB_DIR"
 unset npm_config_store_dir pnpm_config_store_dir UV_CACHE_DIR
 # 10. manifest framing
@@ -319,6 +324,7 @@ svc() { TT_CACHE_TURBO_NAME=$name TURBO_API=$url TURBO_TOKEN=$tok "$SERVICE" ser
 sstart() { out=$(env "$@" TT_CACHE_WATCHDOG_INTERVAL=1 "$SERVICE" service start 2>&1); name=$(sed -n 's/^export TT_CACHE_TURBO_NAME=//p' <<<"$out"); pid=${name##*-}
   tok=$(sed -n 's/^export TURBO_TOKEN=//p' <<<"$out"); url=$(sed -n 's/^export TURBO_API=//p' <<<"$out"); }
 rq() { local a=$1; shift; curl -s -o "$T/body" -w '%{http_code}' -H "Authorization: Bearer $tok" "$@" "$url/v8/artifacts/$a?slug=turbo"; }
+told() { if [ -n "$ON_MAC" ]; then ps -E -ww -o command= -p "$1"; else tr '\0' '\n' < "/proc/$1/cmdline"; tr '\0' '\n' < "/proc/$1/environ"; fi; }   # its command line and environment
 sgone() { for _ in $(seq 50); do kill -0 "$1" 2>/dev/null || return 0; sleep 0.2; done; return 1; }
 # reading
 sstart "$KEY"="$RO"
@@ -336,7 +342,7 @@ check "  and leaves no file behind" test -z "$(ls -A "$TT_CACHE_JOB_DIR")"
 sstart "$KEY"="$RW"
 check "RW+RO, not writing: read-only" grep -q 'TURBO_CACHE=remote:r,local:rw' <<<"$out"
 : > "$MOCK_LOG"; rq "$h" >/dev/null; check "  with the read-only credential" bash -c 'grep -q "^GET.*sp=rl " "$1" && ! grep -q sp=racwl "$1"' _ "$MOCK_LOG"
-check "  no credential in its command line or environment" bash -c '! tr "\0" "\n" < "/proc/$1/cmdline" | grep -qE "sig=|dummy" && ! tr "\0" "\n" < "/proc/$1/environ" | grep -qE "sig=|dummy|AWS_"' _ "$pid"
+check "  no credential in its command line or environment" bash -c '[ -n "$1" ] && ! grep -qE "sig=|dummy|AWS_" <<<"$1"' _ "$(told "$pid")"
 svc stop >/dev/null
 sstart "$KEY"="$RW" "$READ_KEY"=; check "RW credential only, not writing: no service" bash -c '! grep -q TURBO_API <<<"$1" && grep -q "no read-only key" <<<"$1"' _ "$out"
 sstart -u TF_BUILD TT_CACHE_WRITE=1 "$KEY"="$RW"
@@ -361,10 +367,10 @@ sleep 300 & s=$!; sstart "$KEY"="$RO" TT_CACHE_OWNER_PID=$s; kill $s; wait $s 2>
 sstart "$KEY"="$RO" TT_CACHE_DEADLINE=$(( $(date +%s) + 2 )); sleep 4; check "it survives the start budget, breaker closed" bash -c 'kill -0 "$1" && test -z "$2"' _ "$pid" "$(svc env)"
 kill $MOCK; for _ in $(seq 40); do [ -z "$(svc env)" ] || break; sleep 0.25; done
 check "storage outage: env now exports TURBO_CACHE=local:rw" grep -q 'TURBO_CACHE=local:rw' <<<"$(svc env)"
-s=$(date +%s%3N); code=$(rq "$h"); s=$(( $(date +%s%3N) - s )); check "  and lookups miss at once (http $code, $s ms)" test "$code" = 404 -a "$s" -lt 500
+s=$(ms); code=$(rq "$h"); s=$(( $(ms) - s )); check "  and lookups miss at once (http $code, $s ms)" test "$code" = 404 -a "$s" -lt 500
 TT_CACHE_SIDECAR_LOG=$T/kept svc stop >/dev/null; check "  the kept log says so, without a credential" bash -c 'grep -q "storage is down" "$1" && ! grep -qE "sig=|dummy" "$1"' _ "$T/kept"
 name='' ; sstart "$KEY"="$RO"; check "a later start in the job starts nothing" bash -c '! grep -q TURBO_API <<<"$1" && grep -q "earlier in this job" <<<"$1"' _ "$out"
-clearjob; s=$(date +%s%3N); sstart "$KEY"="$RO"; s=$(( $(date +%s%3N) - s )); check "storage unreachable: no service, in $s ms" bash -c '! grep -q TURBO_API <<<"$1" && [ "$2" -lt 6000 ]' _ "$out" "$s"
+clearjob; s=$(ms); sstart "$KEY"="$RO"; s=$(( $(ms) - s )); check "storage unreachable: no service, in $s ms" bash -c '! grep -q TURBO_API <<<"$1" && [ "$2" -lt 6000 ]' _ "$out" "$s"
 python3 "$HERE/mock-blob.py" "$PORT" "$MOCK_LOG" & MOCK=$!; sleep 0.5; clearjob
 }
 
@@ -408,9 +414,9 @@ EOF
 chmod +x "$T/real-sccache"; echo 'pub fn a() {}' > "$T/crate/src/lib.rs"
 both="--remap-path-prefix=$c=/tt --remap-path-prefix=$h=/cargo"
 # shellcheck disable=SC2086
-wrap() { env TT_CACHE_SCCACHE_BIN="$T/real-sccache" TT_CACHE_CHECKOUT="$c" CARGO_HOME="$h" CARGO_MANIFEST_DIR="$T/crate" "${WENV[@]}" "$TT/sccache-wrap/sccache" "$@"; }
+wrap() { env TT_CACHE_SCCACHE_BIN="$T/real-sccache" TT_CACHE_CHECKOUT="$c" CARGO_HOME="$h" CARGO_MANIFEST_DIR="$T/crate" ${WENV[@]+"${WENV[@]}"} "$TT/sccache-wrap/sccache" "$@"; }
 crate() { wrap rustc --crate-name a --crate-type lib --out-dir "$d" -L "dependency=$d" "$@"; }
-macro() { local n=$1; shift; WENV+=(MAKE_SO="$d/lib$n-$H.so"); wrap rustc --crate-name "$n" --crate-type proc-macro --out-dir "$d" -L "dependency=$d" -C "extra-filename=-$H" $both "$@" >/dev/null; WENV=(); }
+macro() { local n=$1; shift; WENV+=(MAKE_SO="$d/lib$n-$H.$SO"); wrap rustc --crate-name "$n" --crate-type proc-macro --out-dir "$d" -L "dependency=$d" -C "extra-filename=-$H" $both "$@" >/dev/null; WENV=(); }
 local WENV=() H=0123456789abcdef
 r=$(crate $both); check "wrapper: a plain crate shares its entry between folders" grep -qF "[$c:$h]" <<<"$r"
 r=$(crate "--remap-path-prefix=$c=/tt"); check "  not when the cargo home is not remapped" grep -qF '[]' <<<"$r"
@@ -423,10 +429,10 @@ echo 'pub const D: &str = env!("OUT_DIR");' >> "$T/crate/src/lib.rs"; r=$(crate 
 WENV=(CARGO_PRIMARY_PACKAGE=1); r=$(crate $both); check "  CARGO_PRIMARY_PACKAGE dropped when the crate does not name it" grep -q 'primary=$' <<<"$r"
 echo 'pub const P: Option<&str> = option_env!("CARGO_PRIMARY_PACKAGE");' > "$T/crate/src/lib.rs"; r=$(crate $both); check "  kept when it does" grep -q 'primary=1$' <<<"$r"
 WENV=(); echo '#[proc_macro] pub fn m(i: TokenStream) -> TokenStream { i }' > "$T/crate/src/lib.rs"; macro m
-r=$(crate $both --extern "m=$d/libm-$H.so"); check "wrapper: a macro that cannot see where it runs" grep -qF "[$c:$h]" <<<"$r"
-echo changed >> "$d/libm-$H.so"; r=$(crate $both --extern "m=$d/libm-$H.so"); check "  its library changed since the verdict: not trusted" grep -qF '[]' <<<"$r"
+r=$(crate $both --extern "m=$d/libm-$H.$SO"); check "wrapper: a macro that cannot see where it runs" grep -qF "[$c:$h]" <<<"$r"
+echo changed >> "$d/libm-$H.$SO"; r=$(crate $both --extern "m=$d/libm-$H.$SO"); check "  its library changed since the verdict: not trusted" grep -qF '[]' <<<"$r"
 rm -rf "$d"; mkdir -p "$d"; echo 'fn m() { std::env::var("PWD"); }' > "$T/crate/src/lib.rs"; macro m
-r=$(crate $both --extern "m=$d/libm-$H.so"); check "wrapper: a macro that reads the environment: this folder only" grep -qF '[]' <<<"$r"
+r=$(crate $both --extern "m=$d/libm-$H.$SO"); check "wrapper: a macro that reads the environment: this folder only" grep -qF '[]' <<<"$r"
 r=$(crate $both); check "  a crate that does not use it still shares" grep -qF "[$c:$h]" <<<"$r"
 echo "meta -$H" > "$d/libdep-1.rmeta"; r=$(crate $both --extern "dep=$d/libdep-1.rmeta"); check "  a crate that gets it through a dependency does not" grep -qF '[]' <<<"$r"
 run_sccache_real
@@ -558,8 +564,8 @@ check "  nothing was downloaded for it" bash -c '! grep -q "^GET.*turbo/" "$1"' 
 check "TT_CACHE_REMOTE_MAX_TIMEOUT caps" grep -q 'TURBO_REMOTE_CACHE_TIMEOUT=60$' <<<"$(TT_CACHE_REMOTE_MIN_BPS=1000 TT_CACHE_REMOTE_MAX_TIMEOUT=60 sizes)"
 check "an explicit TT_CACHE_REMOTE_CACHE_TIMEOUT wins" grep -q 'TURBO_REMOTE_CACHE_TIMEOUT=77$' <<<"$(TT_CACHE_REMOTE_CACHE_TIMEOUT=77 sizes)"
 printf '%s\n' "$small" "$miss" > "$hf"; check "only small hits and misses => 3 s" grep -q 'TURBO_REMOTE_CACHE_TIMEOUT=3$' <<<"$(sizes)"
-ctl slow_head=4; for i in $(seq 1 33); do printf '%064x\n' "$i"; done > "$hf"; s0=$(date +%s%3N)
-out=$(TT_CACHE_SIZE_BUDGET=1 sizes); el=$(( $(date +%s%3N) - s0 ))
+ctl slow_head=4; for i in $(seq 1 33); do printf '%064x\n' "$i"; done > "$hf"; s0=$(ms)
+out=$(TT_CACHE_SIZE_BUDGET=1 sizes); el=$(( $(ms) - s0 ))
 check "33 stalled lookups, 1 s budget => one deadline (${el} ms <= 1800), defaults kept" bash -c 'test "$2" -le 1800 && ! grep -q "^export" <<<"$1" && grep -q "deadline reached" <<<"$1"' _ "$out" "$el"
 ctl slow_head=0; check "no hash file => nothing, rc 0" bash -c 'out=$("$1" service sizes /nonexistent 2>/dev/null); test $? = 0 -a -z "$out"' _ "$SERVICE"
 "$SERVICE" service stop >/dev/null; for v in API TOKEN TEAM CACHE REMOTE_CACHE_TIMEOUT REMOTE_CACHE_UPLOAD_TIMEOUT; do unset "TURBO_$v"; done; unset TT_CACHE_TURBO_NAME
@@ -653,7 +659,7 @@ tar -czf "$M/www/hello.tar.gz" -C "$M/pack" hello
 python3 -I -u -m http.server --bind 127.0.0.1 --directory "$M/www" 0 > "$M/web.log" 2>&1 & PARTS_PIDS+=($!)
 for _ in $(seq 50); do web=$(grep -o 'port [0-9]*' "$M/web.log" | head -1 | cut -d' ' -f2); [ -z "$web" ] || break; sleep 0.1; done
 # a stand-in for cargo: `plain` works anywhere, `tied` has its own path in it, `linked` needs a library of this computer, `secret` has a private file
-lib=$M/lib/libttgone.so; echo 'int f(void){return 0;}' | cc -shared -x c -o "$lib" - ; echo 'int f(void);int main(void){return f();}' | cc -x c -o "$M/linked" - -L"$M/lib" -lttgone
+lib=$M/lib/libttgone.$SO; echo 'int f(void){return 0;}' | cc -shared -x c -o "$lib" - ; echo 'int f(void);int main(void){return f();}' | cc -x c -o "$M/linked" - -L"$M/lib" -lttgone
 cat > "$M/fake/cargo" <<EOF
 #!/usr/bin/env bash
 case \$1 in install) ;; *) echo "cargo 1.89.0"; exit ;; esac
@@ -667,9 +673,9 @@ chmod +x "$M/fake/cargo"
 { echo '[tools]'; echo "\"http:hello\" = { version = \"1.0.0\", url = \"http://127.0.0.1:$web/hello.tar.gz\" }"
   for v in plain tied linked secret; do echo "\"cargo:$v\" = \"1.0.0\""; done; echo '"cargo:unlocked" = "1.0.0"'; } > "$M/repo/mise.toml"
 { echo 'lockfile_version = 5'; printf '[[tools."http:hello"]]\nversion = "1.0.0"\nbackend = "http:hello"\nspecifiers = ["1.0.0"]\n'
-  for v in linux-x64 linux-arm64; do printf '[tools."http:hello"."platforms.%s"]\nchecksum = "sha256:%s"\nurl = "http://127.0.0.1:%s/hello.tar.gz"\n' "$v" "$(sha256sum "$M/www/hello.tar.gz" | cut -d' ' -f1)" "$web"; done
+  for v in linux-x64 linux-arm64 macos-arm64; do printf '[tools."http:hello"."platforms.%s"]\nchecksum = "sha256:%s"\nurl = "http://127.0.0.1:%s/hello.tar.gz"\n' "$v" "$(sha256sum "$M/www/hello.tar.gz" | cut -d' ' -f1)" "$web"; done
   for v in plain tied linked secret; do printf '[[tools."cargo:%s"]]\nversion = "1.0.0"\nbackend = "cargo:%s"\nspecifiers = ["1.0.0"]\n' "$v" "$v"; done; } > "$M/repo/mise.lock"
-sed -i '/unlocked/d' "$M/repo/mise.toml"
+edit '/unlocked/d' "$M/repo/mise.toml"
 # on <computer> <command>: every computer has its own folders of mise
 on() { ( local d=$M/$1; shift; mkdir -p "$d/home"; cd "$M/repo" && env -u MISE_OFFLINE -u GITHUB_TOKEN HOME="$d/home" PATH="$M/fake:$PATH" MISE_DATA_DIR="$d/data" MISE_CACHE_DIR="$d/cache" MISE_STATE_DIR="$d/state" \
   MISE_CONFIG_DIR="$d/config" MISE_TRUSTED_CONFIG_PATHS="$M/repo" MISE_LOCKFILE=1 MISE_CARGO_BINSTALL=0 MISE_YES=1 LD_LIBRARY_PATH="$M/lib" "$@" 2>&1 ); }
@@ -682,7 +688,7 @@ out=$(install ci); check "an empty cache: mise installs everything" test $? = 0 
 check "  a download is left to mise, without a word" bash -c '! grep -q "tt-cache mise: http:hello" <<<"$1"' _ "$out"
 for v in cargo:plain cargo:tied cargo:linked; do check "  $v is uploaded" grep -q "$v@1.0.0: uploaded" <<<"$out"; done
 check "  a file with a private name in a build keeps the tool out, by name" grep -q 'secret@1.0.0: not uploaded: .*\.netrc looks private' <<<"$out"
-check "  three entries" test "$(curl -s "http://127.0.0.1:$PORT/__stat" | grep -o '"mise/' | wc -l)" = 3
+check "  three entries" test "$(curl -s "http://127.0.0.1:$PORT/__stat" | grep -o '"mise/' | wc -l)" -eq 3
 check "  the install had no key to the storage" test "$(sort -u "$M/keys.log")" = 0
 [ "$FAILS" = 0 ] || echo "$out" | tail -30
 # 2. another computer with other folders, which may only read
@@ -704,7 +710,7 @@ out=$(install bare); check "a missing library: mise builds the tool" bash -c 'gr
 newjob m5; : > "$M/cargo.log"; out=$(at http://127.0.0.1:9 install down); check "no storage: mise installs everything" test $? = 0 -a "$(compiled .)" = 4
 newjob m6; v=$(curl -s "http://127.0.0.1:$PORT/__stat" | tr -d '[]" ' | tr , '\n' | grep '^mise/'); echo junk > "$M/junk"; for v in $v; do plant "$v" "$M/junk" -H "$([ "$BACKEND" = s3 ] && echo x-amz || echo x-ms)-meta-sha256: $(printf '0%.0s' $(seq 64))"; done
 out=$(install damaged); check "damaged entries: mise installs everything" test $? = 0 -a "$(grep -c 'sha256 mismatch' <<<"$out")" -ge 2; check "  and the tools run" test "$(on damaged mise x -- plain)" = plain
-newjob m7; sed -i 's/^checksum = .*/checksum = "sha256:'"$(printf '0%.0s' $(seq 64))"'"/' "$M/repo/mise.lock"
+newjob m7; edit 's/^checksum = .*/checksum = "sha256:'"$(printf '0%.0s' $(seq 64))"'"/' "$M/repo/mise.lock"
 out=$(install wrong); check "a download with a wrong checksum fails as in mise" test $? != 0
 }
 
@@ -818,7 +824,7 @@ fresh tools
 echo 'const { execSync } = require("child_process"), fs = require("fs"); fs.mkdirSync("dist", { recursive: true }); fs.writeFileSync("dist/a.js", execSync("hello; plain"));' > "$w/tools/a/build.js"
 printf '[tools]\n"http:hello" = { version = "1.0.0", url = "http://127.0.0.1:%s/hello.tar.gz" }\n"cargo:plain" = "1.0.0"\n"cargo:later" = { version = "1.0.0", lazy = true }\n' "$web" > "$w/tools/mise.toml"
 { echo 'lockfile_version = 5'; printf '[[tools."http:hello"]]\nversion = "1.0.0"\nbackend = "http:hello"\nspecifiers = ["1.0.0"]\n'
-  for v in linux-x64 linux-arm64; do printf '[tools."http:hello"."platforms.%s"]\nchecksum = "sha256:%s"\nurl = "http://127.0.0.1:%s/hello.tar.gz"\n' "$v" "$(sha256sum "$M/www/hello.tar.gz" | cut -d' ' -f1)" "$web"; done
+  for v in linux-x64 linux-arm64 macos-arm64; do printf '[tools."http:hello"."platforms.%s"]\nchecksum = "sha256:%s"\nurl = "http://127.0.0.1:%s/hello.tar.gz"\n' "$v" "$(sha256sum "$M/www/hello.tar.gz" | cut -d' ' -f1)" "$web"; done
   for v in plain later; do printf '[[tools."cargo:%s"]]\nversion = "1.0.0"\nbackend = "cargo:%s"\nspecifiers = ["1.0.0"]\n' "$v" "$v"; done; } > "$w/tools/mise.lock"
 commit "$w/tools"; for v in tools2 tools3 tools4 tools5; do git clone -q "$w/tools" "$w/$v"; done
 # <checkout> <job> <computer> [VAR=value...]: every computer has its own folders of mise, and in its configuration a tool that no lockfile has
@@ -834,9 +840,37 @@ check "another computer: the compiled tool and the task are from the cache" bash
 job_with tools3 tools3 none TT_CACHE_MISE=0; check "TT_CACHE_MISE=0: mise is left alone" test ! -e "$M/none/data/installs" -a "$rc" = 0
 printf '[env]\nX = "1"\n' >> "$w/tools4/mise.toml"; job_with tools4 tools4 stranger MISE_TRUSTED_CONFIG_PATHS= MISE_PARANOID=1 # else mise trusts every folder in CI
 check "a folder that mise does not trust: says so, and goes on" bash -c 'test "$2" = 0 && grep -q "mise trust" <<<"$1"' _ "$out" "$rc"; [ "$rc" = 0 ] || echo "$out" | tail -40
-sed -i 's/^checksum = .*/checksum = "sha256:'"$(printf '0%.0s' $(seq 64))"'"/' "$w/tools5/mise.lock"; job_with tools5 tools5 broken
+edit 's/^checksum = .*/checksum = "sha256:'"$(printf '0%.0s' $(seq 64))"'"/' "$w/tools5/mise.lock"; job_with tools5 tools5 broken
 check "a tool that cannot be installed: the run fails" bash -c 'test "$2" != 0 && grep -q "mise could not install the tools" <<<"$1"' _ "$out" "$rc"
 else echo "  skip the tools of mise: mise is not installed"; fi
+}
+
+# the mock monorepo, with every language: a trusted CI run fills the shared cache, and a reader in another folder with empty local caches uses it
+run_monorepo() {
+echo "== the mock monorepo"
+[ -x "$SERVICE" ] || { bad "monorepo: build it first (cargo build --release --locked --manifest-path crates/Cargo.toml)"; return; }
+local w=$T/mono out rc v l; for v in pnpm uv cargo dotnet node; do command -v "$v" >/dev/null || { echo "  skip the mock monorepo: no $v"; return; }; done
+for v in $(compgen -e | grep -E '^(TURBO_|TT_CACHE_(TURBO|SCCACHE|DNCACHE|STORE|PAR)_)'); do unset "$v"; done
+unset "$KEY" RUSTC_WRAPPER npm_config_store_dir pnpm_config_store_dir UV_CACHE_DIR; ctl reset=1
+TT_CACHE_TOOLS_DIR=$(unset TT_CACHE_TOOLS_DIR; "$TT/install-sccache.sh") || { bad "monorepo: no sccache"; return; }; export TT_CACHE_TOOLS_DIR
+export TMPDIR=$w/tmp; mkdir -p "$TMPDIR" "$w/new"
+commit() { git -C "$1" add -A; git -C "$1" -c user.name=t -c user.email=t@example.invalid commit -qm x; }
+(cd "$REPO/fixtures/mock-monorepo" && git ls-files -z | xargs -0 tar -cf -) | tar -xf - -C "$w/new"
+git -C "$w/new" init -q; commit "$w/new"
+# <checkout> <job> <tasks> [VAR=value...]: every checkout has its own local caches
+job() { local dir=$1 tasks=$3; newjob "$2"; shift 3; : > "$MOCK_LOG"
+  out=$(cd "$w/$dir" && env "$@" XDG_CACHE_HOME="$w/$dir.cache" SCCACHE_DIR="$w/$dir.sccache" TT_CACHE_HOME="$REPO" "$SERVICE" run "$tasks" 2>&1); rc=$?; }
+shown() { [ "$FAILS" = "$1" ] || echo "$out" | tail -80; }
+git clone -q "$w/new" "$w/ci"; v=$FAILS; job ci mono1 build,bundle,test TT_CACHE_WRITE=1 "$KEY=$RW"
+check "trusted CI: every language is built and tested" test "$rc" = 0
+for l in js py rust dotnet; do check "  $l is stored" grep -Eq "MISS $l-" <<<"$out"; done; check "  Rust crates, too" grep -q '^PUT[^ ]* /cache/sccache/' "$MOCK_LOG"; shown "$v"
+git clone -q "$w/new" "$w/dev"; v=$FAILS; job dev mono2 build,bundle,test TF_BUILD= CI=
+check "a developer in another folder: every task is from the shared cache" bash -c 'test "$2" = 0 && grep -Eq "HIT  rust-" <<<"$1" && ! grep -Eq "MISS " <<<"$1"' _ "$out" "$rc"
+check "  nothing written" test "$(puts)" = 0; shown "$v"
+v=$FAILS; echo '// changed' >> "$w/dev/rust/cli/src/main.rs"; job dev mono3 build TF_BUILD= CI=
+check "a changed Rust source: only Rust is built" bash -c 'test "$2" = 0 && grep -Eq "MISS rust-" <<<"$1" && ! grep -Eq "MISS (js|py|dotnet)-" <<<"$1"' _ "$out" "$rc"
+check "  its crates are from the shared cache" bash -c 'test "$(grep -c "^GET[^ ]* /cache/sccache/" "$1")" -gt 20' _ "$MOCK_LOG"; echo "$out" | grep -iE 'sccache|crate' | tail -5
+shown "$v"; export TMPDIR=${T%/*}; clearjob
 }
 
 run_dotnet() {
@@ -875,7 +909,7 @@ done
 }
 
 case $SCOPE in
-  store) run_store ;; nuget) run_nuget ;; buildkit) run_buildkit ;; timeouts) run_timeouts ;; service) run_service ;; sccache) run_sccache ;; mise) run_mise ;; run) run_run ;; infra) run_infra ;; dotnet) run_dotnet ;;
-  all) run_store; run_nuget; run_buildkit; run_timeouts; run_service; run_sccache; run_mise; run_run; run_infra; run_dotnet ;;
+  store) run_store ;; nuget) run_nuget ;; buildkit) run_buildkit ;; timeouts) run_timeouts ;; service) run_service ;; sccache) run_sccache ;; mise) run_mise ;; run) run_run ;; monorepo) run_monorepo ;; infra) run_infra ;; dotnet) run_dotnet ;;
+  all) run_store; run_nuget; run_buildkit; run_timeouts; run_service; run_sccache; run_mise; run_run; run_monorepo; run_infra; run_dotnet ;;
 esac
 echo "== $PASS passed, $FAILS failed"; [ "$FAILS" = 0 ]

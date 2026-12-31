@@ -1,7 +1,7 @@
 //! The native library of the MSBuild task. It is optional: without it the task does the same work in C#.
 
 use std::{
-    env::consts::ARCH,
+    env::consts::{ARCH, OS},
     fmt::Display,
     fs::{self, File},
     io,
@@ -20,7 +20,7 @@ use crate::{
     task::user_cache,
 };
 
-const LIBRARY: &str = "libtt_dncache_native.so";
+const LIBRARY: &str = if cfg!(target_os = "macos") { "libtt_dncache_native.dylib" } else { "libtt_dncache_native.so" };
 const STAMP: &str = "tt-dncache-native.json";
 /// Also in `Native.cs` and in `lib.rs` of the library.
 const ABI: u32 = 4;
@@ -51,7 +51,7 @@ impl Sources {
     }
 
     fn stamp(&self) -> [(&'static str, Value); 3] {
-        [("abi", json!(ABI)), ("source", json!(self.checksum)), ("target", json!(format!("{ARCH}-linux")))]
+        [("abi", json!(ABI)), ("source", json!(self.checksum)), ("target", json!(format!("{ARCH}-{OS}")))]
     }
 
     /// The checksum of a library that was built from these sources for this machine. `Err` is why it was not.
@@ -118,7 +118,7 @@ impl Sources {
             return found(given.as_ref(), self.check(given.as_ref()));
         }
         // the one of the install package
-        let bundled = home.join(format!("tt-dotnet/prebuilt/{ARCH}-linux"));
+        let bundled = home.join(format!("tt-dotnet/prebuilt/{ARCH}-{OS}"));
         if bundled.is_dir()
             && let Some(library) = found(&bundled, self.check(&bundled))
         {
@@ -207,7 +207,7 @@ mod tests {
         assert_eq!(sample.found(&[]).await, None);
         let own = sample.artifact(&format!("user/turboturbo/dnnative/{}-{ARCH}", &sample.sources.checksum[..24]), &[]);
         assert_eq!(sample.found(&[]).await, Some(own.clone()));
-        let bundled = sample.artifact(&format!("tt-dotnet/prebuilt/{ARCH}-linux"), &[]);
+        let bundled = sample.artifact(&format!("tt-dotnet/prebuilt/{ARCH}-{OS}"), &[]);
         assert_eq!(sample.found(&[]).await, Some(bundled.clone()));
         let given = sample.artifact("given", &[]);
         assert_eq!(sample.found(&[("TT_CACHE_DNCACHE_NATIVE_DIR", &given)]).await, Some(given));

@@ -59,11 +59,10 @@ mod tests {
         let hangs =
             within(Duration::from_millis(300), Command::new("sh").current_dir(dir.path()).args(["-c", "sleep 60 & echo $! > pid; wait"])).await;
         assert!(hangs.unwrap().is_none() && start.elapsed() < Duration::from_secs(5));
-        let child = fs::read_to_string(dir.path().join("pid")).unwrap();
-        // nobody may have collected it yet
-        let ended = || fs::read_to_string(format!("/proc/{}/stat", child.trim())).map_or(true, |stat| stat.contains(") Z "));
+        let child = fs::read_to_string(dir.path().join("pid")).unwrap().trim().parse().unwrap();
         for _ in 0..50 {
-            if ended() {
+            // when nobody has collected it yet, it is still there, without a command
+            if crate::Processes::command(child).is_empty() {
                 return;
             }
             sleep(Duration::from_millis(20)).await;

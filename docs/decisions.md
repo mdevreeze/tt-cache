@@ -2,6 +2,19 @@
 
 One entry per decision, newest first. Each entry says what was decided, why, and what it changes. Superseded entries stay, marked as such.
 
+## 2026-12-31 · tt-cache runs on macOS
+
+Michael asked for it: developers work on Macs, and until now tt-cache only ran in CI and on Linux.
+
+- **Apple silicon and macOS 14 or later.** An Intel Mac would need another package and another runner.
+- **No results shared between Linux and macOS.** The key holds the platform, and on macOS its major version. Outputs can differ, and nothing tells tt-cache which do not.
+- **Processes come from the `sysinfo` crate**, not from `ps`: that is a setuid program, which the sandboxes of agents block, and it joins arguments with spaces.
+- **Orphans are found by session and group.** macOS has nothing like Linux's child subreaper. A process that makes a session of its own can hide; the
+  [known limits](reference.md#known-limits) say so.
+- **Scripts keep to bash 3.2 and BSD tools**, which every Mac has. So nobody has to install GNU tools.
+- **Tests run on GitHub's Mac runners**, for pull requests and on `main`: the Rust suite, the service, sccache, mise, `tt-cache run`, the mock monorepo and the package. The long .NET
+  suite runs on Linux only; the package's smoke test covers .NET on a Mac.
+
 ## 2026-12-31 · An edit during a run does not get into the cache
 
 Turborepo makes all keys before the first task. So an edit during a build stored the output of the new source under the key of the old one, and a later run with the old source
