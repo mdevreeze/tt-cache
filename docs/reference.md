@@ -214,6 +214,8 @@ An edit to a public API recompiles every dependent project. On OrchardCore the c
   cache for Macs: that needs a CI job on a Mac runner. There is no package for Intel Macs.
 - On macOS, a process that a task starts in a session of its own and leaves behind is not seen, so it can go on writing after the task. On Linux tt-cache
   waits for it or ends it.
+- On macOS, the stored Rust programs have no line numbers in a backtrace and no sources in a debugger. That information is in object files that the program
+  names by their full paths, which would tie the program to one folder. For debugging, build with plain `cargo build`.
 - On macOS, `tt-cache verify` cannot check a task whose outputs name the folder that they were built in. That needs a mount that only Linux has.
 - JavaScript projects need pnpm and a `pnpm-lock.yaml`. Those of npm, Yarn or Bun do not run.
 - The files in `.turboturbo/`, such as `manifest.json` and `turbo.json`, are not in Prettier's style. Put `.turboturbo/` in `.prettierignore`.

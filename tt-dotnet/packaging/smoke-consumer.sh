@@ -10,7 +10,7 @@ if [ "$(uname -s)" = Darwin ]; then
   # Python comes with Xcode, and Node with a runner
   checksum() { shasum -a 256 -c "$1" >/dev/null; }
 else
-  platform=x86_64-linux library=libtt_dncache_native.so system="$(. /etc/os-release && echo "$PRETTY_NAME"), $(ldd --version | head -n 1)"
+  platform=x86_64-linux library=libtt_dncache_native.so system="$(. /etc/os-release && echo "$PRETTY_NAME"), $(ldd --version | sed -n 1p)"
   checksum() { sha256sum -c --quiet "$1"; }
   ! command -v python3 >/dev/null || die "this consumer has Python, which tt-cache must not need"
 fi

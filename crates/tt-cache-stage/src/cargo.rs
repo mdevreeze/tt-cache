@@ -1,4 +1,8 @@
-use std::{fs, io, path::Path};
+use std::{
+    fs, io,
+    path::Path,
+    process::{Command, Stdio},
+};
 
 use serde::Deserialize;
 
@@ -64,8 +68,21 @@ pub fn take_programs(checkout: &Checkout, work: &Path, shared: &Path) -> Result<
     Ok(())
 }
 
+/// On macOS a program has no debug information, but a list of the object files that do, by their full paths. Nobody can map these, and a program that names
+/// its folder is not used in another one. The program in the shared build folder keeps the list.
+fn without_debug_map(program: &Path) {
+    // it also signs the program again, without which macOS does not start it
+    let output = Command::new("/usr/bin/strip").arg("-S").arg(program).stdin(Stdio::null()).output();
+    if !output.is_ok_and(|output| output.status.success()) {
+        log(&format!("cannot strip {}: it is not used in other folders", program.display()));
+    }
+}
+
 fn copy_with_times(from: &Path, to: &Path) -> io::Result<()> {
     fs::copy(from, to)?;
+    if cfg!(target_os = "macos") {
+        without_debug_map(to);
+    }
     let meta = fs::metadata(from)?;
     fs::File::open(to)?.set_times(fs::FileTimes::new().set_accessed(meta.accessed()?).set_modified(meta.modified()?))
 }

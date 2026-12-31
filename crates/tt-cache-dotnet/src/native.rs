@@ -76,7 +76,9 @@ impl Sources {
         fs::create_dir_all(to).map_err(failed)?;
         let lock = File::create(to.join(".lock")).map_err(failed)?;
         lock.lock().map_err(failed)?;
-        let new = tempfile::Builder::new().prefix("build.").tempdir_in(to).map_err(failed)?;
+        // always the same place, which nobody else uses under the lock: on macOS the library depends on it. An interrupted build leaves it
+        let _ = fs::remove_dir_all(to.join("build"));
+        let new = tempfile::Builder::new().prefix("build").rand_bytes(0).tempdir_in(to).map_err(failed)?;
         let mut cargo = vars.command("cargo", &self.folder);
         cargo.env_remove("CARGO_BUILD_TARGET").env_remove("CARGO_TARGET_DIR").kill_on_drop(true);
         cargo.args(["build", "--release", "--locked", "--target-dir"]).arg(new.path());

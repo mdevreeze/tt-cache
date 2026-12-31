@@ -747,6 +747,7 @@ check "  the task and its compile are stored" bash -c 'grep -q "^PUT[^ ]* /cache
 check "  the service and the sccache server are gone" nothing_left
 checkout reader; job reader run2
 check "a reader in another folder: a hit from the shared cache" bash -c 'test "$2" = 0 && grep -Eq "HIT  rust-a#build +remote" <<<"$1"' _ "$out" "$rc"
+check "  the program runs" test "$("$w/reader/.turboturbo/pkgs/rust-a/out/build/files/target/debug/a.tt-blob")" = "one 1"
 check "  time limits from the planned artifacts" grep -Eq 'remote request timeout [0-9]+s, upload [0-9]+s \(sized in' <<<"$out"
 check "  nothing written" test "$(puts)" = 0
 git -C "$w/ci" reset -q --hard; echo 'fn main() { println!("two"); }' > "$w/ci/a/src/main.rs"; commit "$w/ci"; echo x > "$w/ci/a/note.local"
@@ -866,7 +867,7 @@ check "trusted CI: every language is built and tested" test "$rc" = 0
 for l in js py rust dotnet; do check "  $l is stored" grep -Eq "MISS $l-" <<<"$out"; done; check "  Rust crates, too" grep -q '^PUT[^ ]* /cache/sccache/' "$MOCK_LOG"; shown "$v"
 git clone -q "$w/new" "$w/dev"; v=$FAILS; job dev mono2 build,bundle,test TF_BUILD= CI=
 check "a developer in another folder: every task is from the shared cache" bash -c 'test "$2" = 0 && grep -Eq "HIT  rust-" <<<"$1" && ! grep -Eq "MISS " <<<"$1"' _ "$out" "$rc"
-check "  nothing written" test "$(puts)" = 0; shown "$v"
+check "  nothing written" test "$(puts)" = 0; check "  the Rust program runs" bash -c '"$1" --help >/dev/null' _ "$w/dev/.turboturbo/pkgs/rust-rust/out/build/files/rust/target/debug/mock-cli.tt-blob"; shown "$v"
 v=$FAILS; echo '// changed' >> "$w/dev/rust/cli/src/main.rs"; job dev mono3 build TF_BUILD= CI=
 check "a changed Rust source: only Rust is built" bash -c 'test "$2" = 0 && grep -Eq "MISS rust-" <<<"$1" && ! grep -Eq "MISS (js|py|dotnet)-" <<<"$1"' _ "$out" "$rc"
 check "  its crates are from the shared cache" bash -c 'test "$(grep -c "^GET[^ ]* /cache/sccache/" "$1")" -gt 20' _ "$MOCK_LOG"; echo "$out" | grep -iE 'sccache|crate' | tail -5
