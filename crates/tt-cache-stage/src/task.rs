@@ -14,6 +14,7 @@ use signal_hook::consts::{SIGINT, SIGTERM};
 
 use crate::{
     artifact::{self, Artifact, Capture, note_refusal},
+    changed,
     checkout::{Checkout, Project, Restore, Task},
     dir::Dir,
     docs,
@@ -243,6 +244,9 @@ impl Run<'_> {
 
     fn store(&self, is_handoff: bool) -> Result<()> {
         let (checkout, task) = (self.checkout, self.task);
+        if !is_handoff && !checkout.is_uncached(&self.project, task) {
+            changed::check(checkout, task)?;
+        }
         if let Some(around) = self.around.as_ref().filter(|_| !is_handoff) {
             around.check(checkout, &self.project, &task.name)?;
         }

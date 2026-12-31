@@ -7,6 +7,8 @@ What tt-cache promises, the settings that need explaining, and what it does not 
 
 - **Keys come from declared inputs**: project files, lockfiles, toolchains, listed environment variables and the `[[link]]` entries in
   `turboturbo.toml`. tt-cache does not prove what a build reads. `tt-cache verify` samples tasks, rebuilds them without a cache and compares.
+- **An edit during a run does not get into the cache.** Outside CI, a result is stored only if its inputs are still what they were when the run started. Otherwise the log
+  names the file, the task runs a second time without the cache, and the next run stores it.
 - **tt-cache does not take over files it did not create.** `created.json` in its local files (below) lists its own outputs. Anything else in the output
   folder of a task that builds in place is reported as a `COLLISION`, and the task fails before it builds. Old output of a plain build counts too:
   delete it once, with the command in the message. Local .NET solution builds keep it, see [Local builds](#local-builds).
@@ -35,6 +37,8 @@ Reads that no key covers, unless you declare them:
 - `include_str!`, `include_bytes!` and `#[path]` of files outside the crate
 - hard-coded paths in tests, build scripts, MSBuild targets, analyzers and generators
 - environment variables that are not in the language's hashed list
+- a new file that appears during a run, and a file that changes and is back to its old content when the task ends
+- in CI, a source that one task writes while another one reads it
 - old files left in an in-place output folder, which are captured with the outputs
 - the commit and the state of Git, which some build scripts put into a program: after a commit that changes no input, a hit still shows the older commit
 - documentation and CI settings that no code of the project names, see [Documentation and CI settings](#documentation-and-ci-settings)

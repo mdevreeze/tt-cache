@@ -13,17 +13,38 @@ const BATCH: usize = 200;
 
 /// The paths that `git ls-files` prints.
 pub fn list(checkout: &Checkout, args: &[&str]) -> Result<BTreeSet<String>> {
+    paths(checkout, &[&["ls-files", "-z"], args].concat())
+}
+
+/// The commit that is checked out, or the empty tree when there is none yet.
+pub fn commit(checkout: &Checkout) -> Result<String> {
+    let line = |args: &[&str]| Ok::<_, Error>(String::from_utf8_lossy(&output(checkout, args)?).trim().to_owned());
+    line(&["rev-parse", "--verify", "HEAD"]).or_else(|_| line(&["hash-object", "-t", "tree", "/dev/null"]))
+}
+
+/// The files that have another content in the checkout than in this commit, whatever was staged or committed since. New files are not among them.
+pub fn changed_since(checkout: &Checkout, commit: &str, below: &[&str]) -> Result<BTreeSet<String>> {
+    let diff = ["diff", "-z", "--name-only", "--relative", "--no-renames", "--no-ext-diff", "--ignore-submodules=all", commit, "--"];
+    paths(checkout, &[&diff, below].concat())
+}
+
+fn paths(checkout: &Checkout, args: &[&str]) -> Result<BTreeSet<String>> {
+    // a name that is no UTF-8 is still there, only not under its own name
+    Ok(String::from_utf8_lossy(&output(checkout, args)?).split('\0').filter(|path| !path.is_empty()).map(str::to_owned).collect())
+}
+
+fn output(checkout: &Checkout, args: &[&str]) -> Result<Vec<u8>> {
     let mut git = checkout.command("git", checkout.root());
     for (name, _) in checkout.env.iter().filter(|(name, _)| name.as_encoded_bytes().starts_with(b"GIT_")) {
         git.env_remove(name);
     }
     let refuse = |why: &str| Error::Fatal(format!("cannot check git ownership ({why}): refusing (fail closed)"));
-    let output = git.args(["ls-files", "-z"]).args(args).output().map_err(|e| refuse(&e.to_string()))?;
+    // tasks run side by side, and none may keep the user's Git from the index
+    let output = git.env("GIT_OPTIONAL_LOCKS", "0").args(args).output().map_err(|e| refuse(&e.to_string()))?;
     if !output.status.success() {
-        return Err(refuse(&format!("git ls-files: {}", String::from_utf8_lossy(&output.stderr).trim().chars().take(120).collect::<String>())));
+        return Err(refuse(&format!("git {}: {}", args[0], String::from_utf8_lossy(&output.stderr).trim().chars().take(120).collect::<String>())));
     }
-    // a name that is no UTF-8 is still there, only not under its own name
-    Ok(String::from_utf8_lossy(&output.stdout).split('\0').filter(|path| !path.is_empty()).map(str::to_owned).collect())
+    Ok(output.stdout)
 }
 
 fn list_below<S: AsRef<str>>(checkout: &Checkout, args: &[&str], paths: &[S]) -> Result<BTreeSet<String>> {

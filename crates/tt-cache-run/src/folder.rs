@@ -16,7 +16,7 @@ pub struct Folder {
 }
 
 /// What one run leaves for its own later steps and for the summary. A later run must not see it.
-const OF_ONE_RUN: [&str; 12] = [
+const OF_ONE_RUN: [&str; 13] = [
     "refused",
     "recalled.json",
     "clean.json",
@@ -24,6 +24,7 @@ const OF_ONE_RUN: [&str; 12] = [
     "cache-mode-start",
     "uncached.json",
     "run.turbo.json",
+    "sources.json",
     "sccache-stats.json",
     "dncache",
     "dry.json",

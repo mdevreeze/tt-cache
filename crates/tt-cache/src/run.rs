@@ -21,7 +21,7 @@ use tokio::{
 };
 use tt_cache_generate::Generator;
 use tt_cache_model::{ObjectName, TurboHash, WritesFrom};
-use tt_cache_plan::Decisions;
+use tt_cache_plan::{Decisions, can_be_edited};
 use tt_cache_run::{Folder, Turbo, Vars};
 use tt_cache_stage::{Checkout, Error};
 use tt_cache_storage::Storage;
@@ -446,6 +446,7 @@ impl Run<'_> {
             }
             eprintln!("tt-cache: rebuilding invalid artifact(s) once with --force (prerequisites first)");
             for id in fs::read_to_string(self.folder.state().join("invalid.txt")).unwrap_or_default().lines() {
+                self.note_sources().await?;
                 self.turbo.rebuild(&self.vars, id).await;
             }
             if fs::read_dir(self.folder.state().join("refused")).is_ok_and(|mut refused| refused.next().is_some()) {
@@ -468,13 +469,26 @@ impl Run<'_> {
     /// Runs the tasks. When the outputs of some may not be stored, a second time without the cache for these and what depends on them: nothing
     /// was handed to those. Returns the exit code, and whether that happened.
     async fn pass(&self) -> Result<(u8, bool), Failed> {
+        self.note_sources().await?;
         let code = self.turbo.run(&self.vars).await;
         if !self.plan(|decisions| Ok(decisions.has_new_refusals())).await.map_err(refusal_check_failed)? {
             return Ok((code, false));
         }
         eprintln!("tt-cache: re-running refused tasks uncached");
         self.plan(Decisions::find_uncached).await.map_err(refusal_check_failed)?;
+        self.note_sources().await?;
         Ok((self.turbo.run(&self.vars).await, true))
+    }
+
+    /// Turborepo makes the keys now. A task whose inputs are edited later must not be stored under its key.
+    async fn note_sources(&self) -> Result<(), Failed> {
+        if !can_be_edited(&self.vars) {
+            return Ok(());
+        }
+        match self.staging(|checkout| tt_cache_stage::note_sources(checkout).map(|()| 0)).await {
+            0 => Ok(()),
+            code => Err(Failed(code, "cannot note the state of the sources".to_owned())),
+        }
     }
 
     async fn check_outputs(&self) -> u8 {

@@ -32,6 +32,12 @@ pub fn is_ci(vars: &Vars) -> bool {
     CI.iter().any(|name| vars.get(name).is_some_and(|value| !matches!(&*value.trim().to_lowercase(), "" | "0" | "false")))
 }
 
+/// Whether somebody can edit the checkout while a run goes on. In CI, and in the copy of `tt-cache verify`, only the tasks change files. What a task changes itself
+/// follows from its inputs, so its result still belongs to its key.
+pub fn can_be_edited(vars: &Vars) -> bool {
+    !is_ci(vars) && vars.get("TT_CACHE_VERIFY_COPY") != Some("1")
+}
+
 fn may_keep_builds(vars: &Vars) -> bool {
     vars.get("TT_CACHE_DEV") != Some("0") && vars.get("TT_CACHE_OFF") != Some("1") && !is_ci(vars)
 }
@@ -138,6 +144,8 @@ mod tests {
         {
             assert!(!may_keep_builds(&vars(&[(name, value)])), "{name}={value}");
         }
+        assert!(can_be_edited(&vars(&[("TT_CACHE_DEV", "0")])) && can_be_edited(&vars(&[("TT_CACHE_OFF", "1")])));
+        assert!(!can_be_edited(&vars(&[("TF_BUILD", "True")])) && !can_be_edited(&vars(&[("TT_CACHE_VERIFY_COPY", "1")])));
     }
 
     #[test]

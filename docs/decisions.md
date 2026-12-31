@@ -2,6 +2,19 @@
 
 One entry per decision, newest first. Each entry says what was decided, why, and what it changes. Superseded entries stay, marked as such.
 
+## 2026-12-31 · An edit during a run does not get into the cache
+
+Turborepo makes all keys before the first task. So an edit during a build stored the output of the new source under the key of the old one, and a later run with the old source
+got the wrong output. The comparison with mise, which checks this, brought it up.
+
+- **Outside CI only.** In CI nobody edits the checkout. A task there can change its own tracked source, for example the documentation file of a .NET project, but that follows from its
+  inputs, so the result belongs to the key. To refuse it would build such a solution twice in every CI run. Only CI writes to the shared cache, so the check protects the local one.
+- **Compared by content, with Git.** `tt-cache run` notes the commit and the checksums of what differs from it. After a task, `git diff` against that commit names the changed files, so a
+  commit or a checkout during the run does not confuse it. In a repository of 20,000 files this took 0.06 s for a task.
+- **A task that writes the same bytes to a source stays cached.** So a change that is undone before the task ends is not seen.
+- **New files do not count**: tasks write some, and Git does not know whose they are.
+- **It is a refusal like any other**: the task and what needs it run again uncached. But it is not remembered, because it says nothing about these inputs.
+
 ## 2026-12-31 · A setting that lets only protected branches write
 
 Michael chose this after a comparison with mise, whose task cache only takes results from protected branches. In tt-cache every branch of the repository could write, if its CI
