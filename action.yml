@@ -5,7 +5,7 @@ branding:
   color: orange
 inputs:
   run:
-    description: What to run, such as `build,test`, with arguments for Turborepo behind it. Without it, the action only installs tt-cache for later steps
+    description: What to run, such as `build,test`, with arguments for Turborepo behind it. In a repository with a `mise.lock`, that first installs the tools of mise. Without it, the action only installs tt-cache for later steps
     default: ''
   version:
     description: A release, such as `v0.1.42`. The default is the release that the action is used at, else the latest
@@ -35,13 +35,16 @@ runs:
   using: composite
   steps:
     - name: Install tt-cache
+      id: install
       shell: bash
       env:
         VERSION: ${{ inputs.version }}
         USED_AT: ${{ github.action_ref }}
         FOLDER: ${{ runner.temp }}/tt-cache-install
+        TASKS: ${{ inputs.run }}
       run: |
         [ "$(uname -sm)" = 'Linux x86_64' ] || { echo "::error::tt-cache runs on Linux x86_64 only, and this is $(uname -sm)"; exit 1; }
+        if [ -n "$TASKS" ] && [ "$TT_CACHE_MISE" != 0 ] && [ -f mise.lock ] && ! command -v mise > /dev/null; then echo needs-mise=true >> "$GITHUB_OUTPUT"; fi
         if [ -z "$VERSION" ] && [[ $USED_AT =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then VERSION=$USED_AT; fi
         releases=https://github.com/mdevreeze/tt-cache/releases
         if [ -n "$VERSION" ]; then from=$releases/download/$VERSION; else from=$releases/latest/download; fi
@@ -53,6 +56,14 @@ runs:
         tar -xzf "$file" && rm "$file"
         tt-cache/bin/tt-cache version
         echo "$FOLDER/tt-cache/bin" >> "$GITHUB_PATH"
+    # only mise itself: the run installs the tools of `mise.toml`, and later steps find them, too
+    - name: Install mise
+      if: steps.install.outputs.needs-mise == 'true'
+      uses: jdx/mise-action@52c224d3fd1306f28093070a2459b5ad26d3fcf7 # v5.8.0
+      with:
+        install: false
+        cache: false
+        env: false
     - name: Run
       if: inputs.run != ''
       shell: bash

@@ -42,13 +42,19 @@ offers a release when it is a day old. Without mise, [unpack the archive](tt-dot
     key-secret: ${{ secrets.TT_CACHE_STORAGE_KEY_SECRET }}
 ```
 
-Set up the tools of your repository before it, as you do now. By default every branch writes to the shared cache; `write: protected` leaves that to
+Set up the tools of your repository before it, as you do now, or let [mise](#tools-of-mise) do it. By default every branch writes to the shared cache; `write: protected` leaves that to
 [protected branches](tt-cache/README.md#only-protected-branches-write). Leave out the last three lines to try it without shared storage: then every run starts empty.
 
 ### Tools of mise
 
-With shared storage, `tt-cache mise install` does what `mise install` does, but takes the tools that mise compiles from the cache. It needs a `mise.lock`.
-See [which tools, and how it works in CI](tt-cache/README.md#tools-of-mise-tt-cache-mise-install).
+If your repository has a `mise.lock`, `tt-cache run` and the GitHub Action first install the tools of your `mise.toml` that are missing, and build with them. The ones that mise compiles
+come from the shared cache. There is nothing to add to the workflow above. To start:
+
+```sh
+mise lock        # again after each change of mise.toml. Commit mise.lock, and .mise/locks when there is one
+```
+
+See [which tools are cached, and how to turn this off](tt-cache/README.md#tools-of-mise).
 
 ### Share the cache
 

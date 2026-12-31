@@ -8,7 +8,7 @@ Every script is **fail-soft**: unreachable storage, missing/expired/read-only SA
 | Turbo remote cache | the cache service, `tt-cache service start\|stop` (Rust, [crates/](../crates/)): a process of its own on a random loopback port | `turbo/<hash>` |
 | Rust compiles | sccache through the cache service, `tt-cache sccache start\|stop` (sccache pinned **0.21.0**; `install-sccache.sh` = sha256-verified download) | `sccache/` |
 | pnpm / uv / nuget stores | `tt-cache store restore\|save\|bench <tool> <lockfile...>` (Rust, [crates/](../crates/)) | `<tool>/<key>.tar.zst` |
-| tools installed by mise | [`tt-cache mise install`](#tools-of-mise-tt-cache-mise-install) (Rust, [crates/](../crates/)) | `mise/<key>.tar.zst` |
+| tools installed by mise | [`tt-cache run`, `tt-cache mise install`](#tools-of-mise) (Rust, [crates/](../crates/)) | `mise/<key>.tar.zst` |
 | .NET compile outputs (solution mode, per project/TFM) | reads through the cache service, `tt-cache dotnet save` (CI writer upload); MSBuild side: `crates/tt-cache-dotnet` + `tt-dotnet/TtCompileCache.cs` | `dotnet/<key>.zip` |
 
 The lifecycle rule (`infra/azure/setup.sh`) matches `prefixMatch: cache/`, i.e. every blob in the container: all prefixes above expire
@@ -198,30 +198,19 @@ $service service stop
   caches do not beat a fresh install**; they pay off only for big or slow-registry dependency sets. Decide per repo with `bench`.
 - Timings: `.tt-cache/timings/<tool>.json` (`download_ms`, `extract_ms`, `bytes`, `hit`, `status`), `<tool>.save.json`.
 
-## Tools of mise: `tt-cache mise install`
+## Tools of mise
 
-Does what [`mise install`](https://mise.jdx.dev) does, but takes the tools that mise compiles from the shared cache when it has them. mise installs the rest: a
-tool that it only downloads is there about as fast without a cache.
-The tools go to the usual folders of mise, so everything after it works as before.
+With a `mise.lock` next to the `mise.toml` in the root of the repository, `tt-cache run` and `tt-cache verify` install the tools of that `mise.toml` that are missing, and build with
+them. The tools go to the usual folders of [mise](https://mise.jdx.dev). The run also has what `[env]` in `mise.toml` sets, but a task sees only the variables that it always sees.
 
-```sh
-mise lock                  # once, and after each change of mise.toml; commit mise.lock
-tt-cache mise install      # instead of `mise install`
-```
+- **Tools that mise compiles come from the shared cache** when it has them. mise installs the rest: a tool that it only downloads is there about as fast without a cache.
+- **The GitHub Action** installs mise first when it is not there. The write key of the action also uploads compiled tools. Later steps find the tools through mise's shims.
+- **Not installed** are the tools of your own configuration of mise, and those with `lazy = true`.
+- **A tool that cannot be installed fails the run.** `TT_CACHE_MISE=0` turns all of this off: the build then has the tools in the `PATH`. So it does, with a message, where mise is
+  not installed or does not trust the `mise.toml` (`mise trust`).
 
-In GitHub Actions, where the job on `main` fills the cache:
-
-```yaml
-- uses: jdx/mise-action@v5
-  with: { install: false, cache: false }
-- uses: mdevreeze/tt-cache@main          # without `run`, it only installs tt-cache
-- run: tt-cache mise install
-  env:
-    TT_CACHE_WRITE: 1                    # counts in trusted runs only
-    TT_CACHE_STORAGE_URL: ${{ vars.TT_CACHE_STORAGE_URL }}
-    TT_CACHE_STORAGE_KEY_ID: ${{ secrets.TT_CACHE_STORAGE_KEY_ID }}
-    TT_CACHE_STORAGE_KEY_SECRET: ${{ secrets.TT_CACHE_STORAGE_KEY_SECRET }}
-```
+`tt-cache mise install` does the same without a build, in place of `mise install`: for other jobs, or to have the tools in your shell. It installs all tools, also those of your own configuration.
+With `TT_CACHE_WRITE=1` and the write key it uploads, too.
 
 - **What is cached:** `cargo:` and `go:` tools, `gem:` tools, and Ruby when mise has no compiled one for the platform.
 - **Not compiling is better still.** With `cargo.binstall_native = true` under `[settings]` in `mise.toml`, mise downloads a `cargo:` tool when its authors publish it compiled, and compiles

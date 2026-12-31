@@ -1,9 +1,11 @@
-//! `tt-cache mise install`: `mise install`, with each tool that mise would compile from the shared cache when it has it.
+//! `tt-cache mise install`: `mise install`, with each tool that mise would compile from the shared cache when it has it. A run does the same for the
+//! tools of the repository that are missing, and then uses them.
 //!
 //! mise takes a tool as installed when its folder is there. So the folders are put in place first, and mise then installs the rest and makes its
 //! links and shims. Trusted CI uploads what mise installed in this run: a folder that was there before can hold anything.
 
 use std::{
+    collections::BTreeMap,
     fs::{self, File},
     io::{Read, Write},
     os::unix::fs::PermissionsExt,
@@ -17,6 +19,7 @@ use tokio::{process::Command, time::sleep};
 use tokio_util::sync::{CancellationToken, DropGuard};
 use tt_cache_mise::{Identity, Machine, RECORD, Tool};
 use tt_cache_model::{ObjectName, WritesFrom};
+use tt_cache_run::Change;
 use tt_cache_storage::{Storage, StorageError, Writer};
 use tt_cache_stores::{NotRestored, NotSaved, Restored, Saved, has_inside, pack_whole, restore, save};
 
@@ -40,17 +43,48 @@ pub async fn install() -> u8 {
     tokio::select! {
         biased;
         code = ended() => code,
-        code = with_cache(&env) => code,
+        code = with_cache(&env, listed().await.ok(), &[]) => code,
     }
 }
 
-async fn with_cache(env: &Env) -> u8 {
-    let tools = listed().await;
+/// For a command that builds the checkout, when that has a `mise.lock`: installs the tools of its configuration that are missing, and returns what the
+/// build needs to find them. mise must know the folder and be there. Otherwise the build has the tools in the `PATH`.
+pub async fn for_checkout(checkout: &Path) -> Result<Vec<Change>, String> {
+    let env = Env::read();
+    if env.get("TT_CACHE_MISE") == Some("0") || !checkout.join("mise.lock").is_file() {
+        return Ok(Vec::new());
+    }
+    let listed = match listed().await {
+        Ok(tools) => tools,
+        Err(why) => {
+            say(&format!("the tools of mise.toml are not used, only those in the PATH: {why}"));
+            return Ok(Vec::new());
+        }
+    };
+    // not those of the user's own configuration, which are in no lockfile
+    let is_own = |tool: &Tool| tool.source.canonicalize().ok().zip(checkout.canonicalize().ok()).is_some_and(|(file, root)| file.starts_with(root));
+    let missing: Vec<_> = listed.iter().filter(|tool| !tool.is_installed && is_own(tool) && !tool.is_lazy()).map(Tool::to_string).collect();
+    if !missing.is_empty() {
+        say(&format!("installing {}", missing.join(", ")));
+        if with_cache(&env, Some(listed), &missing).await != 0 {
+            return Err("mise could not install the tools of mise.toml. With TT_CACHE_MISE=0, a run uses the tools in the PATH".to_owned());
+        }
+    }
+    let vars = output(mise().args(["env", "--json"])).await?;
+    let vars: BTreeMap<String, String> = serde_json::from_str(&vars).map_err(|error| format!("cannot read what `mise env` prints: {error}"))?;
+    // the settings of this run stay as they are
+    let is_set = |name: &str| name.starts_with("TT_CACHE_") && env.get(name).is_some();
+    Ok(vars.into_iter().filter(|(name, _)| !is_set(name)).map(|(name, value)| Change::Set(name, value)).collect())
+}
+
+/// Installs `names`, such as `node@24.12.0`, or all tools when there are none.
+async fn with_cache(env: &Env, tools: Option<Vec<Tool>>, names: &[String]) -> u8 {
     let cache = open(env);
     let mut missing = Vec::new();
     if let (Some(tools), Some(_)) = (&tools, &cache) {
         let machine = machine(env).await;
-        for tool in tools.iter().filter(|tool| !tool.is_installed && !tool.path.exists()) {
+        let is_wanted = |tool: &Tool| !tool.is_installed && !tool.path.exists() && (names.is_empty() || names.contains(&tool.to_string()));
+        for tool in tools.iter().filter(|tool| is_wanted(tool)) {
             match machine.identify(tool, tools) {
                 Ok(Some(identity)) => missing.push(Wanted { tool: tool.clone(), identity }),
                 Ok(None) => {}
@@ -71,6 +105,7 @@ async fn with_cache(env: &Env) -> u8 {
     if has_lockfile() {
         mise.arg("--locked");
     }
+    mise.args(names);
     let code = match mise.status().await {
         Ok(status) => status.code().and_then(|code| u8::try_from(code).ok()).unwrap_or(1),
         Err(error) => {
@@ -189,17 +224,24 @@ fn mise() -> Command {
     mise
 }
 
-async fn output(command: &mut Command) -> Option<String> {
-    let output = command.stdin(Stdio::null()).stderr(Stdio::null()).output().await.ok()?;
-    output.status.success().then(|| String::from_utf8(output.stdout).ok())?
+/// The error is for the user.
+async fn output(command: &mut Command) -> Result<String, String> {
+    let output = command.stdin(Stdio::null()).output().await.map_err(|error| format!("cannot start mise ({error})"))?;
+    if output.status.success() {
+        return String::from_utf8(output.stdout).map_err(|_| "mise prints no text".to_owned());
+    }
+    let errors = String::from_utf8_lossy(&output.stderr);
+    // the last lines are the version of mise, and how to see more
+    Err(errors.lines().filter(|line| !line.contains("ERROR Version:") && !line.contains("ERROR Run with")).collect::<Vec<_>>().join("\n"))
 }
 
-async fn listed() -> Option<Vec<Tool>> {
-    Tool::all(&output(mise().args(["ls", "--current", "--json"])).await?)
+async fn listed() -> Result<Vec<Tool>, String> {
+    let printed = output(mise().args(["ls", "--current", "--json"])).await?;
+    Tool::all(&printed).ok_or_else(|| "`mise ls` prints something else than expected".to_owned())
 }
 
 async fn machine(env: &Env) -> Machine {
-    let settings = output(mise().args(["settings", "--json"])).await.and_then(|text| serde_json::from_str(&text).ok());
+    let settings = output(mise().args(["settings", "--json"])).await.ok().and_then(|text| serde_json::from_str(&text).ok());
     let system = rustix::system::uname();
     Machine {
         system: system.sysname().to_string_lossy().to_lowercase(),
