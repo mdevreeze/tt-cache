@@ -9,7 +9,7 @@ use tokio_util::sync::CancellationToken;
 use tt_cache_model::{ObjectName, PackageTool};
 use tt_cache_storage::{Created, Storage, StorageError, Stored, Writer};
 
-use crate::pack::{Whole, mentions, write, write_whole};
+use crate::pack::{mentions, write, write_whole};
 
 /// An archive that is ready to upload. Its file goes when this goes.
 pub struct Packed {
@@ -51,9 +51,9 @@ pub async fn pack(store: &Path, tool: PackageTool, level: i32, stop: &Cancellati
 }
 
 /// All of the folder `dir`, or nothing.
-pub async fn pack_whole(dir: &Path, whole: Whole, level: i32, stop: &CancellationToken) -> Result<Packed, NotSaved> {
+pub async fn pack_whole(dir: &Path, level: i32, stop: &CancellationToken) -> Result<Packed, NotSaved> {
     let dir = dir.to_owned();
-    pack_with(stop, move |archive, stop| write_whole(&dir, &whole, archive, level, stop)).await
+    pack_with(stop, move |archive, stop| write_whole(&dir, archive, level, stop)).await
 }
 
 /// Whether the folder `dir` has `text` in a file or link.

@@ -14,7 +14,6 @@ mod unpack;
 
 pub use manifest::{Manifest, Private};
 pub use origin::{NotOurs, StoreDir, exported_as};
-pub use pack::Whole;
 pub use restore::{NotRestored, Restored, restore};
 pub use save::{NotSaved, Packed, Saved, has_inside, pack, pack_whole, save};
 pub use toolchain::Toolchain;

@@ -1,4 +1,4 @@
-//! `tt-cache mise install`: `mise install`, with each tool from the shared cache when it has it.
+//! `tt-cache mise install`: `mise install`, with each tool that mise would compile from the shared cache when it has it.
 //!
 //! mise takes a tool as installed when its folder is there. So the folders are put in place first, and mise then installs the rest and makes its
 //! links and shims. Trusted CI uploads what mise installed in this run: a folder that was there before can hold anything.
@@ -18,7 +18,7 @@ use tokio_util::sync::{CancellationToken, DropGuard};
 use tt_cache_mise::{Identity, Machine, RECORD, Tool};
 use tt_cache_model::{ObjectName, WritesFrom};
 use tt_cache_storage::{Storage, StorageError, Writer};
-use tt_cache_stores::{NotRestored, NotSaved, Restored, Saved, Whole, has_inside, pack_whole, restore, save};
+use tt_cache_stores::{NotRestored, NotSaved, Restored, Saved, has_inside, pack_whole, restore, save};
 
 use crate::{env::Env, job::Job, remote, run::ended};
 
@@ -52,7 +52,8 @@ async fn with_cache(env: &Env) -> u8 {
         let machine = machine(env).await;
         for tool in tools.iter().filter(|tool| !tool.is_installed && !tool.path.exists()) {
             match machine.identify(tool, tools) {
-                Ok(identity) => missing.push(Wanted { tool: tool.clone(), identity }),
+                Ok(Some(identity)) => missing.push(Wanted { tool: tool.clone(), identity }),
+                Ok(None) => {}
                 Err(why) => say(&format!("{tool}: not cached: {why}")),
             }
         }
@@ -108,7 +109,7 @@ impl Cache {
         }
         match result {
             Ok(Restored { bytes, .. }) => {
-                if identity.is_built && !can_start(&tool.path).await {
+                if !can_start(&tool.path).await {
                     say(&format!("{tool}: this computer misses a library that the cached one needs"));
                     if let Err(error) = fs::remove_dir_all(&tool.path) {
                         say(&format!("{tool}: cannot remove {} ({error}). Remove it, and install again", tool.path.display()));
@@ -151,7 +152,7 @@ impl Cache {
         // also a link to another tool, or to a link such as `latest`, is one to the folder with all tools
         let has_path = has_inside(&tool.path, &installs(&tool.path), stop).await?;
         let name: &ObjectName = if has_path { &identity.here } else { &identity.anywhere };
-        let packed = pack_whole(&tool.path, Whole { is_public: !identity.is_built }, level, stop).await?;
+        let packed = pack_whole(&tool.path, level, stop).await?;
         Ok((packed.stored.size, save(&self.storage, writer, name, &packed, stop).await?))
     }
 

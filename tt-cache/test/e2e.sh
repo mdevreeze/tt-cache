@@ -647,9 +647,9 @@ echo "== mise"
 [ -x "$SERVICE" ] || { bad "mise: build it first (cargo build --release --locked --manifest-path crates/Cargo.toml)"; return; }
 command -v mise >/dev/null || { echo "  skip mise is not installed"; return; }
 local M=$T/mise web lib out v; mkdir -p "$M/repo" "$M/www" "$M/fake" "$M/lib"
-# a download that brings a file with a private name, as Node does
-mkdir -p "$M/pack/hello/bin" "$M/pack/hello/lib"; printf '#!/bin/sh\necho hello 1.0.0\n' > "$M/pack/hello/bin/hello"; chmod +x "$M/pack/hello/bin/hello"
-echo 'x=y' > "$M/pack/hello/lib/.npmrc"; tar -czf "$M/www/hello.tar.gz" -C "$M/pack" hello
+# a download, which is mise's own work
+mkdir -p "$M/pack/hello/bin"; printf '#!/bin/sh\necho hello 1.0.0\n' > "$M/pack/hello/bin/hello"; chmod +x "$M/pack/hello/bin/hello"
+tar -czf "$M/www/hello.tar.gz" -C "$M/pack" hello
 python3 -I -u -m http.server --bind 127.0.0.1 --directory "$M/www" 0 > "$M/web.log" 2>&1 & PARTS_PIDS+=($!)
 for _ in $(seq 50); do web=$(grep -o 'port [0-9]*' "$M/web.log" | head -1 | cut -d' ' -f2); [ -z "$web" ] || break; sleep 0.1; done
 # a stand-in for cargo: `plain` works anywhere, `tied` has its own path in it, `linked` needs a library of this computer, `secret` has a private file
@@ -679,18 +679,19 @@ compiled() { grep -c "$1" "$M/cargo.log"; }
 # 1. trusted CI fills the cache
 export TT_CACHE_WRITE=1; SAS=$RW; newjob m1; ctl reset=1; : > "$MOCK_LOG"; : > "$M/cargo.log"
 out=$(install ci); check "an empty cache: mise installs everything" test $? = 0 -a "$(compiled .)" = 4
-for v in http:hello cargo:plain cargo:tied cargo:linked; do check "  $v is uploaded" grep -q "$v@1.0.0: uploaded" <<<"$out"; done
+check "  a download is left to mise, without a word" bash -c '! grep -q "tt-cache mise: http:hello" <<<"$1"' _ "$out"
+for v in cargo:plain cargo:tied cargo:linked; do check "  $v is uploaded" grep -q "$v@1.0.0: uploaded" <<<"$out"; done
 check "  a file with a private name in a build keeps the tool out, by name" grep -q 'secret@1.0.0: not uploaded: .*\.netrc looks private' <<<"$out"
-check "  four entries" test "$(curl -s "http://127.0.0.1:$PORT/__stat" | grep -o '"mise/' | wc -l)" = 4
+check "  three entries" test "$(curl -s "http://127.0.0.1:$PORT/__stat" | grep -o '"mise/' | wc -l)" = 3
 check "  the install had no key to the storage" test "$(sort -u "$M/keys.log")" = 0
 [ "$FAILS" = 0 ] || echo "$out" | tail -30
 # 2. another computer with other folders, which may only read
-export TT_CACHE_WRITE=0; SAS=$RO; newjob m2; : > "$MOCK_LOG"; : > "$M/cargo.log"; : > "$M/web.log"
-out=$(install dev); check "another folder: from the cache" test $? = 0 -a "$(grep -c 'from the cache' <<<"$out")" = 3
-check "  no download, and only what cannot move is built" test "$(grep -c GET "$M/web.log")" = 0 -a "$(compiled .)" = 2 -a "$(compiled tied)" = 1
+export TT_CACHE_WRITE=0; SAS=$RO; newjob m2; : > "$MOCK_LOG"; : > "$M/cargo.log"
+out=$(install dev); check "another folder: from the cache" test $? = 0 -a "$(grep -c 'from the cache' <<<"$out")" = 2
+check "  only what cannot move is built" test "$(compiled .)" = 2 -a "$(compiled tied)" = 1
 check "  the tools run" test "$(on dev mise x -- sh -c 'hello; plain; tied; linked && echo linked')" = "$(printf 'hello 1.0.0\nplain\ntied\nlinked')"
-check "  the folder is as mise made it" diff -r "$M/ci/data/installs/http-hello" "$M/dev/data/installs/http-hello"
-check "  mise knows the tool outside the project, too" bash -c 'grep -q "http:hello" <<<"$1"' _ "$(cd / && env HOME="$M/dev/home" MISE_DATA_DIR="$M/dev/data" MISE_CACHE_DIR="$M/dev/cache" MISE_STATE_DIR="$M/dev/state" MISE_CONFIG_DIR="$M/dev/config" mise ls 2>&1)"
+check "  the folder is as mise made it" diff -r "$M/ci/data/installs/cargo-plain" "$M/dev/data/installs/cargo-plain"
+check "  mise knows the tool outside the project, too" bash -c 'grep -q "cargo:plain" <<<"$1"' _ "$(cd / && env HOME="$M/dev/home" MISE_DATA_DIR="$M/dev/data" MISE_CACHE_DIR="$M/dev/cache" MISE_STATE_DIR="$M/dev/state" MISE_CONFIG_DIR="$M/dev/config" mise ls 2>&1)"
 check "  nothing uploaded" test "$(puts)" = 0
 : > "$MOCK_LOG"; out=$(install dev); check "again: nothing to do, no request" test $? = 0 -a "$(grep -c '/mise/' "$MOCK_LOG")" = 0
 # 3. the same folder as CI: also the tool with its path in it
@@ -702,9 +703,9 @@ out=$(install bare); check "a missing library: mise builds the tool" bash -c 'gr
 # 5. storage that is down, wrong bytes, and a mise that fails
 newjob m5; : > "$M/cargo.log"; out=$(at http://127.0.0.1:9 install down); check "no storage: mise installs everything" test $? = 0 -a "$(compiled .)" = 4
 newjob m6; v=$(curl -s "http://127.0.0.1:$PORT/__stat" | tr -d '[]" ' | tr , '\n' | grep '^mise/'); echo junk > "$M/junk"; for v in $v; do plant "$v" "$M/junk" -H "$([ "$BACKEND" = s3 ] && echo x-amz || echo x-ms)-meta-sha256: $(printf '0%.0s' $(seq 64))"; done
-out=$(install damaged); check "damaged entries: mise installs everything" test $? = 0 -a "$(grep -c 'sha256 mismatch' <<<"$out")" -ge 3; check "  and the tools run" test "$(on damaged mise x -- hello)" = "hello 1.0.0"
-newjob m7; sed -i 's/^checksum = .*/checksum = "sha256:'"$(printf '0%.0s' $(seq 64))"'"/' "$M/repo/mise.lock"; export TT_CACHE_WRITE=1; SAS=$RW; ctl reset=1
-out=$(install wrong); check "a download with a wrong checksum fails as in mise" test $? != 0; check "  and is not uploaded" bash -c '! grep -q "hello@1.0.0: uploaded" <<<"$1"' _ "$out"
+out=$(install damaged); check "damaged entries: mise installs everything" test $? = 0 -a "$(grep -c 'sha256 mismatch' <<<"$out")" -ge 2; check "  and the tools run" test "$(on damaged mise x -- plain)" = plain
+newjob m7; sed -i 's/^checksum = .*/checksum = "sha256:'"$(printf '0%.0s' $(seq 64))"'"/' "$M/repo/mise.lock"
+out=$(install wrong); check "a download with a wrong checksum fails as in mise" test $? != 0
 }
 
 run_run() {
