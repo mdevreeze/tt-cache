@@ -11,6 +11,8 @@ for d in "${CACHES[@]}"; do
 done
 [ -z "$(git status --porcelain --ignored)" ] || { echo "measure: the checkout has files that git does not track:" >&2; git status --porcelain --ignored >&2; exit 91; }
 times= rc=0
+# Milliseconds since the machine started. `date` is no good here: a server's clock is set right now and then, which once made a build take -0.1 s.
+now() { local t; read -r t _ < /proc/uptime; echo $((10#${t/./} * 10)); }
 # What the build is asked for, by name: ignored files, but none that a tool keeps for itself
 outputs() {
   git ls-files --others --ignored --exclude-standard | grep -E "${BENCH_OUTPUTS:-^$}" | grep -vE '(^|/)(node_modules|obj|\.turboturbo|\.turbo|\.cache)/' | LC_ALL=C sort
@@ -18,9 +20,9 @@ outputs() {
 : > /tmp/fetched
 for step in "$@"; do
   echo "== ${step%%=*}: ${step#*=}"
-  t0=$(date +%s%3N)
+  t0=$(now)
   bash -o pipefail -c "${step#*=}"; rc=$?
-  times+="${times:+, }\"${step%%=*}\": $(($(date +%s%3N) - t0))"
+  times+="${times:+, }\"${step%%=*}\": $(($(now) - t0))"
   [ $rc = 0 ] || break
   # install scripts make files too. They are no outputs of the build, and tt-cache leaves the install out when it has nothing to build
   [ "${step%%=*}" != fetch ] || outputs > /tmp/fetched
