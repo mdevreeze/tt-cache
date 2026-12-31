@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # Developer login: gets the read-only storage key, checks that it cannot write, and stores it with TT_CACHE_STORAGE_URL in
 # ~/.config/turboturbo/storage (mode 600; TT_CACHE_STORAGE_FILE overrides the path). tt-cache then uses it by itself. The key is never printed.
-#   TT_CACHE_STORAGE_URL   the storage (README.md); a later login takes it from the file
+#   tt-cache login [<address of the storage>] [--profile <aws profile>] [--keys]
+# The address (README.md) can also be in TT_CACHE_STORAGE_URL. A later login takes it from the file; the first one asks for it.
 #   Azure: reads the SAS with your existing `az login` from the Key Vault secret tt-cache-sas-ro. Set TT_CACHE_KV and
 #          TT_CACHE_SUBSCRIPTION_NAME (subscription name or ID)
 #   AWS:   exports the keys of an AWS profile: --profile <name> (turboturbo-cache-ro). Those of an SSO or role profile expire within hours: run
@@ -9,19 +10,26 @@
 #   --keys (always for S3 servers that are not AWS, such as Cloudflare R2): asks for the access key ID and the secret, or reads them as two lines
 set +x
 set -uo pipefail
-# shellcheck source=lib.sh
-. "$(dirname "${BASH_SOURCE[0]}")/lib.sh"
-[ "$TT_CACHE_ACTIVE_BACKEND" != none ] || exit 1
-PROFILE=turboturbo-cache-ro ask=0
-case $TT_CACHE_ACTIVE_BACKEND:$TT_CACHE_ENDPOINT in azure:* | s3:https://*.amazonaws.com) ;; *) ask=1 ;; esac
+usage() { echo "usage: tt-cache login [<address of the storage>] [--profile <aws profile>] [--keys]" >&2; exit 2; }
+PROFILE=turboturbo-cache-ro ask=''
 while [ $# -gt 0 ]; do
   case $1 in
     --profile) PROFILE=${2:?--profile needs a name} ask=0; shift 2 ;;
     --keys) ask=1; shift ;;
-    *) echo "usage: login.sh [--profile <aws profile>] [--keys]" >&2; exit 2 ;;
+    http://* | https://*) TT_CACHE_STORAGE_URL=$1; shift ;;
+    *) usage ;;
   esac
 done
 OUT=${TT_CACHE_STORAGE_FILE:-$HOME/.config/turboturbo/storage}
+if [ -z "${TT_CACHE_STORAGE_URL:-}" ] && [ -t 0 ] && ! grep -qs '^TT_CACHE_STORAGE_URL=.' "$OUT"; then
+  printf 'Address of the storage, such as https://<account id>.r2.cloudflarestorage.com/<bucket>: ' >&2
+  read -r TT_CACHE_STORAGE_URL || true
+fi
+# shellcheck source=lib.sh
+. "$(dirname "${BASH_SOURCE[0]}")/lib.sh"
+[ "$TT_CACHE_ACTIVE_BACKEND" != none ] || exit 1
+if [ -z "$ask" ]; then case $TT_CACHE_ACTIVE_BACKEND:$TT_CACHE_ENDPOINT in azure:* | s3:https://*.amazonaws.com) ask=0 ;; *) ask=1 ;; esac; fi
+[ "$TT_CACHE_ACTIVE_BACKEND" != s3 ] || command -v python3 >/dev/null || { echo "login: needs python3 to sign requests to an S3 server" >&2; exit 1; }
 ID='' SECRET='' TOKEN='' EXPIRES='' TMP='' ERR=''
 umask 077
 trap 'rm -f -- "$TMP" "$ERR"' EXIT

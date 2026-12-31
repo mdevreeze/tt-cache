@@ -32,7 +32,6 @@ static WORD: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"[\w:.-]+").expect("
 #[serde(default, rename_all = "camelCase")]
 pub struct Manifest {
     name: Option<String>,
-    package_manager: Option<String>,
     scripts: BTreeMap<String, Value>,
     workspaces: Value,
     dependencies: BTreeMap<String, Value>,
@@ -70,11 +69,6 @@ impl Manifest {
     fn needs(&self) -> impl Iterator<Item = &String> {
         self.dependencies.keys().chain(self.peer_dependencies.keys()).chain(self.optional_dependencies.keys())
     }
-}
-
-/// The package manager that the root names, such as `pnpm@10.1.0`.
-pub fn package_manager(repository: &Repository) -> Option<String> {
-    Manifest::read(repository, "").ok()?.package_manager
 }
 
 pub async fn find(repository: &Repository, findings: &mut Findings) -> Result<Vec<Project>, String> {

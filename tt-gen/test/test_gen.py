@@ -305,7 +305,7 @@ class Findings4to12(unittest.TestCase):
             steps = " ".join(json.loads((self.root / f".turboturbo/pkgs/{slug}/package.json").read_text())["tt"]["steps"]["build"])
             self.assertRegex(steps, r"--locked|--check")
 
-    def test_11_check_covers_generated_pnpm_lock(self):
+    def test_11_check_covers_every_generated_file(self):
         root = self.fresh()
         self.assertEqual(gen_cli(root, "--check").returncode, 0)
         lock = root / ".turboturbo/pnpm-lock.yaml"
@@ -314,7 +314,7 @@ class Findings4to12(unittest.TestCase):
         r = gen_cli(root, "--check")
         self.assertEqual(r.returncode, 1)
         self.assertIn("pnpm-lock.yaml", r.stderr)
-        lock.write_text(keep.replace("link:../js-mock-utils", "link:../js-mock-nothing", 1))
+        lock.write_text(keep + "\n")
         r = gen_cli(root, "--check")
         self.assertEqual(r.returncode, 1)
         self.assertIn("pnpm-lock.yaml", r.stderr)
@@ -420,23 +420,6 @@ class R9_PnpmWorkspaces(unittest.TestCase):
             self.skipTest("no pnpm")
         r = self.mk('packages: ["packages/*", "!packages/legacy"]\n')
         self.assertEqual(sorted(p["dir"] for p in gen_into(self, r).projects.values()), ["packages/a", "packages/b"])
-
-class R10_PnpmLockCheckAndSlicing(unittest.TestCase):
-    def test_check_fails_when_the_independent_resolution_fails(self):
-        td, root = fixture_copy()
-        self.addCleanup(td.cleanup)
-        fake = Path(td.name) / "bin"
-        fake.mkdir()
-        real = shutil.which("pnpm")
-        # resolution (`install --lockfile-only`) fails; everything else (ls -r ...) is the real pnpm
-        (fake / "pnpm").write_text('#!/bin/sh\ncase "$*" in *--lockfile-only*) if [ ! -f pnpm-lock.yaml ]; then echo "ERR_PNPM_FETCH_404 offline" >&2; exit 1; fi;; esac\n'
-                                   f'exec {real} "$@"\n')
-        os.chmod(fake / "pnpm", 0o755)
-        env = dict(os.environ, PATH=f"{fake}:{os.environ['PATH']}")
-        r = gen_cli(root, "--check", env=env)
-        self.assertEqual(r.returncode, 2, r.stdout + r.stderr)
-        self.assertIn("FAILED", r.stderr)
-        self.assertNotIn("is up to date", r.stdout)
 
 class R11_NoExecutableGeneratedSource(unittest.TestCase):
     def test_generated_root_has_no_python_and_wrappers_use_the_tt_install(self):
@@ -1364,6 +1347,19 @@ def tt_env():
     return env
 
 
+def install_with_turbo(case, script):
+    """a tt-cache with a stand-in for Turborepo"""
+    td = tempfile.TemporaryDirectory(prefix="tt-home-")
+    case.addCleanup(td.cleanup)
+    home = Path(td.name)
+    for name in ("bin", "crates", "tt-cache", "tt-dotnet", "tt-gen"):
+        (home / name).symlink_to(REPO / name)
+    version = json.loads((FIX / ".turboturbo/manifest.json").read_text())["turbo"]
+    write_tree(home, {f"libexec/turbo-{version}": f"#!/bin/sh\n{script}\n"})
+    (home / f"libexec/turbo-{version}").chmod(0o755)
+    return str(home)
+
+
 class R8_Fixes(unittest.TestCase):
     """round 8 tester / review findings, one regression test each"""
 
@@ -2205,7 +2201,7 @@ class F5_OutOfTreeCompileItems(unittest.TestCase):
 
 # ------------------------------------------------------------------------------------------ review round 6 (2026-12-10)
 class R6_1_ManifestFromAnotherTt(unittest.TestCase):
-    def test_a_manifest_from_another_tt_is_refused_before_the_graph_fast_path(self):
+    def test_a_manifest_from_another_tt_is_replaced_before_the_graph_fast_path(self):
         # an upgraded tt-cache must not keep an old manifest's overrides (old appsettings.json exclusion, old unlocked="cache")
         r = temp_repo(self, {"package.json": '{"name":"root","private":true}', "Svc/Svc.csproj": NETLIB % ("", ""),
                              "Svc/packages.lock.json": EMPTY_LOCK, "Svc/C.cs": "class C{}"})
@@ -2224,9 +2220,14 @@ class R6_1_ManifestFromAnotherTt(unittest.TestCase):
                 res = gen_cli(r, "is-current")
                 self.assertEqual(res.returncode, 1)
                 self.assertIn("another tt-cache version", res.stderr)
-                res = run(str(BIN), "run", "build", cwd=r, env=tt_env())
-                self.assertEqual(res.returncode, 2, res.stderr)
-                self.assertIn("refusing to run", res.stderr)
+                res = run(str(BIN), "run", "build", "--dry", cwd=r, env=tt_env())
+                self.assertRegex(res.stderr, r"brought \.turboturbo/ up to date: .* 1 file\(s\) written")
+                self.assertEqual(json.loads(mp.read_text()), man)
+        write_tree(r, {".turboturbo/turbo.jsonc": "{}"})           # Turborepo reads it, and tt-cache does not know what it says
+        mp.write_text("{}")
+        res = run(str(BIN), "run", "build", cwd=r, env=tt_env())
+        self.assertEqual(res.returncode, 2, res.stderr)
+        self.assertIn("unexpected: turbo.jsonc", res.stderr)
 
 
 class R6_2_ChecksAfterTheWorkspaceInstall(unittest.TestCase):
@@ -2234,21 +2235,19 @@ class R6_2_ChecksAfterTheWorkspaceInstall(unittest.TestCase):
         """the workspace install drops a .env into a project: its tasks run uncached and the run may not write"""
         r = js_repo(self, {}, {".gitignore": "node_modules/\ndist/\n.env\n"})
         env = {k: v for k, v in tt_env().items() if k not in CI_VARS}
-        env.update(TT_CACHE_WRITE="1", TT_CACHE_PNPM_VERSION="10.0.0")
+        env.update(TT_CACHE_WRITE="1")
         res = gen_cli(r, env=env)
         self.assertEqual(res.returncode, 0, res.stderr)
         git_commit(r)
         td = tempfile.TemporaryDirectory(prefix="tt-r6-")
         self.addCleanup(td.cleanup)
         tools = Path(td.name)
-        turbo = r / ".turboturbo/node_modules/turbo/bin/turbo"
-        write_tree(r, {".turboturbo/node_modules/turbo/bin/turbo": f'#!/bin/sh\necho "write=$TT_CACHE_WRITE $*" >> {tools}/turbo.log\n'})
+        home = install_with_turbo(self, f'echo "write=$TT_CACHE_WRITE $*" >> {tools}/turbo.log')
         write_tree(tools, {"pnpm": f'#!/bin/sh\ncase $1 in install) echo TOKEN=x > p/app/.env ;; *) exec {shutil.which("pnpm")} "$@" ;; esac\n'})
-        for f in (turbo, tools / "pnpm"):
-            f.chmod(0o755)
-        res = run(str(BIN), "run", "build,test", cwd=r, env=dict(env, PATH=f"{tools}:{env['PATH']}"))
+        (tools / "pnpm").chmod(0o755)
+        res = run(str(PROGRAM), "run", "build,test", cwd=r, env=dict(env, TT_CACHE_HOME=home, PATH=f"{tools}:{env['PATH']}"))
         log = (tools / "turbo.log").read_text()
-        self.assertRegex(log, r"^write=0 run build test .*--root-turbo-json local/node_modules/state/run\.turbo\.json", res.stdout + res.stderr)
+        self.assertRegex(log, r"^write=0 --skip-infer run build test .*--root-turbo-json local/node_modules/state/run\.turbo\.json", res.stdout + res.stderr)
         self.assertEqual(log.count("\n"), 1, "several tasks are one run of Turborepo")
         self.assertIn("p/app/.env", (r / ".turboturbo/local/node_modules/state/uncached.json").read_text())
         self.assertEqual(res.returncode, 1, "no report of Turborepo: nothing was checked")
@@ -2427,21 +2426,19 @@ class P4_6_SccacheStatsInTheSummary(unittest.TestCase):
         run("cargo", "generate-lockfile", "--offline", cwd=r)
         self.assertEqual(gen_cli(r).returncode, 0)
         run_json = json.dumps({"tasks": [{"taskId": "@tt-cache/rust-a#build", "cache": {"status": "MISS"}, "execution": {"exitCode": 7}}]})
-        turbo = r / ".turboturbo/node_modules/turbo/bin/turbo"
-        write_tree(r, {".turboturbo/node_modules/turbo/bin/turbo": f"#!/bin/sh\nmkdir -p .turbo/runs; echo '{run_json}' > .turbo/runs/1.json; exit 7\n"})
+        home = install_with_turbo(self, f"mkdir -p .turbo/runs; echo '{run_json}' > .turbo/runs/1.json; exit 7")
         write_tree(r.parent, {"tools/stats.json": json.dumps(self.STATS), "tools/sccache":
                    '#!/bin/sh\ncase "$*" in --version) echo "sccache 0.21.0" ;; *json*) [ -z "$SC_HANG" ] || exec sleep 60; '
                    'cat "$(dirname "$0")/stats.json" ;; esac\n'})
-        for f in (turbo, tools / "sccache"):
-            f.chmod(0o755)
+        (tools / "sccache").chmod(0o755)
         env = {k: v for k, v in os.environ.items() if not k.startswith(("TT_", "SCCACHE_", "TURBO_")) and k != "RUSTC_WRAPPER"}
-        env.update(TT_CACHE_STORAGE_FILE="/nonexistent", TT_CACHE_TOOLS_DIR=str(tools))
-        res = run("bash", str(BIN), "run", "build", cwd=r, env=env)
+        env.update(TT_CACHE_STORAGE_FILE="/nonexistent", TT_CACHE_TOOLS_DIR=str(tools), TT_CACHE_HOME=home)
+        res = run(str(PROGRAM), "run", "build", cwd=r, env=env)
         self.assertEqual(res.returncode, 7, res.stderr)
         self.assertIn("Rust 90 hit / 10 miss", res.stdout, res.stderr)
         self.assertIn("Rust 90 hit / 10 miss", run("bash", str(BIN), "summary", cwd=r).stdout)      # a later CI step
         t0 = time.time()
-        res = run("bash", str(BIN), "run", "build", cwd=r, env=dict(env, SC_HANG="1"))
+        res = run(str(PROGRAM), "run", "build", cwd=r, env=dict(env, SC_HANG="1"))
         self.assertLess(time.time() - t0, 40)
         self.assertEqual(res.returncode, 7, res.stderr)
         self.assertNotIn("Rust 90", res.stdout)
@@ -2829,24 +2826,17 @@ class P5_CompileCacheStatsAndScan(unittest.TestCase):
 
 
 def find_turbo():
-    """a turbo binary of the pinned version (TT_CACHE_TEST_TURBO, or one tt-cache installed into some .turboturbo/ before)"""
-    if os.environ.get("TT_CACHE_TEST_TURBO"):
-        return os.environ["TT_CACHE_TEST_TURBO"]
-    version = json.loads((FIX / ".turboturbo/package.json").read_text())["devDependencies"]["turbo"]
-    pat = f"turbo@{version}/node_modules/turbo/bin/turbo"
-    for base in (REPO / "fixtures", Path.home() / ".cache", Path.home() / "Projects"):
-        for depth in ("", "*/", "*/*/", "*/*/*/"):
-            hit = sorted(base.glob(f"{depth}.turboturbo/node_modules/.pnpm/{pat}"))
-            if hit:
-                return str(hit[0])
-    return None
+    """the Turborepo of this checkout: tt-cache/install-turbo.sh"""
+    version = json.loads((FIX / ".turboturbo/manifest.json").read_text())["turbo"]
+    program = REPO / f"libexec/turbo-{version}"
+    return str(program) if program.is_file() else None
 
 
 class P5_SolutionInputsStayBounded(unittest.TestCase):
     """a solution task over hundreds of projects: Turbo compiles all negations of a task into one glob program with a size limit
     ("oversized program" at ~55 projects with per-tree negations).  So a solution declares at most 64 trees (inputs.rs)."""
 
-    @unittest.skipUnless(find_turbo(), "no turbo binary of the pinned version found (set TT_CACHE_TEST_TURBO)")
+    @unittest.skipUnless(find_turbo(), "no Turborepo: run tt-cache/install-turbo.sh")
     @unittest.skipUnless(shutil.which("dotnet"), "no dotnet")
     def test_turbo_accepts_the_most_trees(self):
         r = P3_DotnetOverridesAndSolution.repo(self, '[dotnet]\nsolution = "All.sln"\n')

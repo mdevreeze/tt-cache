@@ -8,9 +8,13 @@ die() { echo "smoke: FAIL: $*" >&2; exit 1; }
 echo "smoke: $(. /etc/os-release && echo "$PRETTY_NAME"), $(ldd --version | head -n 1), SDK $(dotnet --version)"
 ! command -v python3 >/dev/null || die "this consumer has Python, which tt-cache must not need"
 
-(cd /pkg && sha256sum -c --quiet "$1.sha256") || die "checksum"
-mkdir /tmp/install && tar -xzf "$1" -C /tmp/install
-tt=$(echo /tmp/install/turboturbo-*)
+! command -v pnpm >/dev/null || die "this consumer has pnpm, which only JavaScript projects need"
+
+(cd /pkg && sha256sum -c --quiet "${1##*/}.sha256") || die "the checksum file does not fit the package"
+mkdir -p ~/.local/bin && tar -xzf "$1" -C ~/.local && ln -s ~/.local/tt-cache/bin/tt-cache ~/.local/bin/tt-cache
+tt=$HOME/.local/tt-cache
+~/.local/bin/tt-cache version
+[ -x "$tt/libexec/sccache" ] || die "the package has no sccache"
 chmod -R a-w "$tt"                                        # tt-cache never writes into its install
 bundle=$tt/tt-dotnet/prebuilt/x86_64-linux
 [ -f "$bundle/libtt_dncache_native.so" ] && [ -f "$bundle/tt-dncache-native.json" ] || die "the package has no bundled library"
@@ -32,14 +36,11 @@ EOF
 echo 'System.Console.WriteLine(Lib.Greeting.Text);' > App/Program.cs
 echo '<Solution><Project Path="Lib/Lib.csproj" /><Project Path="App/App.csproj" /></Solution>' > All.slnx
 printf '[dotnet]\nsolution = "All.slnx"\n' > turboturbo.toml
-echo '{"name":"smoke","private":true}' > package.json
 printf 'bin/\nobj/\n' > .gitignore
 # MSBuild's own log says whether the task loaded the library (tt-cache's output only says that it handed one over)
 echo '-flp:logfile=/tmp/msbuild.log;verbosity=normal' > Directory.Build.rsp
 export GIT_AUTHOR_NAME=smoke GIT_AUTHOR_EMAIL=smoke@example.invalid GIT_COMMITTER_NAME=smoke GIT_COMMITTER_EMAIL=smoke@example.invalid
 git init -q -b main && git add -A && git commit -qm fixture
-"$tt/bin/tt-cache" gen > /tmp/gen.log 2>&1 || { cat /tmp/gen.log >&2; die "tt-cache gen"; }
-git add -A && git commit -qm generated
 
 stats() { "$tt/bin/tt-cache" dotnet counts .; }
 run() {                                                    # <name> [turbo args]
@@ -55,7 +56,8 @@ expect() {                                                 # <name> <JavaScript 
 loaded() { grep -q 'tt-cache compile cache: native code loaded' /tmp/msbuild.log; }
 app() { [ "$(dotnet "$(find App/bin -name App.dll | head -n 1)")" = 'from the packaged tt-cache' ] || die "$1: the built app"; }
 
-run first
+run first                                                  # it also sets up the repository
+grep -q 'tt-cache: set up this repository: 1 projects' /tmp/first.log || die "first: the repository was not set up"
 grep -q 'native code)' /tmp/first.log && loaded || { cat /tmp/first.log >&2; die "first: the native library was not used"; }
 expect first 's["misses"] === 2 && s["saved"] === 2 && !s["errors"].length'
 app first

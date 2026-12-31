@@ -1,0 +1,69 @@
+name: tt-cache
+description: Installs tt-cache, and builds and tests a repository with its shared cache
+branding:
+  icon: zap
+  color: orange
+inputs:
+  run:
+    description: What to run, such as `build,test`, with arguments for Turborepo behind it. Without it, the action only installs tt-cache for later steps
+    default: ''
+  version:
+    description: A release, such as `v0.1.42`. The default is the release that the action is used at, else the latest
+    default: ''
+  storage-url:
+    description: The bucket or container, such as `https://<account id>.r2.cloudflarestorage.com/<bucket>`. Without it, nothing is shared
+    default: ''
+  key-id:
+    description: The ID of the key that may write (Azure has none)
+    default: ''
+  key-secret:
+    description: The secret of the key that may write, or the SAS on Azure. GitHub gives no secrets to pull requests from forks, so these build without the cache
+    default: ''
+  key-token:
+    description: The session token of a temporary AWS key
+    default: ''
+  read-key-id:
+    description: The ID of the key that may only read, for runs that may not write
+    default: ''
+  read-key-secret:
+    description: The secret of the key that may only read
+    default: ''
+runs:
+  using: composite
+  steps:
+    - name: Install tt-cache
+      shell: bash
+      env:
+        VERSION: ${{ inputs.version }}
+        USED_AT: ${{ github.action_ref }}
+        FOLDER: ${{ runner.temp }}/tt-cache-install
+      run: |
+        [ "$(uname -sm)" = 'Linux x86_64' ] || { echo "::error::tt-cache runs on Linux x86_64 only, and this is $(uname -sm)"; exit 1; }
+        if [ -z "$VERSION" ] && [[ $USED_AT =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then VERSION=$USED_AT; fi
+        releases=https://github.com/mdevreeze/tt-cache/releases
+        if [ -n "$VERSION" ]; then from=$releases/download/$VERSION; else from=$releases/latest/download; fi
+        from=${TT_CACHE_DOWNLOAD_URL:-$from}           # our own tests
+        file=tt-cache-x86_64-linux.tar.gz
+        rm -rf "$FOLDER" && mkdir "$FOLDER" && cd "$FOLDER"
+        curl -fsSL --retry 3 --remote-name-all "$from/$file" "$from/$file.sha256" || { echo "::error::could not download tt-cache from $from"; exit 1; }
+        sha256sum -c --quiet "$file.sha256" || { echo "::error::the download of tt-cache is damaged"; exit 1; }
+        tar -xzf "$file" && rm "$file"
+        tt-cache/bin/tt-cache version
+        echo "$FOLDER/tt-cache/bin" >> "$GITHUB_PATH"
+    - name: Run
+      if: inputs.run != ''
+      shell: bash
+      # the keys are for this step only
+      env:
+        TASKS: ${{ inputs.run }}
+        TT_CACHE_STORAGE_URL: ${{ inputs.storage-url }}
+        TT_CACHE_STORAGE_KEY_ID: ${{ inputs.key-id }}
+        TT_CACHE_STORAGE_KEY_SECRET: ${{ inputs.key-secret }}
+        TT_CACHE_STORAGE_KEY_TOKEN: ${{ inputs.key-token }}
+        TT_CACHE_STORAGE_READ_KEY_ID: ${{ inputs.read-key-id }}
+        TT_CACHE_STORAGE_READ_KEY_SECRET: ${{ inputs.read-key-secret }}
+      run: |
+        if [ -n "$TT_CACHE_STORAGE_KEY_SECRET" ]; then export TT_CACHE_WRITE=1; fi
+        set -f
+        # shellcheck disable=SC2086     # words
+        tt-cache run $TASKS

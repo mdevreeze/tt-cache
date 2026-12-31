@@ -15,11 +15,11 @@ use crate::{
 /// Fixed, because the keys depend on patterns that lead out of its root. Newer versions can read these in another way.
 pub const TURBO: &str = "2.11.13";
 
-/// pnpm only starts the tasks here. It must not start the version that the project pins for that, or look for packages first: either takes
-/// about 0.6 s for each task. The project's own packages are not in this workspace, so its builds still get the pinned version.
-const WORKSPACE: &str = "packages:\n  - \"pkgs/*\"\nverifyDepsBeforeRun: false\npmOnFail: ignore\n";
-/// The lockfile is made by the version that the project pins.
-pub const NOT_FOR_LOCKFILE: &str = "pmOnFail: ignore\n";
+/// Turborepo wants a package manager, and finds the packages through its files. No real one ever works here: `tt-gen/start/pnpm` starts the tasks.
+const PACKAGE_MANAGER: &str = "pnpm@10.0.0";
+const WORKSPACE: &str = "packages:\n  - \"pkgs/*\"\n";
+/// Without one Turborepo warns in every run. It has nothing to say: the projects have their own lockfiles.
+const LOCKFILE: &str = "lockfileVersion: '9.0'\n\nimporters:\n\n  .: {}\n";
 
 /// By the path in `.turboturbo`.
 pub type Files = BTreeMap<String, String>;
@@ -30,14 +30,13 @@ pub struct Facts {
     pub public_env: Vec<String>,
     /// The solutions that the generator made.
     pub filters: Files,
-    /// `pnpm@10.1.0`
-    pub package_manager: String,
 }
 
 pub fn render(repository: &Repository, projects: &[Project], facts: &Facts, findings: &mut Findings) -> Files {
     let mut files = Files::from(
         [
             ("pnpm-workspace.yaml", WORKSPACE),
+            ("pnpm-lock.yaml", LOCKFILE),
             (".gitignore", "node_modules/\n.turbo/\nstate/\nout/\nwork/\nshared/\n.dncache/\n"),
             (".gitattributes", "* linguist-generated=true\n"),
         ]
@@ -47,8 +46,7 @@ pub fn render(repository: &Repository, projects: &[Project], facts: &Facts, find
     let root = json!({
         "name": "turboturbo-root",
         "private": true,
-        "packageManager": facts.package_manager,
-        "devDependencies": { "turbo": TURBO },
+        "packageManager": PACKAGE_MANAGER,
     });
     files.insert("package.json".to_owned(), pretty(&root));
     let packages: BTreeMap<_, _> = projects.iter().map(|project| (project.key(), project)).collect();

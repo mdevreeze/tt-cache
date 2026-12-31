@@ -13,6 +13,7 @@ Start with [main.rs](crates/tt-cache/src/main.rs) to follow a command from the C
 | Remote cache access, dependency stores, Rust compilation or Docker layers | [Cache scripts](tt-cache/AGENTS.md) |
 | MSBuild hooks, incremental builds or per-project C# cache hits | [.NET compile cache](tt-dotnet/AGENTS.md) |
 | A small reproduction across JS, Python, Rust and .NET | [Mock monorepo](fixtures/mock-monorepo/README.md) |
+| Installing: the GitHub Action, the package and its releases, which mise installs | [action.yml](action.yml) and [packaging](tt-dotnet/packaging/README.md) |
 | Azure and S3 provisioning and credentials | Infrastructure scripts for [Azure](infra/azure/) and [AWS](infra/aws/), and [cache setup](tt-cache/README.md) |
 | CI, and how it uses our own cache | [CI](ci/AGENTS.md) |
 | Hosted benchmark runs | [Workflow](.github/workflows/tt-bench.yml) and [results](docs/reference.md#measurements) |

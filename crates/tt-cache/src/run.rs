@@ -69,15 +69,8 @@ fn has_files(folder: &Path) -> bool {
     entries.any(|entry| entry.file_type().is_ok_and(|kind| !kind.is_dir() || has_files(&entry.path())))
 }
 
-/// Why the run ends early: the exit code, and what the user must know, when nobody has said it yet.
+/// Why the run ends early: the exit code, and what the user must know.
 struct Failed(u8, String);
-
-impl Failed {
-    /// The step printed its own message.
-    fn silently(code: u8) -> Self {
-        Self(code, String::new())
-    }
-}
 
 /// Returns the exit code. `args` are those after `tt-cache run`.
 pub async fn run(home: &Path, folder: &Folder, args: &[String]) -> u8 {
@@ -106,9 +99,7 @@ pub async fn run(home: &Path, folder: &Folder, args: &[String]) -> u8 {
     };
     let code = tokio::select! {
         result = run.everything() => result.unwrap_or_else(|Failed(code, why)| {
-            if !why.is_empty() {
-                eprintln!("tt-cache run: {why}");
-            }
+            eprintln!("tt-cache run: {why}");
             code
         }),
         code = ended() => code,
@@ -192,29 +183,13 @@ impl Run<'_> {
         if env.get("TT_CACHE_STORAGE_URL").is_none() && File::open(settings).is_err() {
             eprintln!("tt-cache run: no TT_CACHE_STORAGE_URL -> local caches only");
         }
-        self.check_graph(env.get("TT_CACHE_AUTO_GEN") == Some("1")).await?;
+        let generator = Generator { home: self.home, folder: self.folder, vars: &self.vars };
+        generator.bring_up_to_date().await.map_err(|why| Failed(2, why))?;
         self.folder.prune_dotnet_entries();
         if env.get("TT_CACHE_WRITE") != Some("1") {
             self.start_service();
         }
         Ok(())
-    }
-
-    /// The generated files must fit the sources and this version of tt-cache.
-    async fn check_graph(&self, may_write: bool) -> Result<(), Failed> {
-        let generator = Generator { home: self.home, folder: self.folder, vars: &self.vars };
-        if generator.is_current().await {
-            return Ok(());
-        }
-        if !may_write {
-            eprintln!("tt-cache run: refusing to run on a stale .turboturbo (run `tt-cache gen`, or TT_CACHE_AUTO_GEN=1)");
-            return Err(Failed::silently(2));
-        }
-        eprintln!("tt-cache run: TT_CACHE_AUTO_GEN=1 -> regenerating the stale .turboturbo (review the diff!)");
-        generator.write().await.map_err(|why| {
-            eprintln!("tt-cache gen: {why}");
-            Failed::silently(2)
-        })
     }
 
     /// Turborepo, the package stores, and the JavaScript packages of the repository.
@@ -243,11 +218,8 @@ impl Run<'_> {
         if self.turbo.is_installed() {
             return Ok(());
         }
-        eprintln!("tt-cache: installing turbo into .turboturbo/ ...");
-        if !self.folder.path().join("pnpm-lock.yaml").is_file() {
-            return Err(Failed(2, format!("{}/pnpm-lock.yaml missing - run 'tt-cache gen'", self.folder.path().display())));
-        }
-        if self.turbo.install(&self.vars).await { Ok(()) } else { Err(Failed(1, "turbo install failed".to_owned())) }
+        eprintln!("tt-cache: installing Turborepo next to tt-cache ...");
+        if self.turbo.install(&self.vars).await { Ok(()) } else { Err(Failed(1, "cannot install Turborepo".to_owned())) }
     }
 
     /// Returns the variables with the restored stores, and the search for the versions of the tools.

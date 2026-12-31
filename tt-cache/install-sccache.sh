@@ -19,6 +19,6 @@ trap 'rm -rf "${W:?}"' EXIT
 curl -fsSL --connect-timeout 5 --speed-limit 51200 --speed-time 10 --max-time 120 -o "$W/s.tgz" "$URL" || { echo "install-sccache: download failed" >&2; exit 1; }
 GOT=$( (sha256sum "$W/s.tgz" 2>/dev/null || shasum -a 256 "$W/s.tgz") | cut -d' ' -f1)
 [ "$GOT" = "$SHA" ] || { echo "install-sccache: sha256 mismatch (got ${GOT:0:12}, want ${SHA:0:12}); refusing" >&2; exit 1; }
-tar -xzf "$W/s.tgz" -C "$W" --strip-components=1 "sccache-v$VERSION-$T/sccache" || exit 1
-mkdir -p "$DEST" && install -m 755 "$W/sccache" "$DEST/sccache.new" && mv -f "$DEST/sccache.new" "$DEST/sccache" || exit 1
+tar -xzf "$W/s.tgz" -C "$W" --strip-components=1 "sccache-v$VERSION-$T/sccache" "sccache-v$VERSION-$T/LICENSE" || exit 1
+mkdir -p "$DEST" && install -m 644 "$W/LICENSE" "$DEST/sccache.LICENSE" && install -m 755 "$W/sccache" "$DEST/sccache.new" && mv -f "$DEST/sccache.new" "$DEST/sccache" || exit 1
 echo "$DEST"

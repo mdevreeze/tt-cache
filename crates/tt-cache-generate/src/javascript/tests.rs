@@ -172,7 +172,6 @@ async fn a_released_version_of_a_package_in_the_workspace() {
             secret_files: Vec::new(),
             public_env: Vec::new(),
             filters: BTreeMap::new(),
-            package_manager: "pnpm@10.1.0".to_owned(),
         };
         let files = crate::render::render(&repository, &projects, &facts, &mut findings);
         let read = |name: &str| serde_json::from_str::<Value>(&files[name]).unwrap();

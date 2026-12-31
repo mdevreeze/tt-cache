@@ -25,7 +25,7 @@ The same names work for every provider:
 | `TT_CACHE_STORAGE_KEY_TOKEN`, `TT_CACHE_STORAGE_KEY_EXPIRES`, and the same with `READ_KEY` | the session token and the end of a temporary AWS key |
 | `TT_CACHE_STORAGE_REGION` | the region, when the address does not show it. The default is `auto` on R2 and `us-east-1` elsewhere |
 | `TT_CACHE_STORAGE_PROVIDER` | `azure` or `s3`, for an emulator or proxy. Otherwise a `*.blob.core.windows.net` address is Azure and every other one S3 |
-| `TT_CACHE_STORAGE_FILE` | a file with any of these settings, one `NAME=value` per line (`~/.config/turboturbo/storage`). `tt-cache/login.sh` writes it for developers. The environment wins, and a file for another address does not count |
+| `TT_CACHE_STORAGE_FILE` | a file with any of these settings, one `NAME=value` per line (`~/.config/turboturbo/storage`). `tt-cache login` writes it for developers. The environment wins, and a file for another address does not count |
 
 **Writes need `TT_CACHE_WRITE=1`, a trusted CI run _and_ the write key**, for every cache. Never commit a key. A bad setting or no key means local caches, never
 another storage.
@@ -38,7 +38,7 @@ another storage.
 - CI / admin: `infra/azure/mint-tokens.sh <dir> [--days N] [--publish] [--dry-run]` writes `ci.sas` (racwl) and `dev.sas` (rl), mode 600.
   To publish, set `TT_CACHE_KV` and `TT_CACHE_GH_REPOS` (a space-separated list of `owner/repo` names). `--publish` stores both tokens in Key Vault
   (`tt-cache-sas-rw` and `tt-cache-sas-ro`) and sets the secret `TT_CACHE_STORAGE_KEY_SECRET` on those repositories using `gh`. `--dry-run` prints the planned steps.
-- Developers: Set `TT_CACHE_STORAGE_URL`, `TT_CACHE_KV` and `TT_CACHE_SUBSCRIPTION_NAME` (name or ID). `tt-cache/login.sh` uses your `az login` to read `tt-cache-sas-ro`
+- Developers: Set `TT_CACHE_KV` and `TT_CACHE_SUBSCRIPTION_NAME` (name or ID). `tt-cache login <address>` uses your `az login` to read `tt-cache-sas-ro`
   and writes `~/.config/turboturbo/storage` (mode 600).
 - Use a token file: `export TT_CACHE_STORAGE_KEY_SECRET=$(cat <dir>/ci.sas)`.
 - No script ever puts the SAS on a command line (curl gets its URL from a stdin config) and all scripts switch xtrace off while handling it.
@@ -59,9 +59,9 @@ A server other than AWS and R2 must honour `If-None-Match: *` on uploads.
   TT_CACHE_STORAGE_KEY_SECRET: ${{ env.AWS_SECRET_ACCESS_KEY }}
   TT_CACHE_STORAGE_KEY_TOKEN: ${{ env.AWS_SESSION_TOKEN }}
   ```
-- **Developers**: `TT_CACHE_STORAGE_URL=<address> tt-cache/login.sh` exports an AWS profile (`turboturbo-cache-ro`, or `--profile <name>`; AWS CLI v2)
+- **Developers**: `tt-cache login <address>` exports an AWS profile (`turboturbo-cache-ro`, or `--profile <name>`; AWS CLI v2)
   and refuses keys that may write. SSO and role keys expire within hours; the caches are then local until the next login.
-- **Check a bucket**: [s3-check.sh](s3-check.sh) tries every kind of request the caches send, with the write key and the read-only key, and says
+- **Check a bucket**: `tt-cache check-storage` ([s3-check.sh](s3-check.sh)) tries every kind of request the caches send, with the write key and the read-only key, and says
   what fails. It writes a few objects under `access-check/` and deletes them.
 - **How**: each request is presigned for one object and 15 minutes ([s3sign.py](s3sign.py), needs `python3`); the POSTs of a multipart upload are
   signed in headers. Large uploads are multipart; the
@@ -81,14 +81,14 @@ supports in part; and an upload refused with 429 (R2 takes one write per second 
 2. Two R2 API tokens in the dashboard (R2, *Manage API tokens*), each limited to this bucket: **Object Read & Write** for trusted CI and
    **Object Read only** for everyone else. Each shows an access key ID and a secret access key. The tokens enforce who may write.
 3. Settings, for CI and developers: `TT_CACHE_STORAGE_URL=https://<account id>.r2.cloudflarestorage.com/<bucket>` (`<account id>.eu.r2...` for an EU bucket).
-4. Check it with both keys in the four `TT_CACHE_STORAGE_*KEY*` variables: `tt-cache/s3-check.sh`
-5. CI: put the write key in the secrets `TT_CACHE_STORAGE_KEY_ID` and `TT_CACHE_STORAGE_KEY_SECRET` of trusted jobs only, and the read-only key in
+4. Check it with both keys in the four `TT_CACHE_STORAGE_*KEY*` variables: `tt-cache check-storage`
+5. CI: the [GitHub Action](../README.md#in-github-actions) takes both keys as inputs. Elsewhere, put the write key in the secrets `TT_CACHE_STORAGE_KEY_ID` and `TT_CACHE_STORAGE_KEY_SECRET` of trusted jobs only, and the read-only key in
    `TT_CACHE_STORAGE_READ_KEY_ID` and `TT_CACHE_STORAGE_READ_KEY_SECRET`. R2 keys do not expire by themselves unless you give the token an end date.
-6. Developers: `tt-cache/login.sh`, with `TT_CACHE_STORAGE_URL` set, asks for the read-only key, refuses one that may write, and stores it. No AWS CLI is needed.
+6. Developers: `tt-cache login <address>` asks for the read-only key, refuses one that may write, and stores it. No AWS CLI is needed.
 
 ## Usage
 ```sh
-tt-cache/login.sh                                             # once; CI: the settings above + TT_CACHE_WRITE=1
+tt-cache login                                                # once; CI: the settings above + TT_CACHE_WRITE=1
 service=crates/target/release/tt-cache                        # in the install package: libexec/tt-cache
 eval "$($service service start)"                              # exports TURBO_API/TOKEN/TEAM/CACHE/timeouts + TT_CACHE_TURBO_NAME
 eval "$(bin/tt-cache sccache start)"                          # after the service: takes its sccache token out of this environment again
@@ -199,5 +199,6 @@ TT_CACHE_WRITE=1 tt-cache layers save "$name" "$RUNNER_TEMP/bk-to"     # trusted
 - Turbo prefix `turbo/` = Turbo team slug (`TURBO_TEAM=turbo`); the upstream server stores `<team>/<hash>` in the container.
 - sccache runs behind [sccache-wrap/sccache](sccache-wrap/sccache), which decides per crate whether its entry may be shared with a checkout and a
   cargo home in other folders. `TT_CACHE_SCCACHE_LOG=<file>` records each decision. See [docs/reference.md](../docs/reference.md#rust-and-javascript-in-other-folders).
-- sccache: pinned 0.21.0 only (`TT_CACHE_SCCACHE_AUTO_INSTALL=1` installs the verified build into `~/.cache/tt-cache/bin`); other versions are not used.
+- sccache: pinned 0.21.0 only, which is in the install package; other versions are not used. For a tt-cache from its sources, `install-sccache.sh` or
+  `TT_CACHE_SCCACHE_AUTO_INSTALL=1` puts the verified build into `~/.cache/tt-cache/bin`.
 - `lifecycle`: `infra/azure/setup.sh` merges its rule by name; only a confirmed `ManagementPolicyNotFound` counts as "no policy", any other read error aborts.

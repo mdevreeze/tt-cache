@@ -2,7 +2,7 @@
 # Build the install package of tt-cache: tt-cache's own files plus its Rust program, and the native library and the
 # MSBuild task of the .NET compile cache, built from exactly those files. Turborepo is in it too.
 # Needs git and docker or podman.  Publishes nothing.  See README.md next to this script.
-#   package.sh [--ref <commit>] [--out <dir>] [--check-reproducible]
+#   package.sh [--ref <commit>] [--version <name>] [--out <dir>] [--check-reproducible]
 set -euo pipefail
 
 # The launcher reads these pins as data from the selected commit's package.sh.
@@ -18,10 +18,11 @@ GLIBC_MAX=2.28                  # the newest glibc symbol version the library an
 PINS
 
 usage() { sed -n '2,5p' "${BASH_SOURCE[0]}" >&2; exit 2; }
-ref=HEAD out='' twice=''
+ref=HEAD version='' out='' twice=''
 while [ $# -gt 0 ]; do
   case $1 in
     --ref) [ $# -ge 2 ] || usage; ref=$2; shift 2 ;;
+    --version) [ $# -ge 2 ] || usage; version=$2; shift 2 ;;
     --out) [ $# -ge 2 ] || usage; out=$2; shift 2 ;;
     --check-reproducible) twice=1; shift ;;
     *) usage ;;
@@ -31,6 +32,8 @@ done
 here=$(cd "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")" && pwd)
 repo=$(git -C "$here" rev-parse --show-toplevel)
 commit=$(git -C "$repo" rev-parse --verify "$ref^{commit}")
+version=${version:-${commit:0:12}}
+[[ $version =~ ^[A-Za-z0-9._-]+$ ]] || usage
 epoch=$(git -C "$repo" show -s --format=%ct "$commit")
 out=${out:-$PWD/dist}
 [ "$(uname -m)" = x86_64 ] || { echo "package.sh: only x86_64 is supported (this is $(uname -m))" >&2; exit 2; }
@@ -74,7 +77,7 @@ build() {                       # <output dir>
   mkdir "$1"
   "$engine" run --rm "${user[@]}" --security-opt label=disable \
     -v "$work/src:/src:ro" -v "$recipe/build.sh:/build.sh:ro" "${notices[@]}" -v "$1:/out" \
-    -e TT_CACHE_COMMIT="$commit" -e SOURCE_DATE_EPOCH="$epoch" -e BUILD_IMAGE="$BUILD_IMAGE" -e GLIBC_MAX="$GLIBC_MAX" \
+    -e TT_CACHE_COMMIT="$commit" -e TT_CACHE_VERSION="$version" -e SOURCE_DATE_EPOCH="$epoch" -e BUILD_IMAGE="$BUILD_IMAGE" -e GLIBC_MAX="$GLIBC_MAX" \
     -e RUST_VERSION="$RUST_VERSION" -e RUSTUP_VERSION="$RUSTUP_VERSION" -e RUSTUP_SHA256="$RUSTUP_SHA256" \
     -e DOTNET_VERSION="$DOTNET_VERSION" -e DOTNET_SHA512="$DOTNET_SHA512" \
     "$BUILD_IMAGE" bash /build.sh

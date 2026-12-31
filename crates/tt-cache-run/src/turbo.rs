@@ -25,42 +25,34 @@ pub struct Turbo<'a> {
 }
 
 impl Turbo<'_> {
-    /// The one that comes with tt-cache (`install-turbo.sh`), when it has the version that the generated files ask for.
-    fn bundled(&self) -> Option<PathBuf> {
-        let package = json(&self.folder.path().join("package.json"));
-        let version = package["devDependencies"]["turbo"].as_str()?;
-        Some(self.home.join(format!("libexec/turbo-{version}"))).filter(|program| program.is_file())
-    }
-
-    /// Never pnpm's link in `.bin`: that adds the path of the checkout to `NODE_PATH`, which is in the key of every JavaScript task, so none would hit
-    /// in another folder.
-    fn installed(&self) -> PathBuf {
-        self.folder.path().join("node_modules/turbo/bin/turbo")
+    /// It comes with tt-cache, in the version that the generated files are for.
+    fn program(&self) -> PathBuf {
+        let manifest = self.folder.manifest();
+        self.home.join(format!("libexec/turbo-{}", manifest["turbo"].as_str().unwrap_or_default()))
     }
 
     fn command(&self, vars: &Vars) -> Command {
-        let mut command = match self.bundled() {
-            Some(program) => {
-                let mut command = vars.command(program, self.folder.path());
-                // else it starts the one of `node_modules`, when an earlier version of tt-cache left one there
-                command.arg("--skip-infer");
-                command
-            }
-            None => vars.command(self.installed(), self.folder.path()),
-        };
-        command.arg("run");
+        let mut command = vars.command(self.program(), self.folder.path());
+        // it starts the tasks with our own `pnpm`
+        let mut path = self.home.join("tt-gen/start").into_os_string();
+        if let Some(rest) = vars.get("PATH") {
+            path.push(":");
+            path.push(rest);
+        }
+        // else it would start a Turborepo that it finds in a `node_modules`
+        command.env("PATH", path).args(["--skip-infer", "run"]);
         command
     }
 
     pub fn is_installed(&self) -> bool {
-        self.bundled().is_some() || self.installed().is_file()
+        self.program().is_file()
     }
 
-    /// The generated workspace has its own lockfile.
+    /// For a tt-cache that was built from its sources: the install package has it.
     pub async fn install(&self, vars: &Vars) -> bool {
-        let mut pnpm = vars.command("pnpm", self.folder.path());
-        pnpm.args(["install", "--frozen-lockfile", "--prefer-offline"]).stdout(io::stderr());
-        matches!(within(Duration::from_secs(300), &mut pnpm).await, Ok(Some(status)) if status.success())
+        let mut script = vars.command(self.home.join("tt-cache/install-turbo.sh"), self.home);
+        script.stdout(io::stderr());
+        matches!(within(Duration::from_secs(300), &mut script).await, Ok(Some(status)) if status.success()) && self.is_installed()
     }
 
     /// Runs the tasks, and returns the exit code.
@@ -121,20 +113,21 @@ mod tests {
 
     use super::*;
 
-    /// A stand-in for Turborepo in a generated folder.
+    /// A checkout with a generated folder. It is also the home of a tt-cache that has a stand-in for Turborepo.
     fn with_turbo(script: &str) -> (tempfile::TempDir, Folder) {
         let dir = tempfile::tempdir().unwrap();
         let folder = Folder::of(dir.path());
-        let program = folder.path().join("node_modules/turbo/bin/turbo");
+        let program = dir.path().join("libexec/turbo-1.2.3");
         fs::create_dir_all(program.parent().unwrap()).unwrap();
         fs::create_dir_all(folder.state()).unwrap();
+        fs::write(folder.path().join("manifest.json"), r#"{"turbo": "1.2.3"}"#).unwrap();
         fs::write(&program, format!("#!/bin/sh\n{script}\n")).unwrap();
         fs::set_permissions(&program, fs::Permissions::from_mode(0o755)).unwrap();
         (dir, folder)
     }
 
     fn turbo(folder: &Folder) -> Turbo<'_> {
-        Turbo { home: Path::new("/nonexistent"), folder, tasks: vec!["build".into(), "test".into()], args: vec!["--filter=x".into(), "--".into(), "-v".into()] }
+        Turbo { home: folder.checkout(), folder, tasks: vec!["build".into(), "test".into()], args: vec!["--filter=x".into(), "--".into(), "-v".into()] }
     }
 
     #[tokio::test]
@@ -144,29 +137,22 @@ mod tests {
         assert_eq!(turbo(&folder).run(&vars).await, 3);
         fs::write(folder.state().join("run.turbo.json"), "{}").unwrap();
         turbo(&folder).rebuild(&vars, "@tt-cache/a#build").await;
-        let expected = "run build test --continue=dependencies-successful --summarize --output-logs=new-only --filter=x -- -v\n\
-                        run build --filter=@tt-cache/a --only --force --root-turbo-json local/node_modules/state/run.turbo.json --summarize --output-logs=new-only\n";
+        let expected = "--skip-infer run build test --continue=dependencies-successful --summarize --output-logs=new-only --filter=x -- -v\n\
+                        --skip-infer run build --filter=@tt-cache/a --only --force --root-turbo-json local/node_modules/state/run.turbo.json --summarize --output-logs=new-only\n";
         assert_eq!(fs::read_to_string(folder.path().join("calls")).unwrap(), expected);
     }
 
     #[tokio::test]
-    async fn the_program_that_comes_with_tt_cache() {
-        let (dir, folder) = with_turbo("echo installed >> calls");
-        let home = dir.path().join("home");
-        fs::create_dir_all(home.join("libexec")).unwrap();
-        let program = home.join("libexec/turbo-1.2.3");
-        fs::copy(folder.path().join("node_modules/turbo/bin/turbo"), &program).unwrap();
-        fs::write(&program, "#!/bin/sh\necho \"bundled $1 $2\" >> calls\n").unwrap();
-        let turbo = Turbo { home: &home, ..turbo(&folder) };
-        for version in ["1.2.3", "1.2.4"] {
-            fs::write(folder.path().join("package.json"), format!(r#"{{"devDependencies": {{"turbo": "{version}"}}}}"#)).unwrap();
-            assert_eq!(turbo.run(&Vars::inherited()).await, 0);
-        }
-        assert_eq!(fs::read_to_string(folder.path().join("calls")).unwrap(), "bundled --skip-infer run\ninstalled\n");
-        fs::remove_dir_all(folder.path().join("node_modules")).unwrap();
-        assert!(!turbo.is_installed());
-        fs::write(folder.path().join("package.json"), r#"{"devDependencies": {"turbo": "1.2.3"}}"#).unwrap();
-        assert!(turbo.is_installed());
+    async fn the_version_of_the_generated_files_with_our_own_pnpm() {
+        let (dir, folder) = with_turbo("echo \"$PATH\" > path");
+        let mut vars = Vars::inherited();
+        vars.set("PATH", "/usr/bin:/bin");
+        assert!(turbo(&folder).is_installed());
+        assert_eq!(turbo(&folder).run(&vars).await, 0);
+        let path = fs::read_to_string(folder.path().join("path")).unwrap();
+        assert_eq!(path, format!("{}/tt-gen/start:/usr/bin:/bin\n", dir.path().display()));
+        fs::write(folder.path().join("manifest.json"), r#"{"turbo": "1.2.4"}"#).unwrap();
+        assert!(!turbo(&folder).is_installed());
     }
 
     #[tokio::test]

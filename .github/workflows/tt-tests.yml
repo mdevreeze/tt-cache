@@ -106,13 +106,9 @@ jobs:
         run: uv run --no-project --python 3.11 tt-gen/test/run.sh -k P5_CompileCacheTargets
       - name: Provide what single tests need
         if: steps.lookup.outputs.done != 'true'
-        env:
-          TURBO_VERSION: 2.11.13     # TURBO in crates/tt-cache-generate/src/render.rs
         run: |
           set -euo pipefail
-          grep -q "TURBO: &str = \"$TURBO_VERSION\"" crates/tt-cache-generate/src/render.rs
-          npm install --prefix "$RUNNER_TEMP/turbo" --no-fund --no-audit "turbo@$TURBO_VERSION"
-          echo "TT_CACHE_TEST_TURBO=$RUNNER_TEMP/turbo/node_modules/turbo/bin/turbo" >> "$GITHUB_ENV"
+          tt-cache/install-turbo.sh
           # the package whose empty.7z is allowlisted
           curl -fsSL --retry 3 -o "$RUNNER_TEMP/emptyfiles.zip" https://api.nuget.org/v3-flatcontainer/emptyfiles/4.4.0/emptyfiles.4.4.0.nupkg
           mkdir -p "$HOME/.nuget/packages/emptyfiles/4.4.0"
