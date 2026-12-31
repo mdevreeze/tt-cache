@@ -36,13 +36,20 @@ runs:
       env:
         VERSION: ${{ inputs.version }}
         USED_AT: ${{ github.action_ref }}
-        TT_CACHE_INSTALL_DIR: ${{ runner.temp }}/tt-cache-install
-        TT_CACHE_BIN_DIR: ${{ runner.temp }}/tt-cache-install/bin
+        FOLDER: ${{ runner.temp }}/tt-cache-install
       run: |
+        [ "$(uname -sm)" = 'Linux x86_64' ] || { echo "::error::tt-cache runs on Linux x86_64 only, and this is $(uname -sm)"; exit 1; }
         if [ -z "$VERSION" ] && [[ $USED_AT =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then VERSION=$USED_AT; fi
-        export PATH="$TT_CACHE_BIN_DIR:$PATH"
-        TT_CACHE_VERSION=$VERSION sh "$GITHUB_ACTION_PATH/install.sh"
-        echo "$TT_CACHE_BIN_DIR" >> "$GITHUB_PATH"
+        releases=https://github.com/mdevreeze/tt-cache/releases
+        if [ -n "$VERSION" ]; then from=$releases/download/$VERSION; else from=$releases/latest/download; fi
+        from=${TT_CACHE_DOWNLOAD_URL:-$from}           # our own tests
+        file=tt-cache-x86_64-linux.tar.gz
+        rm -rf "$FOLDER" && mkdir "$FOLDER" && cd "$FOLDER"
+        curl -fsSL --retry 3 --remote-name-all "$from/$file" "$from/$file.sha256" || { echo "::error::could not download tt-cache from $from"; exit 1; }
+        sha256sum -c --quiet "$file.sha256" || { echo "::error::the download of tt-cache is damaged"; exit 1; }
+        tar -xzf "$file" && rm "$file"
+        tt-cache/bin/tt-cache version
+        echo "$FOLDER/tt-cache/bin" >> "$GITHUB_PATH"
     - name: Run
       if: inputs.run != ''
       shell: bash

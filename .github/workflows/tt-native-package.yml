@@ -1,7 +1,8 @@
 name: tt-cache native package
 
 # Builds the install package (tt-cache, its Rust program and the native .NET compile-cache library, built from the same commit) and smoke-tests it.
-# On main it then publishes the package as a release, which install.sh and action.yml download. No other secrets, no cache access.
+# On main it then publishes the package as a release: first as a pre-release, which mise and action.yml pass over, and as the latest one when mise can
+# install it. No other secrets, no cache access.
 # See tt-dotnet/packaging/README.md.
 on:
   workflow_dispatch:
@@ -13,7 +14,6 @@ on:
       - tt-dotnet/**
       - tt-gen/**
       - LICENSE
-      - install.sh
       - action.yml
       - .github/workflows/tt-native-package.yml
   push:
@@ -68,7 +68,7 @@ jobs:
           git add -A && git -c user.name=t -c user.email=t@example.invalid commit -qm x
           # an action runs in the workspace. Our own checkout moves out of the way
           mv "$GITHUB_WORKSPACE" "$RUNNER_TEMP/tt-cache" && mv "$RUNNER_TEMP/repo" "$GITHUB_WORKSPACE"
-          mkdir "$GITHUB_WORKSPACE/.git/action" && cp "$RUNNER_TEMP"/tt-cache/{action.yml,install.sh} "$GITHUB_WORKSPACE/.git/action/"
+          mkdir "$GITHUB_WORKSPACE/.git/action" && cp "$RUNNER_TEMP/tt-cache/action.yml" "$GITHUB_WORKSPACE/.git/action/"
           echo "TT_CACHE_DOWNLOAD_URL=file://$RUNNER_TEMP/dist" >> "$GITHUB_ENV"
       - uses: ./.git/action
         with:
@@ -91,4 +91,33 @@ jobs:
         with:
           name: tt-cache-x86_64-linux
           path: dist
-      - run: gh release create "$VERSION" dist/* --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --title "tt-cache $VERSION" --generate-notes
+      - run: gh release create "$VERSION" dist/* --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --title "tt-cache $VERSION" --generate-notes --prerelease
+
+  mise:
+    name: Install the release with mise
+    needs: release
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    env:
+      VERSION: v0.1.${{ github.run_number }}
+    steps:
+      - uses: jdx/mise-action@52c224d3fd1306f28093070a2459b5ad26d3fcf7 # v5.8.0
+        with:
+          install: false
+          cache: false
+      - run: |
+          mise use -g "github:mdevreeze/tt-cache@${VERSION#v}"
+          mise exec -- tt-cache version | tee /dev/stderr | grep -qF "$VERSION"
+
+  latest:
+    name: Make it the latest release
+    needs: mise
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: write
+    env:
+      VERSION: v0.1.${{ github.run_number }}
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - run: gh release edit "$VERSION" --repo "$GITHUB_REPOSITORY" --prerelease=false --latest

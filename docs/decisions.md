@@ -2,13 +2,26 @@
 
 One entry per decision, newest first. Each entry says what was decided, why, and what it changes. Superseded entries stay, marked as such.
 
+## 2026-12-31 · mise installs tt-cache, not a script of our own
+
+Michael found an install script not ideal, and chose mise first from the alternatives, also because tt-cache may later help with caching what mise installs. That part is
+not built.
+
+- **`mise use -g github:mdevreeze/tt-cache`** installs a release straight from GitHub. mise checks its SHA-256, puts it in the PATH, updates it, and can pin it in a repository's
+  `mise.toml`. `install.sh` is gone. Who has no mise unpacks the archive.
+- **mise passes over releases that are less than a day old** (its `minimum_release_age`). Naming the version, as in `@0.1.42`, installs one at once.
+- **A release starts as a pre-release.** The workflow installs it with mise, and only then makes it the latest.
+- **The GitHub Action downloads the archive itself** and checks it, so a workflow does not need mise.
+- **License notices.** Where a crate offers a choice, we use MIT, else Apache-2.0. The authors of fiat-crypto and the runtime parts of GCC and the GNU C Library are in the notices, and
+  the search for copyright lines finds the ones it missed. What stays open is in the [packaging README](../tt-dotnet/packaging/README.md#third-party-notices).
+
 ## 2026-12-31 · Install with one line, and nothing to do before the first run
 
 Michael asked to make installing and onboarding much easier, and faster. A new user had to clone this repository, build it for three minutes with a new enough Rust, install Node and
 pnpm (also for a repository in Rust or Python), download Turborepo and sccache with two scripts, run `gen`, and commit the result.
 
-- **Releases.** Every change of the package on `main` becomes a public release after its tests, `v0.1.<run>`. `install.sh` puts it in the user's folder. sccache is in
-  the package too, because without it a Rust workspace gets little from the cache. The open points about licenses in the packaging README are not settled.
+- **Releases.** Every change of the package on `main` becomes a public release after its tests, `v0.1.<run>`. (It had an install script, which mise replaced: see above.) sccache is in
+  the package too, because without it a Rust workspace gets little from the cache. The open points about licenses are in the entry above.
 - **A GitHub Action** in this repository, which installs the release and runs the tasks. Only that step gets the keys.
 - **`run` writes `.turboturbo/` itself**, when it is missing or out of date, also in CI. It refused before, and `TT_CACHE_AUTO_GEN=1` turned that off. A run never uses an old graph
   either way, and a refusal only made the user type the command that the message named. What is lost: CI does not notice by itself that the committed files are old.

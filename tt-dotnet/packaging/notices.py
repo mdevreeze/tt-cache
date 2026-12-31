@@ -47,7 +47,24 @@ NOTICE = re.compile(r"(un)?licen[cs]e|copying|copyright|notice|authors", re.I)
 NOT_NOTICE = {".rs", ".c", ".h", ".py", ".sh"}
 SOURCE = {".rs", ".c", ".h", ".s", ".asm", ".inl", ".pl"}
 # "// Copyright 2015 ..." and the like, not prose that mentions copyright
-HEADER = re.compile(r"^\s*(?://[/!]?|/\*|\*|#|;|@)\s*(Copyright\s+(?:\([Cc]\)|©|\d{4}).*?)\s*(?:\*/)?\s*$")
+HEADER = re.compile(r"^\s*(?:(?://[/!]?|/\*+|\*|#|;|@)\s*)?(?:[^\"']*[.,] )?"
+                    r"((?:(?:Portions|Modifications) )?[Cc]opyright\s+(?:\([Cc]\)|©|\d{4}|[A-Z][a-z]).*?)\s*(?:\*/)?\s*$")
+# the license of fiat-crypto (in ring and aws-lc-sys) names "the fiat-crypto authors (see the AUTHORS file)", and neither crate holds that file.
+# From https://github.com/mit-plv/fiat-crypto/blob/master/AUTHORS
+FIAT = "fiat-crypto authors (see the AUTHORS file)"
+FIAT_AUTHORS = """\
+Andres Erbsen <andreser@mit.edu>
+Google Inc.
+Jade Philipoom <jadep@mit.edu> <jade.philipoom@gmail.com>
+Massachusetts Institute of Technology
+Zoe Paraskevopoulou <zoe.paraskevopoulou@gmail.com>
+"""
+RUNTIME = """\
+The C toolchain adds small parts of its own runtime to both.  Those of GCC (libgcc, crtbegin, crtend) are under the GNU GPL version 3
+with the GCC Runtime Library Exception 3.1, which lets a compiled program that contains them be distributed under terms of
+one's choice.  Those of the GNU C Library (crt1, crti, crtn, libc_nonshared) are under the GNU LGPL with an unlimited permission
+to link them into other programs and to distribute those.
+"""
 STD_TEXTS = ["Apache-2.0", "BSD-2-Clause", "LLVM-exception", "MIT", "Unicode-3.0"]
 
 
@@ -99,6 +116,8 @@ def crate(p: dict) -> tuple[str, str]:
                               if (m := HEADER.match(line)))
     section = [f'{"=" * 100}\n{label}\nLicense: {expression}\nSource: https://crates.io/crates/{p["name"]}/{p["version"]}\n']
     section += [f'\n---- {f.relative_to(home).as_posix()} ----\n\n{text(f)}' for f in notices]
+    if any(FIAT in part for part in section):
+        section.append(f"\n---- AUTHORS of fiat-crypto, which the crate does not hold ----\n\n{FIAT_AUTHORS}")
     if copyrights:
         section.append("\n---- copyright lines in its source files ----\n\n" + "".join(f"{c}\n" for c in sorted(copyrights)))
     return f"  {label:32} {expression}\n", "".join(section)
@@ -125,12 +144,13 @@ def main():
     head = f"""Third-party notices of libtt_dncache_native.so and libexec/tt-cache
 
 tt-cache itself is under the license in LICENSE.  Both files also contain third-party code: one or both hold
-each crate below.  The texts are copies of
-what each crate's published source holds; where a license offers a choice, none is made here.
+each crate below.  The texts are copies of what each crate's published source holds.  Where a license offers a choice, tt-cache
+uses the crate under the MIT license if that is offered, else under Apache-2.0.
 
 The Rust standard library ({rust}) is linked into both as well: see THIRD-PARTY-LICENSES/rust-std/.  That document is
 the Rust project's own and covers all targets, so it lists more than they contain.
 
+{RUNTIME}
 Crates from the Cargo.lock files ({len(crates)}):
 """
     (root / "THIRD-PARTY-NOTICES.txt").write_text(head + "".join(c[0] for c in crates) + "\n" + "\n".join(c[1] for c in crates))

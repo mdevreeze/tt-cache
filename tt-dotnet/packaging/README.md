@@ -10,13 +10,15 @@ tt-dotnet/packaging/smoke.sh dist/tt-cache-x86_64-linux.tar.gz
 
 Both need docker or podman (`CONTAINER_ENGINE` picks one) and network. `package.sh` also needs git. The
 [workflow](../../.github/workflows/tt-native-package.yml) runs the two commands, and tries the [GitHub Action](../../action.yml) with the result. On `main` it then
-publishes a release, `v0.1.<number of the run>`.
+publishes a pre-release, `v0.1.<number of the run>`, installs it with mise, and makes it the latest release.
 
 ## Install
 
-[install.sh](../../install.sh) does it for one user. For a whole machine or an image:
+`mise use -g github:mdevreeze/tt-cache` does it for one user. Without mise, or for a whole machine or an image:
 
 ```sh
+curl -fsSLO https://github.com/mdevreeze/tt-cache/releases/latest/download/tt-cache-x86_64-linux.tar.gz
+curl -fsSLO https://github.com/mdevreeze/tt-cache/releases/latest/download/tt-cache-x86_64-linux.tar.gz.sha256
 sha256sum -c tt-cache-x86_64-linux.tar.gz.sha256
 tar -xzf tt-cache-x86_64-linux.tar.gz -C /opt
 ln -s /opt/tt-cache/bin/tt-cache /usr/local/bin/tt-cache
@@ -101,14 +103,16 @@ Expressions that are not the usual MIT or Apache-2.0 choice, as of the current `
 | `liblzma-sys` | `MIT OR Apache-2.0` | It contains liblzma in C, which is `0BSD`. Its GPL files are for tools that are not built |
 | `icu_*`, `zerovec` and related | `Unicode-3.0` | Host names in URLs |
 
-Open points. The releases are public, so they matter now:
+Where a license offers a choice, tt-cache uses the crate under MIT if that is offered, else under Apache-2.0. All the texts are included.
 
-- Dual-licensed crates: all texts are included and no license is chosen.
-- `ring`'s fiat-crypto license refers to an `AUTHORS` file that the published crate does not contain.
-- Copyright lines are collected by pattern from comment lines that start with `Copyright`. Notices worded otherwise are
-  missed.
-- The C toolchain of the build image links small parts of GCC's runtime (startup objects, `libgcc`) into the library. They
-  are not crates, the package has no notice for them, and whether GCC's Runtime Library Exception leaves anything to do has
-  not been reviewed.
-- The Rust project's document is not filtered by target. It also names code that neither file can contain, for example
-  an MPL-2.0 crate for the SGX target and crates for UEFI that offer LGPL-2.1-or-later as one choice.
+Parts that are not crates:
+
+- `ring` and `aws-lc-sys` contain fiat-crypto, whose license refers to an `AUTHORS` file that the crates do not hold. notices.py adds it.
+- The C toolchain links small parts of GCC's runtime (startup objects, `libgcc`). The
+  [GCC Runtime Library Exception](https://github.com/gcc-mirror/gcc/blob/releases/gcc-14/COPYING.RUNTIME) lets the result be distributed under any terms if it was compiled
+  with GCC and GPL-compatible software, or without anything based on GCC. The C code is compiled by GCC alone and the Rust code by rustc. The startup objects of the
+  GNU C Library carry a similar permission in their sources. The notices name both.
+- The Rust project's document is not filtered by target, so it names code that neither file can contain, for example an MPL-2.0 crate for the SGX target.
+
+One open point: Turborepo and sccache are the unchanged programs that their projects publish. They contain some 540 and 300 crates of others, and
+their projects ship no notices for those, only their own license. So this package has none either.

@@ -15,16 +15,20 @@ It is early software and runs on Linux only. Read the [known limits](docs/refere
 
 ## Start
 
-You need Linux on x86_64, Git, and the tools your repository already builds with. JavaScript projects need a `pnpm-lock.yaml`.
+You need Linux on x86_64, Git, [mise](https://mise.jdx.dev/installing-mise.html), and the tools your repository already builds with. JavaScript projects need a
+`pnpm-lock.yaml`.
 
 ```sh
-curl -fsSL https://raw.githubusercontent.com/mdevreeze/tt-cache/main/install.sh | sh
+mise use -g github:mdevreeze/tt-cache
 cd your-repository
 tt-cache run build            # or test, bundle, lint, all
 ```
 
 The first run finds your projects and writes `.turboturbo/`. There is nothing to configure. Commit that folder to spare every fresh checkout this step, or
-add it to `.gitignore`. Without shared storage the cache is on your own machine. Run the first line again to update.
+add it to `.gitignore`. Without shared storage the cache is on your own machine.
+
+Run `mise use github:mdevreeze/tt-cache` in the repository, without `-g`, to give everyone who works on it tt-cache through its `mise.toml`. `mise upgrade` updates it. mise
+offers a release when it is a day old. Without mise, [unpack the archive](tt-dotnet/packaging/README.md#install) of a release.
 
 ### In GitHub Actions
 

@@ -10,14 +10,9 @@ echo "smoke: $(. /etc/os-release && echo "$PRETTY_NAME"), $(ldd --version | head
 
 ! command -v pnpm >/dev/null || die "this consumer has pnpm, which only JavaScript projects need"
 
-export TT_CACHE_DOWNLOAD_URL=file:///pkg
-sh /install.sh > /tmp/install.log 2>&1 && sh /install.sh >> /tmp/install.log 2>&1 || { cat /tmp/install.log >&2; die "install.sh, and once more as an update"; }
-grep -q 'is not in your PATH' /tmp/install.log || die "install.sh does not say what is left to do"
-(mkdir /tmp/damaged && cp /pkg/* /tmp/damaged && echo x >> "/tmp/damaged/${1##*/}")
-! TT_CACHE_DOWNLOAD_URL=file:///tmp/damaged sh /install.sh > /tmp/install.log 2>&1 && grep -q 'wrong SHA-256' /tmp/install.log || die "a damaged download was installed"
-unset TT_CACHE_DOWNLOAD_URL
-tt=$(cd "$(dirname "$(readlink -f ~/.local/bin/tt-cache)")/.." && pwd)
-[ "$(ls -A ~/.local/share/tt-cache)" = "${tt##*/}" ] || die "install.sh left something behind"
+(cd /pkg && sha256sum -c --quiet "${1##*/}.sha256") || die "the checksum file does not fit the package"
+mkdir -p ~/.local/bin && tar -xzf "$1" -C ~/.local && ln -s ~/.local/tt-cache/bin/tt-cache ~/.local/bin/tt-cache
+tt=$HOME/.local/tt-cache
 ~/.local/bin/tt-cache version
 [ -x "$tt/libexec/sccache" ] || die "the package has no sccache"
 chmod -R a-w "$tt"                                        # tt-cache never writes into its install

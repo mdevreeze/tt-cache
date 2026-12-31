@@ -24,5 +24,5 @@ EOF
 
 "$engine" run --rm --security-opt label=disable \
   -v "$package:/pkg/${package##*/}:ro" -v "$package.sha256:/pkg/${package##*/}.sha256:ro" \
-  -v "$here/smoke-consumer.sh:/smoke-consumer.sh:ro" -v "$here/../../install.sh:/install.sh:ro" \
+  -v "$here/smoke-consumer.sh:/smoke-consumer.sh:ro" \
   "$image" bash /smoke-consumer.sh "/pkg/${package##*/}"
