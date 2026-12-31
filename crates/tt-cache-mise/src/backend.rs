@@ -1,42 +1,36 @@
-/// How mise gets a tool, which decides what the content of its folder depends on.
+use serde_json::{Map, Value};
+
+/// How mise gets a tool.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Origin {
-    /// Unpacked from a download whose checksum is in the lockfile.
+    /// Unpacked from downloads. mise does that about as fast as a cache can.
     Download,
-    /// Made on this computer: with its libraries, and by this other tool.
+    /// Compiled on this computer: with its libraries, and by this other tool.
     Build { with: Option<&'static str> },
 }
 
-/// `backend` is as in the lockfile: `core:node`. The error is for the user.
-pub(crate) fn origin(backend: &str) -> Result<Origin, String> {
+/// `backend` is as in the lockfile: `core:node`. `platforms` is what that has for this computer. The error is for the user.
+pub(crate) fn origin(backend: &str, version: &str, platforms: &Map<String, Value>) -> Result<Origin, String> {
     let (kind, package) = backend.split_once(':').unwrap_or((backend, ""));
     match (kind, package) {
-        ("aqua" | "github" | "gitlab" | "forgejo" | "http", _) | ("core", "node" | "go" | "python" | "java" | "bun" | "deno" | "zig") => {
-            Ok(Origin::Download)
-        }
+        ("aqua" | "github" | "gitlab" | "forgejo" | "http" | "npm" | "pipx", _) => Ok(Origin::Download),
+        ("core", "ruby") if !is_compiled_ruby(version, platforms) => Ok(Origin::Download),
         ("core", "ruby") => Ok(Origin::Build { with: None }),
+        ("core", _) => Ok(Origin::Download),
         ("cargo", package) if package.contains('/') => Err("a crate from Git can change without a new version".to_owned()),
         ("cargo" | "go", _) => Ok(Origin::Build { with: None }),
-        ("npm", _) => Ok(Origin::Build { with: Some("node") }),
         ("gem", _) => Ok(Origin::Build { with: Some("ruby") }),
-        ("pipx", _) => Err("its folder has links to the Python of this computer".to_owned()),
-        ("core", "rust" | "dotnet") => Err(format!("mise keeps {package} in a folder outside its own")),
         _ => Err(format!("tt-cache does not know what an install by `{backend}` depends on")),
     }
 }
 
-/// The part of mise's settings that is for this backend: `node` for `core:node`, `cargo` for `cargo:just`.
-pub(crate) fn section(backend: &str) -> &str {
-    backend.strip_prefix("core:").unwrap_or_else(|| backend.split(':').next().unwrap_or(backend))
+/// mise downloads a compiled Ruby when there is one for this computer. Otherwise the lockfile has the sources.
+fn is_compiled_ruby(version: &str, platforms: &Map<String, Value>) -> bool {
+    let sources = format!("/ruby-{version}.tar.gz");
+    platforms.values().all(|platform| platform["url"].as_str().is_none_or(|url| url.ends_with(&sources)))
 }
 
-/// Files in the home folder with packages that mise adds to every new install of the tool.
-pub(crate) fn default_packages(backend: &str) -> &'static [&'static str] {
-    match backend {
-        "core:node" => &[".default-npm-packages", ".default-nodejs-packages", ".default-node-packages"],
-        "core:python" => &[".default-python-packages"],
-        "core:ruby" => &[".default-gems"],
-        "core:go" => &[".default-go-packages"],
-        _ => &[],
-    }
+/// The part of mise's settings that is for this backend: `ruby` for `core:ruby`, `cargo` for `cargo:just`.
+pub(crate) fn section(backend: &str) -> &str {
+    backend.strip_prefix("core:").unwrap_or_else(|| backend.split(':').next().unwrap_or(backend))
 }
