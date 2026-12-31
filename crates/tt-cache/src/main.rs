@@ -49,7 +49,8 @@ const USAGE: &str = "tt-cache - runs builds through Turborepo with a shared cach
                                   build N random tasks again without the cache, in a copy, and compare. A difference is an
                                   input that nobody declared (exit 1). By hand, when a repository starts to use tt-cache
   tt-cache summary                print the summary of the last run
-  tt-cache mise install           `mise install`, with the tools from the shared cache. They need an entry in mise.lock
+  tt-cache mise install           `mise install`, with the tools that mise compiles from the shared cache. A run in a repository
+                                  with a mise.lock does this by itself for the tools that are missing
   tt-cache login [<address>]      connect this computer to the shared storage, with a key that may only read
   tt-cache check-storage          try the write key and the read-only key on an S3 bucket, once, when you set it up
   tt-cache version
@@ -70,6 +71,7 @@ Settings (more in docs/reference.md and tt-cache/README.md):
   TT_CACHE_WRITE=1                also write. Only trusted CI can
   TT_CACHE_WRITE=protected        the same, but on GitHub's protected branches only
   TT_CACHE_OFF=1                  local caches only
+  TT_CACHE_MISE=0                 use the tools in the PATH, and not those of mise.toml
   TT_CACHE_DEV=0                  build a .NET solution from clean outputs, as CI does, and not on top of bin/ and obj/
   TT_CACHE_DNCACHE=0              no compile cache for each project in a .NET solution build
   TT_CACHE_BUDGET (10), TT_CACHE_STORE_RESTORE_BUDGET (30, at most 30, 0: no restores), TT_CACHE_BACKGROUND_SAVE_BUDGET (30)
@@ -111,12 +113,17 @@ async fn main() -> ExitCode {
                 if let Some(code) = stage::under_lock(folder, &args)? {
                     return Ok(code);
                 }
-                let vars = Vars::inherited();
+                let verify = async {
+                    let mut vars = Vars::inherited();
+                    vars.apply(mise::for_checkout(folder.checkout()).await?);
+                    vars.set("TT_CACHE_MISE", "0"); // the runs in it have the tools, and mise does not know the folder of the copy
+                    tt_cache_verify::verify(home, folder, &vars, &options).await
+                };
                 // a signal must not leave the copy behind
                 tokio::select! {
                     biased;
                     code = run::ended() => Ok(code),
-                    is_same = tt_cache_verify::verify(home, folder, &vars, &options) => is_same.map(|is_same| if is_same { 0 } else { 1 }),
+                    is_same = verify => is_same.map(|is_same| if is_same { 0 } else { 1 }),
                 }
             })
             .await;

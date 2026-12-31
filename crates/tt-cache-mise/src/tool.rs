@@ -2,6 +2,8 @@ use std::path::PathBuf;
 
 use serde_json::Value;
 
+use crate::lock;
+
 /// One version of a tool that the configuration asks for, as `mise ls --current --json` has it.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Tool {
@@ -33,6 +35,11 @@ impl Tool {
         });
         Some(tools.collect())
     }
+
+    /// mise installs it when it is first used, and not before.
+    pub fn is_lazy(&self) -> bool {
+        lock::read(&self.source).is_some_and(|config| !matches!(config["tools"][&self.name]["lazy"], Value::Null | Value::Bool(false)))
+    }
 }
 
 impl std::fmt::Display for Tool {
@@ -52,6 +59,11 @@ mod tests {
         let tools = Tool::all(printed).unwrap();
         assert_eq!(tools.len(), 1);
         assert_eq!((tools[0].to_string().as_str(), tools[0].is_installed), ("node@24.12.0", false));
+        let dir = tempfile::tempdir().unwrap();
+        let source = dir.path().join("mise.toml");
+        std::fs::write(&source, "[tools]\nnode = { version = \"24\", lazy = true }\ngo = \"1\"\n").unwrap();
+        let is_lazy = |name: &str| Tool { name: name.into(), source: source.clone(), ..tools[0].clone() }.is_lazy();
+        assert_eq!((is_lazy("node"), is_lazy("go")), (true, false));
         assert_eq!((Tool::all("{}"), Tool::all("mise ERROR")), (Some(vec![]), None));
     }
 }

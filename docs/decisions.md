@@ -28,6 +28,18 @@ had the write key.
 - **It is no security boundary**: a branch can change its own workflow. The [README](../tt-cache/README.md#only-protected-branches-write) says how to keep the write key from
   other branches.
 
+## 2026-12-31 · A run installs the tools of mise
+
+Michael asked for it, because the caching of mise took steps of its own. With a `mise.lock`, `tt-cache run` and the GitHub Action now install the missing tools of the repository
+themselves, so developers need `login` and `run`, and CI one step.
+
+- **The run builds with what `mise env` sets**, also in a shell that did not activate mise. So the versions of the tools, which are in the keys, are the same for everybody.
+- **Only with a `mise.lock`.** It is the sign that the repository leaves its tools to mise, and without it nothing of mise is cached.
+- **Only the tools of the repository.** Those in a user's own configuration are in no lockfile, and `mise install --locked` fails on them.
+- **A failed install fails the run**, as with pnpm: another version of a tool would build something else. A mise that is missing or does not trust the folder is only a message,
+  because the repository was built without mise's tools until now.
+- **The action takes mise from mise's own action**, pinned to a commit.
+
 ## 2026-12-31 · mise installs what it only downloads
 
 Michael chose to reuse what mise does for these tools, after a comparison with mise's own code. `tt-cache mise install` now caches only what mise compiles: `cargo:`, `go:`,
@@ -53,7 +65,7 @@ downloads, 1.7 to 3.4 s and 0.6 s.
 - **In the folders of mise itself**, not in a store of the job as for pnpm: other steps and shells must find the tools. So only what mise installed in that run is uploaded.
 - **A tool with its own path in it** has a second name with that path. So it is found only where it works.
 
-Not done: `tt-cache run` does not call it, because the tools must be there for more than the build.
+`tt-cache run` did not call it at first. It does now, see above.
 
 ## 2026-12-31 · mise installs tt-cache, not a script of our own
 

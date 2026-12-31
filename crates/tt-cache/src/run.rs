@@ -1,4 +1,4 @@
-//! `tt-cache run`: starts the caches, restores the package stores, runs Turborepo, checks the outputs and prints the summary.
+//! `tt-cache run`: installs the tools of mise, starts the caches, restores the package stores, runs Turborepo, checks the outputs and prints the summary.
 //!
 //! The order matters. Nothing may be read from or written to a cache before the last install step has run and the checks after it have decided
 //! which tasks are cached and whether this run may write. Only a service that cannot write starts earlier, to save time. The install is left out when the
@@ -29,7 +29,7 @@ use tt_cache_storage::Storage;
 use crate::{
     env::Env,
     job::{Job, now},
-    remote, sccache,
+    mise, remote, sccache,
     service::{self, Started},
     stage,
     stop::within,
@@ -169,7 +169,6 @@ impl Run<'_> {
 
     async fn prepare(&mut self) -> Result<(), Failed> {
         self.folder.start_run().map_err(|why| Failed(2, why))?;
-        self.folder.mark("tt-cache: graph check");
         for (name, value) in [("TURBO_TELEMETRY_DISABLED", "1"), ("DO_NOT_TRACK", "1"), ("TURBO_NO_UPDATE_NOTIFIER", "1")] {
             self.vars.set(name, value);
         }
@@ -178,6 +177,10 @@ impl Run<'_> {
         // in the key of the Rust tasks. sccache cannot cache incremental builds anyway
         self.vars.set("CARGO_INCREMENTAL", "0");
         OF_THE_SERVICE.iter().for_each(|name| self.vars.unset(name));
+        // the generator already asks them about the projects
+        self.folder.mark("tt-cache: tools of mise");
+        self.vars.apply(mise::for_checkout(self.folder.checkout()).await.map_err(|why| Failed(1, why))?);
+        self.folder.mark("tt-cache: graph check");
         let env = self.env();
         let settings = env.path("TT_CACHE_STORAGE_FILE").unwrap_or_else(|| env.config_file("storage"));
         if env.get("TT_CACHE_STORAGE_URL").is_none() && File::open(settings).is_err() {

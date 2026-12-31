@@ -65,6 +65,20 @@ jobs:
         run: |
           mkdir "$RUNNER_TEMP/repo" && cd "$RUNNER_TEMP/repo"
           cargo init --quiet --name hello && cargo generate-lockfile --quiet
+          # a Node that the runner does not have
+          printf '[tools]\nnode = "24.12.0"\n' > mise.toml
+          cat > mise.lock <<'EOF'
+          lockfile_version = 5
+
+          [[tools.node]]
+          version = "24.12.0"
+          backend = "core:node"
+          specifiers = ["24.12.0"]
+
+          [tools.node."platforms.linux-x64"]
+          checksum = "sha256:6159227e0af7d7c3c6bb2fa900452b04a6cb8841a702a79acc613209d70b04d0"
+          url = "https://nodejs.org/dist/v24.12.0/node-v24.12.0-linux-x64.tar.gz"
+          EOF
           git add -A && git -c user.name=t -c user.email=t@example.invalid commit -qm x
           # an action runs in the workspace. Our own checkout moves out of the way
           mv "$GITHUB_WORKSPACE" "$RUNNER_TEMP/tt-cache" && mv "$RUNNER_TEMP/repo" "$GITHUB_WORKSPACE"
@@ -75,6 +89,8 @@ jobs:
           run: build,test
       - name: It was built, and tt-cache is there for later steps
         run: tt-cache version && tt-cache summary | tee /dev/stderr | grep -q 'rust-hello#test'
+      - name: The tools of mise are there, too
+        run: node --version | tee /dev/stderr | grep -qx v24.12.0
 
   release:
     needs: [package, action]

@@ -800,6 +800,43 @@ check "  ends with an error ($rc)" test "$rc" != 0
 check "  leaves no build" bash -c '! kill -0 "$(cat "$1")" 2>/dev/null' _ "$w/building"
 check "  the service and the sccache server are gone" nothing_left
 export TMPDIR=${T%/*}; clearjob
+# the tools of mise.toml: one that mise downloads and one that it compiles, both only in its own folders. The build needs them
+if command -v mise >/dev/null; then
+local M=$w/mise web; mkdir -p "$M/pack/hello/bin" "$M/www" "$M/fake"
+printf '#!/bin/sh\necho hello 1.0.0\n' > "$M/pack/hello/bin/hello"; chmod +x "$M/pack/hello/bin/hello"; tar -czf "$M/www/hello.tar.gz" -C "$M/pack" hello
+python3 -I -u -m http.server --bind 127.0.0.1 --directory "$M/www" 0 > "$M/web.log" 2>&1 & PARTS_PIDS+=($!)
+for _ in $(seq 50); do web=$(grep -o 'port [0-9]*' "$M/web.log" | head -1 | cut -d' ' -f2); [ -z "$web" ] || break; sleep 0.1; done
+cat > "$M/fake/cargo" <<EOF
+#!/usr/bin/env bash
+case \$1 in install) ;; *) echo "cargo 1.89.0"; exit ;; esac
+echo "\$*" >> "$M/cargo.log"
+while [ \$# -gt 0 ]; do case \$1 in --root) root=\$2; shift ;; --root=*) root=\${1#*=} ;; esac; shift; done
+mkdir -p "\$root/bin"; printf '#!/bin/sh\necho plain\n' > "\$root/bin/plain"; chmod +x "\$root/bin/plain"
+EOF
+chmod +x "$M/fake/cargo"; : > "$M/cargo.log"
+fresh tools
+echo 'const { execSync } = require("child_process"), fs = require("fs"); fs.mkdirSync("dist", { recursive: true }); fs.writeFileSync("dist/a.js", execSync("hello; plain"));' > "$w/tools/a/build.js"
+printf '[tools]\n"http:hello" = { version = "1.0.0", url = "http://127.0.0.1:%s/hello.tar.gz" }\n"cargo:plain" = "1.0.0"\n"cargo:later" = { version = "1.0.0", lazy = true }\n' "$web" > "$w/tools/mise.toml"
+{ echo 'lockfile_version = 5'; printf '[[tools."http:hello"]]\nversion = "1.0.0"\nbackend = "http:hello"\nspecifiers = ["1.0.0"]\n'
+  for v in linux-x64 linux-arm64; do printf '[tools."http:hello"."platforms.%s"]\nchecksum = "sha256:%s"\nurl = "http://127.0.0.1:%s/hello.tar.gz"\n' "$v" "$(sha256sum "$M/www/hello.tar.gz" | cut -d' ' -f1)" "$web"; done
+  for v in plain later; do printf '[[tools."cargo:%s"]]\nversion = "1.0.0"\nbackend = "cargo:%s"\nspecifiers = ["1.0.0"]\n' "$v" "$v"; done; } > "$w/tools/mise.lock"
+commit "$w/tools"; for v in tools2 tools3 tools4 tools5; do git clone -q "$w/tools" "$w/$v"; done
+# <checkout> <job> <computer> [VAR=value...]: every computer has its own folders of mise, and in its configuration a tool that no lockfile has
+job_with() { local d=$M/$3 dir=$1 name=$2; shift 3; mkdir -p "$d/config"; printf '[tools]\n"cargo:own" = "1.0.0"\n' > "$d/config/config.toml"
+  job "$dir" "$name" MISE_OFFLINE= PATH="$M/fake:$PATH" MISE_DATA_DIR="$d/data" MISE_CACHE_DIR="$d/cache" MISE_STATE_DIR="$d/state" MISE_CONFIG_DIR="$d/config" MISE_CARGO_BINSTALL=0 MISE_LOCKFILE=1 MISE_TRUSTED_CONFIG_PATHS="$w:$d" "$@"; }
+job_with tools tools1 ci TT_CACHE_WRITE=1 "$KEY=$RW"
+check "a mise.lock: the run installs the tools, and the build has them" test "$rc" = 0 -a "$(cat "$w/tools/a/dist/a.js" 2>/dev/null)" = "$(printf 'hello 1.0.0\nplain')"; [ "$rc" = 0 ] || echo "$out" | tail -40
+check "  the compiled one is uploaded" grep -q 'cargo:plain@1.0.0: uploaded' <<<"$out"
+check "  not a lazy one, nor one of the user's own" bash -c '! grep -qE "later|own" "$1"' _ "$M/cargo.log"
+job_with tools tools1b ci; check "  again: nothing to install" bash -c 'test "$2" = 0 && ! grep -q "tt-cache mise:" <<<"$1"' _ "$out" "$rc"
+: > "$M/cargo.log"; job_with tools2 tools2 dev
+check "another computer: the compiled tool and the task are from the cache" bash -c 'test "$2" = 0 && grep -q "cargo:plain@1.0.0: from the cache" <<<"$1" && grep -Eq "HIT  js-a#build +remote" <<<"$1"' _ "$out" "$rc"; check "  nothing compiled" test ! -s "$M/cargo.log"
+job_with tools3 tools3 none TT_CACHE_MISE=0; check "TT_CACHE_MISE=0: mise is left alone" test ! -e "$M/none/data/installs" -a "$rc" = 0
+printf '[env]\nX = "1"\n' >> "$w/tools4/mise.toml"; unset TF_BUILD; job_with tools4 tools4 stranger MISE_TRUSTED_CONFIG_PATHS= CI=; export TF_BUILD=True # mise trusts every folder in CI, and an empty TF_BUILD is CI for it
+check "a folder that mise does not trust: says so, and goes on" bash -c 'test "$2" = 0 && grep -q "mise trust" <<<"$1"' _ "$out" "$rc"; [ "$rc" = 0 ] || echo "$out" | tail -40
+sed -i 's/^checksum = .*/checksum = "sha256:'"$(printf '0%.0s' $(seq 64))"'"/' "$w/tools5/mise.lock"; job_with tools5 tools5 broken
+check "a tool that cannot be installed: the run fails" bash -c 'test "$2" != 0 && grep -q "mise could not install the tools" <<<"$1"' _ "$out" "$rc"
+else echo "  skip the tools of mise: mise is not installed"; fi
 }
 
 run_dotnet() {
