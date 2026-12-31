@@ -39,7 +39,7 @@ project='<Project Sdk="Microsoft.NET.Sdk"><PropertyGroup><TargetFramework>net10.
 echo "$project</Project>" > Lib/Lib.csproj
 echo 'namespace Lib; public static class Greeting { public static string Text => "from the packaged tt-cache"; }' > Lib/Greeting.cs
 cat > App/App.csproj <<EOF
-${project/<\/PropertyGroup>/<OutputType>Exe<\/OutputType><\/PropertyGroup>}
+${project%</PropertyGroup>}<OutputType>Exe</OutputType></PropertyGroup>
   <ItemGroup><ProjectReference Include="../Lib/Lib.csproj" /></ItemGroup></Project>
 EOF
 echo 'System.Console.WriteLine(Lib.Greeting.Text);' > App/Program.cs
