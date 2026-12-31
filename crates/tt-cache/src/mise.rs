@@ -16,7 +16,7 @@ use futures_util::future::join_all;
 use tokio::{process::Command, time::sleep};
 use tokio_util::sync::{CancellationToken, DropGuard};
 use tt_cache_mise::{Identity, Machine, RECORD, Tool};
-use tt_cache_model::ObjectName;
+use tt_cache_model::{ObjectName, WritesFrom};
 use tt_cache_storage::{Storage, StorageError, Writer};
 use tt_cache_stores::{NotRestored, NotSaved, Restored, Saved, has_inside, pack_whole, restore, save};
 
@@ -88,7 +88,7 @@ async fn with_cache(env: &Env) -> u8 {
                 let level = env.number("TT_CACHE_ZSTD_LEVEL", 3);
                 join_all(missing.iter().map(|wanted| cache.store(writer, wanted, level, &stop))).await;
             }
-            Err(why) if env.get("TT_CACHE_WRITE") == Some("1") => say(&format!("nothing uploaded: {why}")),
+            Err(why) if WritesFrom::parse(env.get("TT_CACHE_WRITE")).is_some() => say(&format!("nothing uploaded: {why}")),
             Err(_) => {}
         }
     }

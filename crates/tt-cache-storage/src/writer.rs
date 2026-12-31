@@ -1,3 +1,5 @@
+use tt_cache_model::WritesFrom;
+
 use crate::Credential;
 
 /// Proof that this process may write the shared cache. It has no public constructor but [`Writer::for_trusted_ci`].
@@ -12,9 +14,11 @@ pub struct CiRun {
     pub azure_build_reason: Option<String>,
     pub azure_pull_request_id: Option<String>,
     pub azure_is_fork: Option<String>,
-    /// `GITHUB_ACTIONS`, `GITHUB_EVENT_NAME`, and the text of the file at `GITHUB_EVENT_PATH`
+    /// `GITHUB_ACTIONS`, `GITHUB_EVENT_NAME`, `GITHUB_REF_TYPE`, `GITHUB_REF_PROTECTED`, and the text of the file at `GITHUB_EVENT_PATH`
     pub github_actions: Option<String>,
     pub github_event_name: Option<String>,
+    pub github_ref_type: Option<String>,
+    pub github_ref_protected: Option<String>,
     pub github_event: Option<String>,
 }
 
@@ -24,18 +28,21 @@ pub enum NotAWriter {
     NotAsked,
     #[error("writes need a trusted CI run (Azure Pipelines or GitHub Actions, not a fork pull request)")]
     NotTrusted,
+    #[error("only a push, a schedule or a manual run on a protected branch in GitHub Actions may write")]
+    NotProtected,
     #[error("the credential can only read")]
     ReadOnlyCredential,
 }
 
 impl Writer {
     /// Cache writes are a privilege of CI. A developer's shell with a write key and the flag set stays a reader.
-    pub fn for_trusted_ci(asked: bool, run: &CiRun, credential: &Credential) -> Result<Self, NotAWriter> {
-        if !asked {
-            return Err(NotAWriter::NotAsked);
-        }
+    pub fn for_trusted_ci(asked: Option<WritesFrom>, run: &CiRun, credential: &Credential) -> Result<Self, NotAWriter> {
+        let Some(from) = asked else { return Err(NotAWriter::NotAsked) };
         if !run.is_trusted() {
             return Err(NotAWriter::NotTrusted);
+        }
+        if from == WritesFrom::ProtectedBranches && !run.is_on_protected_branch() {
+            return Err(NotAWriter::NotProtected);
         }
         if !credential.can_write() {
             return Err(NotAWriter::ReadOnlyCredential);
@@ -65,6 +72,16 @@ impl CiRun {
             Some(_) => true,
         }
     }
+
+    /// Whether the run builds what is on a protected branch. The events are a list of what may write, because others, such as `workflow_run` and
+    /// `issue_comment`, also run on the default branch, often to build the code of a pull request. Azure Pipelines does not tell a job whether its
+    /// branch is protected.
+    fn is_on_protected_branch(&self) -> bool {
+        given(&self.github_actions) == Some("true")
+            && matches!(given(&self.github_event_name), Some("push" | "schedule" | "workflow_dispatch"))
+            && given(&self.github_ref_type) == Some("branch")
+            && given(&self.github_ref_protected) == Some("true")
+    }
 }
 
 /// True only when the event proves that the pull request's head and base are the same repository.
@@ -80,6 +97,8 @@ fn same_repository(event: &str) -> bool {
 mod tests {
     use super::*;
     use crate::Sas;
+
+    const ANY: Option<WritesFrom> = Some(WritesFrom::AnyBranch);
 
     fn some(value: &str) -> Option<String> {
         Some(value.to_owned())
@@ -124,12 +143,37 @@ mod tests {
     }
 
     #[test]
+    fn protected_branches() {
+        let rw = Credential::Sas(Sas::parse("sp=racwl&sig=x").unwrap());
+        let write = |run: &CiRun| Writer::for_trusted_ci(Some(WritesFrom::ProtectedBranches), run, &rw).map(|_| ());
+        let on = |event: &str, ref_type: &str, protected: &str| CiRun { github_ref_type: some(ref_type), github_ref_protected: some(protected), ..github(Some(event), None) };
+        for event in ["push", "schedule", "workflow_dispatch"] {
+            assert_eq!(write(&on(event, "branch", "true")), Ok(()), "{event}");
+        }
+        for run in [
+            on("push", "branch", "false"),
+            on("push", "branch", ""),
+            on("push", "tag", "true"),
+            on("workflow_run", "branch", "true"),
+            on("issue_comment", "branch", "true"),
+            github(Some("push"), None),
+            azure(None, None, None),
+        ] {
+            assert_eq!(write(&run), Err(NotAWriter::NotProtected), "{run:?}");
+        }
+        assert_eq!(write(&on("pull_request_target", "branch", "true")), Err(NotAWriter::NotTrusted));
+        let own_pull_request = r#"{"pull_request":{"head":{"repo":{"full_name":"a/b","fork":false}},"base":{"repo":{"full_name":"a/b"}}}}"#;
+        let run = CiRun { github_event: some(own_pull_request), ..on("pull_request", "branch", "true") };
+        assert_eq!(write(&run), Err(NotAWriter::NotProtected));
+    }
+
+    #[test]
     fn a_writer_needs_all_three() {
         let (rw, ro) = (Credential::Sas(Sas::parse("sp=racwl&sig=x").unwrap()), Credential::Sas(Sas::parse("sp=rl&sig=x").unwrap()));
         let ci = azure(None, None, None);
-        assert!(Writer::for_trusted_ci(true, &ci, &rw).is_ok());
-        assert_eq!(Writer::for_trusted_ci(false, &ci, &rw).unwrap_err(), NotAWriter::NotAsked);
-        assert_eq!(Writer::for_trusted_ci(true, &CiRun::default(), &rw).unwrap_err(), NotAWriter::NotTrusted);
-        assert_eq!(Writer::for_trusted_ci(true, &ci, &ro).unwrap_err(), NotAWriter::ReadOnlyCredential);
+        assert!(Writer::for_trusted_ci(ANY, &ci, &rw).is_ok());
+        assert_eq!(Writer::for_trusted_ci(None, &ci, &rw).unwrap_err(), NotAWriter::NotAsked);
+        assert_eq!(Writer::for_trusted_ci(ANY, &CiRun::default(), &rw).unwrap_err(), NotAWriter::NotTrusted);
+        assert_eq!(Writer::for_trusted_ci(ANY, &ci, &ro).unwrap_err(), NotAWriter::ReadOnlyCredential);
     }
 }

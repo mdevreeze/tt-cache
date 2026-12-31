@@ -42,7 +42,8 @@ offers a release when it is a day old. Without mise, [unpack the archive](tt-dot
     key-secret: ${{ secrets.TT_CACHE_STORAGE_KEY_SECRET }}
 ```
 
-Set up the tools of your repository before it, as you do now. Leave out the last three lines to try it without shared storage: then every run starts empty.
+Set up the tools of your repository before it, as you do now. By default every branch writes to the shared cache; `write: protected` leaves that to
+[protected branches](tt-cache/README.md#only-protected-branches-write). Leave out the last three lines to try it without shared storage: then every run starts empty.
 
 ### Tools of mise
 

@@ -6,8 +6,10 @@ mod digest;
 mod name;
 mod package;
 mod secret;
+mod writes;
 
 pub use digest::Digest;
 pub use name::{InvalidName, LayersName, ObjectName, TurboHash};
 pub use package::{PackageTool, StoreKey};
 pub use secret::Secret;
+pub use writes::WritesFrom;

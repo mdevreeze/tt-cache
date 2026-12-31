@@ -28,8 +28,31 @@ The same names work for every provider:
 | `TT_CACHE_STORAGE_PROVIDER` | `azure` or `s3`, for an emulator or proxy. Otherwise a `*.blob.core.windows.net` address is Azure and every other one S3 |
 | `TT_CACHE_STORAGE_FILE` | a file with any of these settings, one `NAME=value` per line (`~/.config/turboturbo/storage`). `tt-cache login` writes it for developers. The environment wins, and a file for another address does not count |
 
-**Writes need `TT_CACHE_WRITE=1`, a trusted CI run _and_ the write key**, for every cache. Never commit a key. A bad setting or no key means local caches, never
+**Writes need `TT_CACHE_WRITE=1` (or [`protected`](#only-protected-branches-write)), a trusted CI run _and_ the write key**, for every cache. Never commit a key. A bad setting or no key means local caches, never
 another storage.
+
+### Only protected branches write
+
+With `TT_CACHE_WRITE=1`, every branch of the repository writes, and so do its pull requests. `TT_CACHE_WRITE=protected` (`write: protected` in the GitHub Action)
+leaves that to protected branches. All other runs only read.
+
+| Where | Writes |
+|---|---|
+| GitHub Actions: a push, a schedule or a manual run, on a branch with a protection rule or a ruleset | yes |
+| GitHub Actions: other branches, pull requests, merge queues, tags, and other events such as `workflow_run` | no |
+| Azure Pipelines, which does not tell a job whether its branch is protected | no |
+
+- **Give CI the read-only key too** (`read-key-id` and `read-key-secret` in the action). Without it, the runs that may not write get no results of tasks from the cache either.
+- **A ruleset for all branches protects all branches**, so then they all write.
+- **`main` builds more itself**, because pull requests no longer leave their results for it.
+- **It prevents accidents, not attacks.** Who can push a branch can also change its workflow and take the write key. To stop that, keep the key itself from other
+  branches. On GitHub, make an [environment](https://docs.github.com/en/actions/reference/workflows-and-actions/deployments-and-environments) `cache` that only `main` may use, keep
+  the write key only there, and the read-only key in the secrets of the repository. Private repositories need a paid plan for this.
+  ```yaml
+  environment: ${{ github.ref == 'refs/heads/main' && 'cache' || '' }}      # of the job
+  ```
+  On Azure Pipelines, put the write key in a variable group with a [branch control check](https://learn.microsoft.com/en-us/azure/devops/pipelines/process/approvals), and
+  use that group, with `TT_CACHE_WRITE=1`, only in a stage for `main`.
 
 ## Azure configuration
 
