@@ -8,6 +8,7 @@ mod dotnet;
 mod env;
 mod job;
 mod layers;
+mod mise;
 mod remote;
 mod repository;
 mod run;
@@ -48,6 +49,7 @@ const USAGE: &str = "tt-cache - runs builds through Turborepo with a shared cach
                                   build N random tasks again without the cache, in a copy, and compare. A difference is an
                                   input that nobody declared (exit 1). By hand, when a repository starts to use tt-cache
   tt-cache summary                print the summary of the last run
+  tt-cache mise install           `mise install`, with the tools from the shared cache. They need an entry in mise.lock
   tt-cache login [<address>]      connect this computer to the shared storage, with a key that may only read
   tt-cache check-storage          try the write key and the read-only key on an S3 bucket, once, when you set it up
   tt-cache version
@@ -124,6 +126,7 @@ async fn main() -> ExitCode {
         ["check-storage"] => return script("s3-check.sh", &[]),
         ["version" | "--version"] => println!("tt-cache {}", version()),
         ["help" | "--help" | "-h"] => println!("{USAGE}"),
+        ["mise", "install"] => return ExitCode::from(mise::install().await),
         ["stage", ref step @ ..] => {
             if let Some(code) = stage::run(step) {
                 return code;

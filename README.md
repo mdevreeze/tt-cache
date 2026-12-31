@@ -44,6 +44,11 @@ offers a release when it is a day old. Without mise, [unpack the archive](tt-dot
 
 Set up the tools of your repository before it, as you do now. Leave out the last three lines to try it without shared storage: then every run starts empty.
 
+### Tools of mise
+
+With shared storage, `tt-cache mise install` does what `mise install` does, but takes the tools from the cache. Most is saved on tools that mise compiles. It needs a `mise.lock`.
+See [which tools, and how it works in CI](tt-cache/README.md#tools-of-mise-tt-cache-mise-install).
+
 ### Share the cache
 
 1. Make a bucket and two keys, one that writes and one that only reads: [Cloudflare R2](tt-cache/README.md#cloudflare-r2), [S3](tt-cache/README.md#s3) or

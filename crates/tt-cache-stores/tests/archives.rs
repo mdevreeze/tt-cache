@@ -7,7 +7,7 @@ use tempfile::TempDir;
 use tokio_util::sync::CancellationToken;
 use tt_cache_model::{Digest, ObjectName, PackageTool, StoreKey};
 use tt_cache_storage::{CiRun, Credential, Sas, Storage, Stored, Writer};
-use tt_cache_stores::{NotRestored, NotSaved, Saved, UnpackError, pack, restore, save};
+use tt_cache_stores::{NotRestored, NotSaved, Saved, UnpackError, Whole, has_inside, pack, pack_whole, restore, save};
 
 fn writer() -> Writer {
     let ci = CiRun { azure_pipelines: Some("True".into()), ..CiRun::default() };
@@ -92,6 +92,39 @@ async fn only_packages_are_archived() {
     assert_eq!(paths(to.path()), ["a", "a/1.0.0", "a/1.0.0/lib.dll", "a/ca.pem"]);
     let result = pack(from.path(), PackageTool::Pnpm, 3, &CancellationToken::new()).await;
     assert!(matches!(result, Err(NotSaved::Empty)), "nothing in it is pnpm's");
+}
+
+#[tokio::test]
+async fn a_whole_folder_is_archived_whole_or_not_at_all() {
+    let stop = CancellationToken::new();
+    let result = async |file: &str, target: Option<&str>, is_public| {
+        let dir = TempDir::new().unwrap();
+        write(dir.path(), &[("bin/tool", "1")]);
+        match target {
+            Some(target) => symlink(target, dir.path().join(file)).unwrap(),
+            None => write(dir.path(), &[(file, "-----BEGIN PRIVATE KEY-----")]),
+        }
+        pack_whole(dir.path(), Whole { is_public }, 3, &stop).await.map(|_| ()).map_err(|why| why.to_string())
+    };
+    for (file, target, is_public) in [("lib/.npmrc", None, true), ("a.pem", None, true), ("link", Some("bin/tool"), false), ("readme", None, false)] {
+        assert_eq!(result(file, target, is_public).await, Ok(()), "{file}");
+    }
+    for (file, target, is_public) in [("lib/.npmrc", None, false), ("a.pem", None, false), ("link", Some("/usr/bin/python3"), true)] {
+        assert!(result(file, target, is_public).await.unwrap_err().contains(file), "{file}");
+    }
+}
+
+#[tokio::test]
+async fn a_folder_that_has_its_own_path_in_it() {
+    let (stop, dir) = (CancellationToken::new(), TempDir::new().unwrap());
+    write(dir.path(), &[("a/b/one", "x"), ("a/two", "y")]);
+    let path = dir.path().to_str().unwrap();
+    assert!(!has_inside(dir.path(), path, &stop).await.unwrap());
+    symlink(dir.path().join("a"), dir.path().join("a/link")).unwrap();
+    assert!(has_inside(dir.path(), path, &stop).await.unwrap());
+    fs::remove_file(dir.path().join("a/link")).unwrap();
+    write(dir.path(), &[("a/b/script", &format!("#!{path}/ruby"))]);
+    assert!(has_inside(dir.path(), path, &stop).await.unwrap());
 }
 
 #[tokio::test]

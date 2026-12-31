@@ -1,0 +1,281 @@
+//! `tt-cache mise install`: `mise install`, with each tool from the shared cache when it has it.
+//!
+//! mise takes a tool as installed when its folder is there. So the folders are put in place first, and mise then installs the rest and makes its
+//! links and shims. Trusted CI uploads what mise installed in this run: a folder that was there before can hold anything.
+
+use std::{
+    fs::{self, File},
+    io::{Read, Write},
+    os::unix::fs::PermissionsExt,
+    path::{Path, PathBuf},
+    process::Stdio,
+    time::{Duration, Instant},
+};
+
+use futures_util::future::join_all;
+use tokio::{process::Command, time::sleep};
+use tokio_util::sync::{CancellationToken, DropGuard};
+use tt_cache_mise::{Identity, Machine, RECORD, Tool};
+use tt_cache_model::ObjectName;
+use tt_cache_storage::{Storage, StorageError, Writer};
+use tt_cache_stores::{NotRestored, NotSaved, Restored, Saved, Whole, has_inside, pack_whole, restore, save};
+
+use crate::{env::Env, job::Job, remote, run::ended};
+
+/// A tool that is not installed yet, and its name in the cache.
+struct Wanted {
+    tool: Tool,
+    identity: Identity,
+}
+
+struct Cache {
+    storage: Storage,
+    writer: Result<Writer, String>,
+    job: Job,
+}
+
+/// Returns the exit code of mise. The cache never changes it.
+pub async fn install() -> u8 {
+    let env = Env::read();
+    tokio::select! {
+        biased;
+        code = ended() => code,
+        code = with_cache(&env) => code,
+    }
+}
+
+async fn with_cache(env: &Env) -> u8 {
+    let tools = listed().await;
+    let cache = open(env);
+    let mut missing = Vec::new();
+    if let (Some(tools), Some(_)) = (&tools, &cache) {
+        let machine = machine(env).await;
+        for tool in tools.iter().filter(|tool| !tool.is_installed && !tool.path.exists()) {
+            match machine.identify(tool, tools) {
+                Ok(identity) => missing.push(Wanted { tool: tool.clone(), identity }),
+                Err(why) => say(&format!("{tool}: not cached: {why}")),
+            }
+        }
+    }
+    if let Some(cache) = &cache {
+        let (stop, _guard) = stop_in(env.number("TT_CACHE_RESTORE_BUDGET", 30));
+        let has = join_all(missing.iter().map(|wanted| cache.fetch(wanted, &stop))).await;
+        // only what the cache does not have is worth an upload
+        let mut has = has.into_iter();
+        missing.retain(|_| has.next() == Some(false));
+    }
+
+    let mut mise = mise();
+    mise.arg("install");
+    if has_lockfile() {
+        mise.arg("--locked");
+    }
+    let code = match mise.status().await {
+        Ok(status) => status.code().and_then(|code| u8::try_from(code).ok()).unwrap_or(1),
+        Err(error) => {
+            say(&format!("cannot start mise ({error}). See https://mise.jdx.dev/installing-mise.html"));
+            return 127;
+        }
+    };
+
+    if let Some(cache) = cache.filter(|_| !missing.is_empty()) {
+        match &cache.writer {
+            Ok(writer) => {
+                let installed = listed().await.unwrap_or_default();
+                missing.retain(|wanted| installed.iter().any(|tool| tool.is_installed && tool.path == wanted.tool.path));
+                let (stop, _guard) = stop_in(env.number("TT_CACHE_SAVE_BUDGET", 120));
+                let level = env.number("TT_CACHE_ZSTD_LEVEL", 3);
+                join_all(missing.iter().map(|wanted| cache.store(writer, wanted, level, &stop))).await;
+            }
+            Err(why) if env.get("TT_CACHE_WRITE") == Some("1") => say(&format!("nothing uploaded: {why}")),
+            Err(_) => {}
+        }
+    }
+    code
+}
+
+impl Cache {
+    /// Puts the tool in place. `false` when the cache does not have it.
+    async fn fetch(&self, wanted: &Wanted, stop: &CancellationToken) -> bool {
+        let Wanted { tool, identity } = wanted;
+        let start = Instant::now();
+        let mut result = Err(NotRestored::Miss);
+        for name in [&identity.anywhere, &identity.here] {
+            result = restore(&self.storage, name, &tool.path, stop).await;
+            if !matches!(result, Err(NotRestored::Miss)) {
+                break;
+            }
+        }
+        match result {
+            Ok(Restored { bytes, .. }) => {
+                if identity.is_built && !can_start(&tool.path).await {
+                    say(&format!("{tool}: this computer misses a library that the cached one needs"));
+                    if let Err(error) = fs::remove_dir_all(&tool.path) {
+                        say(&format!("{tool}: cannot remove {} ({error}). Remove it, and install again", tool.path.display()));
+                    }
+                    return true;
+                }
+                // not over one of mise's own
+                let _ = File::create_new(tool.path.with_file_name(RECORD)).and_then(|mut file| file.write_all(identity.record.as_bytes()));
+                say(&format!("{tool}: from the cache, {} in {:.1} s", megabytes(bytes), start.elapsed().as_secs_f64()));
+            }
+            Err(NotRestored::Miss) => {
+                say(&format!("{tool}: not in the cache yet"));
+                return false;
+            }
+            Err(why) => {
+                if let NotRestored::Download(error) = &why {
+                    self.note_outage(error);
+                }
+                say(&format!("{tool}: {why}"));
+            }
+        }
+        true
+    }
+
+    async fn store(&self, writer: &Writer, wanted: &Wanted, level: i32, stop: &CancellationToken) {
+        match self.try_store(writer, wanted, level, stop).await {
+            Ok((bytes, Saved::New)) => say(&format!("{}: uploaded, {}", wanted.tool, megabytes(bytes))),
+            Ok((_, Saved::AlreadyThere)) => say(&format!("{}: another job was first to upload it", wanted.tool)),
+            Err(why) => {
+                if let NotSaved::Upload(error) = &why {
+                    self.note_outage(error);
+                }
+                say(&format!("{}: not uploaded: {why}", wanted.tool));
+            }
+        }
+    }
+
+    async fn try_store(&self, writer: &Writer, wanted: &Wanted, level: i32, stop: &CancellationToken) -> Result<(u64, Saved), NotSaved> {
+        let Wanted { tool, identity } = wanted;
+        // also a link to another tool, or to a link such as `latest`, is one to the folder with all tools
+        let has_path = has_inside(&tool.path, &installs(&tool.path), stop).await?;
+        let name: &ObjectName = if has_path { &identity.here } else { &identity.anywhere };
+        let packed = pack_whole(&tool.path, Whole { is_public: !identity.is_built }, level, stop).await?;
+        Ok((packed.stored.size, save(&self.storage, writer, name, &packed, stop).await?))
+    }
+
+    fn note_outage(&self, error: &StorageError) {
+        if error.is_outage() {
+            self.job.mark_storage_down();
+        }
+    }
+}
+
+fn open(env: &Env) -> Option<Cache> {
+    if env.get("TT_CACHE_OFF") == Some("1") {
+        return None;
+    }
+    let job = Job::open(env)?;
+    match remote::open(env, &job) {
+        Ok((storage, writer)) => Some(Cache { storage, writer, job }),
+        Err(why) => {
+            say(&format!("no shared cache: {why}"));
+            None
+        }
+    }
+}
+
+/// An install runs code from the packages, which gets no key to the storage.
+fn mise() -> Command {
+    let mut mise = Command::new("mise");
+    for (name, _) in std::env::vars_os() {
+        if name.to_str().is_some_and(|name| name.starts_with("TT_CACHE_STORAGE_")) {
+            mise.env_remove(name);
+        }
+    }
+    mise.kill_on_drop(true);
+    mise
+}
+
+async fn output(command: &mut Command) -> Option<String> {
+    let output = command.stdin(Stdio::null()).stderr(Stdio::null()).output().await.ok()?;
+    output.status.success().then(|| String::from_utf8(output.stdout).ok())?
+}
+
+async fn listed() -> Option<Vec<Tool>> {
+    Tool::all(&output(mise().args(["ls", "--current", "--json"])).await?)
+}
+
+async fn machine(env: &Env) -> Machine {
+    let settings = output(mise().args(["settings", "--json"])).await.and_then(|text| serde_json::from_str(&text).ok());
+    let system = rustix::system::uname();
+    Machine {
+        system: system.sysname().to_string_lossy().to_lowercase(),
+        processor: system.machine().to_string_lossy().into_owned(),
+        is_musl: fs::read_dir("/lib").is_ok_and(|lib| lib.flatten().any(|file| file.file_name().to_string_lossy().starts_with("ld-musl-"))),
+        distribution: distribution(&fs::read_to_string("/etc/os-release").unwrap_or_default()),
+        home: env.path("HOME").unwrap_or_default(),
+        settings: settings.unwrap_or_default(),
+        vars: std::env::vars_os().filter_map(|(name, value)| Some((name.into_string().ok()?, value.into_string().ok()?))).collect(),
+    }
+}
+
+/// `ubuntu 24.04`, from the text of `/etc/os-release`.
+fn distribution(text: &str) -> Option<String> {
+    let value = |name: &str| text.lines().find_map(|line| Some(line.strip_prefix(name)?.strip_prefix('=')?.trim_matches('"')));
+    Some(format!("{} {}", value("ID")?, value("VERSION_ID")?))
+}
+
+/// Like mise's own GitHub Action: with a lockfile, only what it has is installed.
+fn has_lockfile() -> bool {
+    std::env::current_dir().is_ok_and(|dir| dir.ancestors().any(|dir| dir.join("mise.lock").is_file()))
+}
+
+/// Whether this computer has the libraries of the programs in `bin`.
+async fn can_start(tool: &Path) -> bool {
+    let programs = fs::read_dir(tool.join("bin")).into_iter().flatten().flatten().map(|file| file.path()).filter(|file| is_program(file));
+    let checks = programs.map(async |program| {
+        let output = Command::new("ldd").arg(&program).stdin(Stdio::null()).output().await;
+        output.is_ok_and(|output| {
+            let text = [output.stdout, output.stderr].concat();
+            let text = String::from_utf8_lossy(&text);
+            !text.contains("not found")
+                && (output.status.success() || text.contains("not a dynamic executable") || text.contains("statically linked"))
+        })
+    });
+    join_all(checks).await.into_iter().all(|can_start| can_start)
+}
+
+fn is_program(file: &Path) -> bool {
+    let mut start = [0; 4];
+    let is_elf = File::open(file).and_then(|mut file| file.read_exact(&mut start)).is_ok() && start == *b"\x7fELF";
+    is_elf && fs::metadata(file).is_ok_and(|metadata| metadata.permissions().mode() & 0o111 != 0)
+}
+
+/// The folder with all tools: `…/installs` for `…/installs/node/24.12.0`.
+fn installs(tool: &Path) -> String {
+    let parent: PathBuf = tool.ancestors().nth(2).unwrap_or(tool).into();
+    parent.to_string_lossy().into_owned()
+}
+
+fn stop_in(seconds: u64) -> (CancellationToken, DropGuard) {
+    let stop = CancellationToken::new();
+    let told = stop.clone();
+    tokio::spawn(async move {
+        tokio::select! {
+            () = sleep(Duration::from_secs(seconds)) => told.cancel(),
+            () = told.cancelled() => {}
+        }
+    });
+    (stop.clone(), stop.drop_guard())
+}
+
+fn megabytes(bytes: u64) -> String {
+    format!("{:.1} MB", bytes as f64 / 1e6)
+}
+
+fn say(text: &str) {
+    eprintln!("tt-cache mise: {text}");
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_distribution() {
+        assert_eq!(distribution("NAME=\"Ubuntu\"\nVERSION_ID=\"24.04\"\nID=ubuntu\nID_LIKE=debian\n").as_deref(), Some("ubuntu 24.04"));
+        assert_eq!(distribution("ID=arch\n"), None);
+    }
+}

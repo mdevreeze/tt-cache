@@ -8,6 +8,7 @@ Every script is **fail-soft**: unreachable storage, missing/expired/read-only SA
 | Turbo remote cache | the cache service, `tt-cache service start\|stop` (Rust, [crates/](../crates/)): a process of its own on a random loopback port | `turbo/<hash>` |
 | Rust compiles | sccache through the cache service, `tt-cache sccache start\|stop` (sccache pinned **0.21.0**; `install-sccache.sh` = sha256-verified download) | `sccache/` |
 | pnpm / uv / nuget stores | `tt-cache store restore\|save\|bench <tool> <lockfile...>` (Rust, [crates/](../crates/)) | `<tool>/<key>.tar.zst` |
+| tools installed by mise | [`tt-cache mise install`](#tools-of-mise-tt-cache-mise-install) (Rust, [crates/](../crates/)) | `mise/<key>.tar.zst` |
 | .NET compile outputs (solution mode, per project/TFM) | reads through the cache service, `tt-cache dotnet save` (CI writer upload); MSBuild side: `crates/tt-cache-dotnet` + `tt-dotnet/TtCompileCache.cs` | `dotnet/<key>.zip` |
 
 The lifecycle rule (`infra/azure/setup.sh`) matches `prefixMatch: cache/`, i.e. every blob in the container: all prefixes above expire
@@ -173,6 +174,55 @@ $service service stop
   pnpm restore 1.7 s + install 0.08 s vs fresh 0.8 s; uv 1.5 s + 0.45 s vs 0.67 s; nuget 0.44 s + 1.1 s vs 1.4 s. **For this fixture the store
   caches do not beat a fresh install**; they pay off only for big or slow-registry dependency sets. Decide per repo with `bench`.
 - Timings: `.tt-cache/timings/<tool>.json` (`download_ms`, `extract_ms`, `bytes`, `hit`, `status`), `<tool>.save.json`.
+
+## Tools of mise: `tt-cache mise install`
+
+Does what [`mise install`](https://mise.jdx.dev) does, but takes each tool from the shared cache when it has it. mise then only makes its links and shims.
+The tools go to the usual folders of mise, so everything after it works as before.
+
+```sh
+mise lock                  # once, and after each change of mise.toml; commit mise.lock
+tt-cache mise install      # instead of `mise install`
+```
+
+In GitHub Actions, where the job on `main` fills the cache:
+
+```yaml
+- uses: jdx/mise-action@v5
+  with: { install: false, cache: false }
+- uses: mdevreeze/tt-cache@main          # without `run`, it only installs tt-cache
+- run: tt-cache mise install
+  env:
+    TT_CACHE_WRITE: 1                    # counts in trusted runs only
+    TT_CACHE_STORAGE_URL: ${{ vars.TT_CACHE_STORAGE_URL }}
+    TT_CACHE_STORAGE_KEY_ID: ${{ secrets.TT_CACHE_STORAGE_KEY_ID }}
+    TT_CACHE_STORAGE_KEY_SECRET: ${{ secrets.TT_CACHE_STORAGE_KEY_SECRET }}
+```
+
+- **Most is saved on tools that mise compiles**, such as `cargo:` tools without a ready-made download, `go:` tools and Ruby. For a download the gain is
+  small, but a tool from the cache needs no request to GitHub, which limits them.
+- **Every tool is an entry of its own.** Its key is its entry in `mise.lock` for this platform, its options in `mise.toml`, the settings of mise for its backend,
+  and for a tool that is compiled also the Linux distribution and the compiler flags. A new version of one tool leaves the others in the cache.
+- **`mise.lock` decides.** When there is one, mise runs with `--locked`, as mise's own GitHub Action does. A tool without an entry is not cached.
+- **Trusted CI uploads** (`TT_CACHE_WRITE=1` and the write key) what mise installed in that very run, after mise has checked the download. The install gets no key to the storage.
+- **The folder of mise** counts only for a tool that has its own path in it, such as an `npm:` tool. Such an entry works only where the folder has the same path as in CI.
+
+The log says why a tool is not cached. These never are:
+
+| Tool | Why |
+| --- | --- |
+| `pipx:`, `core:rust`, `core:dotnet` | they have links to, or are in, folders outside their own |
+| `asdf:` and `vfox:` plugins, `cargo:` from Git | what they install can change without a new version |
+| `npm:` without `node` in `mise.toml`, `gem:` without `ruby` | the version of that tool counts too |
+| a tool with `postinstall`, or a template in its options | it can depend on anything |
+| Node, Python, Ruby or Go with a `~/.default-…` file of packages | the packages would go to everybody |
+| a download without a checksum in `mise.lock` | nothing shows what it is |
+
+- A restored program that misses a library on this computer (`ldd`) is removed, and mise installs the tool.
+- A tool from a private repository goes to the shared cache as well: everybody who can read the cache can then read the tool.
+- mise trusts a tool that is already there. To compare its files with `mise.lock`, use mise's own
+  [`verify_installs`](https://mise.jdx.dev/dev-tools/verify-tools.html): it also checks the tools that come from here.
+- `TT_CACHE_RESTORE_BUDGET` (30) and `TT_CACHE_SAVE_BUDGET` (120) are the seconds for all downloads and all uploads. `TT_CACHE_OFF=1` turns the cache off.
 
 ## Docker image layers (prefix `buildkit/`)
 

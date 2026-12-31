@@ -2,10 +2,25 @@
 
 One entry per decision, newest first. Each entry says what was decided, why, and what it changes. Superseded entries stay, marked as such.
 
+## 2026-12-31 · The tools that mise installs come from the shared cache
+
+Michael asked for the caching of mise as the next step. This was read as: the tools that mise installs, not the results of mise's tasks, for which mise has a remote cache protocol of its own.
+On 4 CPUs, with a stand-in for the storage on the same machine: `just`, compiled by the `cargo:` backend, 59.2 s with mise and 0.1 s from the cache; Node and ripgrep, which are
+downloads, 1.7 to 3.4 s and 0.6 s.
+
+- **A command, `tt-cache mise install`**, in place of `mise install`. mise takes a tool as installed when its folder is there, and makes its links and shims itself.
+- **An entry for each tool, not one for the whole folder.** A new version of one tool leaves the others, and repositories share them.
+- **`mise.lock` is the source of the key.** Without an entry, nobody knows before the install what a tool will be. A backend whose installs reach outside their folder, or change without a
+  new version, is never cached: a list says which are known.
+- **In the folders of mise itself**, not in a store of the job as for pnpm: other steps and shells must find the tools. So only what mise installed in that run is uploaded.
+- **A tool with its own path in it** has a second name with that path. So it is found only where it works.
+
+Not done: `tt-cache run` does not call it, because the tools must be there for more than the build.
+
 ## 2026-12-31 · mise installs tt-cache, not a script of our own
 
-Michael found an install script not ideal, and chose mise first from the alternatives, also because tt-cache may later help with caching what mise installs. That part is
-not built.
+Michael found an install script not ideal, and chose mise first from the alternatives, also because tt-cache may later help with caching what mise installs
+(see above).
 
 - **`mise use -g github:mdevreeze/tt-cache`** installs a release straight from GitHub. mise checks its SHA-256, puts it in the PATH, updates it, and can pin it in a repository's
   `mise.toml`. `install.sh` is gone. Who has no mise unpacks the archive.
