@@ -201,7 +201,7 @@ $service service stop
 ## Tools of mise
 
 With a `mise.lock` next to the `mise.toml` in the root of the repository, `tt-cache run` and `tt-cache verify` install the tools of that `mise.toml` that are missing, and build with
-them and the rest of what `mise env` sets. The tools go to the usual folders of [mise](https://mise.jdx.dev).
+them. The tools go to the usual folders of [mise](https://mise.jdx.dev). The run also has what `[env]` in `mise.toml` sets, but a task sees only the variables that it always sees.
 
 - **Tools that mise compiles come from the shared cache** when it has them. mise installs the rest: a tool that it only downloads is there about as fast without a cache.
 - **The GitHub Action** installs mise first when it is not there. The write key of the action also uploads compiled tools. Later steps find the tools through mise's shims.
