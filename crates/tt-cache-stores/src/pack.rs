@@ -19,7 +19,7 @@ use crate::private::{has_private_key, is_private_name};
 /// Writes the parts of `store` that others can use to the new file `archive`. `None` when there are none.
 pub(crate) fn write(store: &Path, tool: PackageTool, archive: &Path, level: i32, stop: &CancellationToken) -> io::Result<Option<Stored>> {
     archive_of(archive, level, |encoder| {
-        let mut packer = Packer { tar: Builder::new(encoder), stop, files: 0, whole: None };
+        let mut packer = Packer { tar: Builder::new(encoder), stop, files: 0, all: false };
         for (name, metadata) in children(store, false)? {
             if belongs_to_store(tool, &name) {
                 packer.add(&store.join(&name), Path::new(&name), &metadata)?;
@@ -30,21 +30,14 @@ pub(crate) fn write(store: &Path, tool: PackageTool, archive: &Path, level: i32,
 }
 
 /// Writes all of the folder `dir` to the new file `archive`. An error when a part of it may not go in.
-pub(crate) fn write_whole(dir: &Path, whole: &Whole, archive: &Path, level: i32, stop: &CancellationToken) -> io::Result<Option<Stored>> {
+pub(crate) fn write_whole(dir: &Path, archive: &Path, level: i32, stop: &CancellationToken) -> io::Result<Option<Stored>> {
     archive_of(archive, level, |encoder| {
-        let mut packer = Packer { tar: Builder::new(encoder), stop, files: 0, whole: Some(whole) };
+        let mut packer = Packer { tar: Builder::new(encoder), stop, files: 0, all: true };
         for (name, metadata) in children(dir, true)? {
             packer.add(&dir.join(&name), Path::new(&name), &metadata)?;
         }
         Ok(packer)
     })
-}
-
-/// A folder that is useless when something is left out.
-#[derive(Clone, Copy, Debug)]
-pub struct Whole {
-    /// All of it is from a public download, so what looks private is not: Node brings an `.npmrc`, and Go keys for its tests.
-    pub is_public: bool,
 }
 
 type Encoder = zstd::Encoder<'static, Hashing<BufWriter<File>>>;
@@ -114,8 +107,8 @@ struct Packer<'a, W: Write> {
     tar: Builder<W>,
     stop: &'a CancellationToken,
     files: u64,
-    /// `None` leaves out what may not go in.
-    whole: Option<&'a Whole>,
+    /// What may not go in is an error, and not left out.
+    all: bool,
 }
 
 impl<W: Write> Packer<'_, W> {
@@ -124,8 +117,7 @@ impl<W: Write> Packer<'_, W> {
             return Err(io::Error::other("stopped"));
         }
         let own_name = name.file_name().and_then(OsStr::to_str).unwrap_or_default();
-        let is_public = self.whole.is_some_and(|whole| whole.is_public);
-        if !is_public && is_private_name(own_name) {
+        if is_private_name(own_name) {
             return self.leave_out(name, "looks private");
         }
         let kind = metadata.file_type();
@@ -136,7 +128,7 @@ impl<W: Write> Packer<'_, W> {
         if kind.is_dir() {
             header.set_entry_type(EntryType::Directory);
             self.tar.append_data(&mut header, name, io::empty())?;
-            for (child, metadata) in children(from, self.whole.is_some())? {
+            for (child, metadata) in children(from, self.all)? {
                 self.add(&from.join(&child), &name.join(&child), &metadata)?;
             }
         } else if kind.is_symlink() {
@@ -148,7 +140,7 @@ impl<W: Write> Packer<'_, W> {
             self.tar.append_link(&mut header, name, target)?;
             self.files += 1;
         } else if kind.is_file() {
-            if !is_public && has_private_key(from, own_name) {
+            if has_private_key(from, own_name) {
                 return self.leave_out(name, "has a private key");
             }
             header.set_size(metadata.len());
@@ -162,7 +154,7 @@ impl<W: Write> Packer<'_, W> {
     }
 
     fn leave_out(&self, name: &Path, why: &str) -> io::Result<()> {
-        if self.whole.is_some() { Err(io::Error::other(format!("{} {why}", name.display()))) } else { Ok(()) }
+        if self.all { Err(io::Error::other(format!("{} {why}", name.display()))) } else { Ok(()) }
     }
 }
 

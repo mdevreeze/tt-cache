@@ -7,7 +7,7 @@ use tempfile::TempDir;
 use tokio_util::sync::CancellationToken;
 use tt_cache_model::{Digest, ObjectName, PackageTool, StoreKey};
 use tt_cache_storage::{CiRun, Credential, Sas, Storage, Stored, Writer};
-use tt_cache_stores::{NotRestored, NotSaved, Saved, UnpackError, Whole, has_inside, pack, pack_whole, restore, save};
+use tt_cache_stores::{NotRestored, NotSaved, Saved, UnpackError, has_inside, pack, pack_whole, restore, save};
 
 fn writer() -> Writer {
     let ci = CiRun { azure_pipelines: Some("True".into()), ..CiRun::default() };
@@ -97,20 +97,20 @@ async fn only_packages_are_archived() {
 #[tokio::test]
 async fn a_whole_folder_is_archived_whole_or_not_at_all() {
     let stop = CancellationToken::new();
-    let result = async |file: &str, target: Option<&str>, is_public| {
+    let result = async |file: &str, target: Option<&str>| {
         let dir = TempDir::new().unwrap();
         write(dir.path(), &[("bin/tool", "1")]);
         match target {
             Some(target) => symlink(target, dir.path().join(file)).unwrap(),
             None => write(dir.path(), &[(file, "-----BEGIN PRIVATE KEY-----")]),
         }
-        pack_whole(dir.path(), Whole { is_public }, 3, &stop).await.map(|_| ()).map_err(|why| why.to_string())
+        pack_whole(dir.path(), 3, &stop).await.map(|_| ()).map_err(|why| why.to_string())
     };
-    for (file, target, is_public) in [("lib/.npmrc", None, true), ("a.pem", None, true), ("link", Some("bin/tool"), false), ("readme", None, false)] {
-        assert_eq!(result(file, target, is_public).await, Ok(()), "{file}");
+    for (file, target) in [("link", Some("bin/tool")), ("readme", None)] {
+        assert_eq!(result(file, target).await, Ok(()), "{file}");
     }
-    for (file, target, is_public) in [("lib/.npmrc", None, false), ("a.pem", None, false), ("link", Some("/usr/bin/python3"), true)] {
-        assert!(result(file, target, is_public).await.unwrap_err().contains(file), "{file}");
+    for (file, target) in [("lib/.npmrc", None), ("a.pem", None), ("link", Some("/usr/bin/python3"))] {
+        assert!(result(file, target).await.unwrap_err().contains(file), "{file}");
     }
 }
 

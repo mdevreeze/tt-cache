@@ -177,7 +177,8 @@ $service service stop
 
 ## Tools of mise: `tt-cache mise install`
 
-Does what [`mise install`](https://mise.jdx.dev) does, but takes each tool from the shared cache when it has it. mise then only makes its links and shims.
+Does what [`mise install`](https://mise.jdx.dev) does, but takes the tools that mise compiles from the shared cache when it has them. mise installs the rest: a
+tool that it only downloads is there about as fast without a cache.
 The tools go to the usual folders of mise, so everything after it works as before.
 
 ```sh
@@ -199,24 +200,23 @@ In GitHub Actions, where the job on `main` fills the cache:
     TT_CACHE_STORAGE_KEY_SECRET: ${{ secrets.TT_CACHE_STORAGE_KEY_SECRET }}
 ```
 
-- **Most is saved on tools that mise compiles**, such as `cargo:` tools without a ready-made download, `go:` tools and Ruby. For a download the gain is
-  small, but a tool from the cache needs no request to GitHub, which limits them.
+- **What is cached:** `cargo:` and `go:` tools, `gem:` tools, and Ruby when mise has no compiled one for the platform.
+- **Not compiling is better still.** With `cargo.binstall_native = true` under `[settings]` in `mise.toml`, mise downloads a `cargo:` tool when its authors publish it compiled, and compiles
+  it only when they do not. The cache takes both.
 - **Every tool is an entry of its own.** Its key is its entry in `mise.lock` for this platform, its options in `mise.toml`, the settings of mise for its backend,
-  and for a tool that is compiled also the Linux distribution and the compiler flags. A new version of one tool leaves the others in the cache.
+  the Linux distribution and the compiler flags. A new version of one tool leaves the others in the cache.
 - **`mise.lock` decides.** When there is one, mise runs with `--locked`, as mise's own GitHub Action does. A tool without an entry is not cached.
-- **Trusted CI uploads** (`TT_CACHE_WRITE=1` and the write key) what mise installed in that very run, after mise has checked the download. The install gets no key to the storage.
-- **The folder of mise** counts only for a tool that has its own path in it, such as an `npm:` tool. Such an entry works only where the folder has the same path as in CI.
+- **Trusted CI uploads** (`TT_CACHE_WRITE=1` and the write key) what mise installed in that very run. The install gets no key to the storage.
+- **The folder of mise** counts only for a tool that has its own path in it, such as Ruby. Such an entry works only where the folder has the same path as in CI.
 
-The log says why a tool is not cached. These never are:
+The log says why a tool that is not a download is not cached. These never are:
 
 | Tool | Why |
 | --- | --- |
-| `pipx:`, `core:rust`, `core:dotnet` | they have links to, or are in, folders outside their own |
 | `asdf:` and `vfox:` plugins, `cargo:` from Git | what they install can change without a new version |
-| `npm:` without `node` in `mise.toml`, `gem:` without `ruby` | the version of that tool counts too |
+| `gem:` without `ruby` in `mise.toml` | the version of Ruby counts too |
 | a tool with `postinstall`, or a template in its options | it can depend on anything |
-| Node, Python, Ruby or Go with a `~/.default-…` file of packages | the packages would go to everybody |
-| a download without a checksum in `mise.lock` | nothing shows what it is |
+| Ruby with a `~/.default-gems` | the gems in it would go to everybody |
 
 - A restored program that misses a library on this computer (`ldd`) is removed, and mise installs the tool.
 - A tool from a private repository goes to the shared cache as well: everybody who can read the cache can then read the tool.

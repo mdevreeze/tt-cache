@@ -199,7 +199,6 @@ Measured in December 2026. Compare numbers within a row only: machines and versi
 | pnpm install on GitHub runners, fresh and from a restored store | 1.5 s | 3.4 s |
 | uv install on GitHub runners, fresh and from a restored store | 0.8 s | 4.4 s |
 | `mise install` of `just` 1.45.0, compiled, and `tt-cache mise install` with it in the cache, storage on the same machine (one run) | 59.2 s | 0.1 s |
-| `mise install` of Node 24 and ripgrep, and the same from the cache, storage on the same machine (three runs) | 1.7 to 3.4 s | 0.6 s |
 
 An edit to a public API recompiles every dependent project. On OrchardCore the cache was then no faster than a plain build.
 
