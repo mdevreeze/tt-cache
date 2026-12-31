@@ -342,6 +342,11 @@ sstart "$KEY"="$RW" "$READ_KEY"=; check "RW credential only, not writing: no ser
 sstart -u TF_BUILD TT_CACHE_WRITE=1 "$KEY"="$RW"
 check "RW+flag outside CI: read-only, and says why" bash -c 'grep -q "TURBO_CACHE=remote:r,local:rw" <<<"$1" && grep -q "trusted CI" <<<"$1"' _ "$out"; svc stop >/dev/null
 sstart TT_CACHE_WRITE=1 SYSTEM_PULLREQUEST_ISFORK=True "$KEY"="$RW"; check "RW+flag on a fork pull request: read-only" grep -q 'TURBO_CACHE=remote:r,local:rw' <<<"$out"; svc stop >/dev/null
+on_github=(-u TF_BUILD GITHUB_ACTIONS=true GITHUB_EVENT_NAME=push GITHUB_REF_TYPE=branch TT_CACHE_WRITE=protected "$KEY=$RW")
+sstart "${on_github[@]}" GITHUB_REF_PROTECTED=false
+check "only protected branches write, on another one: read-only, and says why" bash -c 'grep -q "TURBO_CACHE=remote:r,local:rw" <<<"$1" && grep -q "protected branch" <<<"$1"' _ "$out"
+code=$(rq "$miss" -X PUT --data-binary hello); check "  an upload is refused (http $code)" test "$code" = 403; svc stop >/dev/null
+sstart "${on_github[@]}" GITHUB_REF_PROTECTED=true; check "  on a protected one: a writer" grep -q 'TURBO_CACHE=remote:rw,local:rw' <<<"$out"; svc stop >/dev/null
 # writing
 sstart TT_CACHE_WRITE=1 "$KEY"="$RW"; check "trusted CI with RW: a writer" grep -q 'TURBO_CACHE=remote:rw,local:rw' <<<"$out"
 code=$(rq "$miss" -X PUT --data-binary hello); check "  uploads (http $code)" test "$code" = 200; check "  blob landed in storage" stat_has "turbo/$miss"

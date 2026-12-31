@@ -5,14 +5,14 @@ use std::sync::Arc;
 use reqwest::{Client, Method};
 use tempfile::TempDir;
 use tokio::net::TcpListener;
-use tt_cache_model::{Digest, ObjectName, Secret};
+use tt_cache_model::{Digest, ObjectName, Secret, WritesFrom};
 use tt_cache_service::{Settings, Shared, serve};
 use tt_cache_storage::{CiRun, Credential, Sas, Storage, Stored, Writer};
 
 #[tokio::test]
 async fn build_processes_read_and_never_write() {
     let ci = CiRun { azure_pipelines: Some("True".into()), ..CiRun::default() };
-    let writer = Writer::for_trusted_ci(true, &ci, &Credential::Sas(Sas::parse("sp=racwl&sig=x").unwrap())).unwrap();
+    let writer = Writer::for_trusted_ci(Some(WritesFrom::AnyBranch), &ci, &Credential::Sas(Sas::parse("sp=racwl&sig=x").unwrap())).unwrap();
     let (key, storage, dir) = (Digest::from_bytes([0xab; 32]), Storage::in_memory(), TempDir::new().unwrap());
     let file = dir.path().join("entry");
     std::fs::write(&file, "entry").unwrap();

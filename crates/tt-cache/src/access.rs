@@ -3,6 +3,7 @@
 use std::fs;
 
 use time::OffsetDateTime;
+use tt_cache_model::WritesFrom;
 use tt_cache_storage::{CiRun, Credential, NotAWriter, Target, Writer};
 
 use crate::{env::Env, storage_settings::StorageSettings};
@@ -26,10 +27,11 @@ pub fn for_one_command(env: &Env, now: OffsetDateTime) -> Result<(Target, Creden
     if credential.expired(now) {
         return Err(EXPIRED.to_owned());
     }
-    let writer = Writer::for_trusted_ci(env.get("TT_CACHE_WRITE") == Some("1"), &ci_run(env), &credential).map_err(|why| match why {
-        NotAWriter::NotAsked => "TT_CACHE_WRITE is not 1".to_owned(),
-        NotAWriter::NotTrusted => format!("TT_CACHE_WRITE=1 ignored: {why}"),
+    let setting = env.get("TT_CACHE_WRITE").unwrap_or_default();
+    let writer = Writer::for_trusted_ci(WritesFrom::parse(Some(setting)), &ci_run(env), &credential).map_err(|why| match why {
+        NotAWriter::NotAsked => "TT_CACHE_WRITE is not 1 or protected".to_owned(),
         NotAWriter::ReadOnlyCredential => "the storage key is read-only".to_owned(),
+        NotAWriter::NotTrusted | NotAWriter::NotProtected => format!("TT_CACHE_WRITE={setting} ignored: {why}"),
     });
     Ok((target, credential, writer))
 }
@@ -38,10 +40,11 @@ pub fn for_one_command(env: &Env, now: OffsetDateTime) -> Result<(Target, Creden
 pub fn decide(env: &Env, now: OffsetDateTime) -> Result<Access, String> {
     let StorageSettings { target, key, read_key } = StorageSettings::read(env)?;
     let mut credential = key.ok_or(NO_KEY)?;
-    let (writer, note) = match Writer::for_trusted_ci(env.get("TT_CACHE_WRITE") == Some("1"), &ci_run(env), &credential) {
+    let setting = env.get("TT_CACHE_WRITE").unwrap_or_default();
+    let (writer, note) = match Writer::for_trusted_ci(WritesFrom::parse(Some(setting)), &ci_run(env), &credential) {
         Ok(writer) => (Some(writer), None),
         Err(NotAWriter::NotAsked) => (None, None),
-        Err(why) => (None, Some(format!("TT_CACHE_WRITE=1 ignored: {why}"))),
+        Err(why) => (None, Some(format!("TT_CACHE_WRITE={setting} ignored: {why}"))),
     };
     // a service that does not write never holds a key that could
     if writer.is_none() && credential.can_write() {
@@ -63,6 +66,8 @@ fn ci_run(env: &Env) -> CiRun {
         azure_is_fork: env.owned("SYSTEM_PULLREQUEST_ISFORK"),
         github_actions: env.owned("GITHUB_ACTIONS"),
         github_event_name: env.owned("GITHUB_EVENT_NAME"),
+        github_ref_type: env.owned("GITHUB_REF_TYPE"),
+        github_ref_protected: env.owned("GITHUB_REF_PROTECTED"),
         github_event: env.path("GITHUB_EVENT_PATH").and_then(|file| fs::read_to_string(file).ok()),
     }
 }
@@ -108,6 +113,17 @@ mod tests {
             assert!(access.writer.is_none() && !access.credential.can_write());
         }
         assert!(run(&[AZURE, WRITES, READS, ASKED]).unwrap().note.unwrap().contains("trusted CI"));
+    }
+
+    #[test]
+    fn a_branch_without_protection_reads_when_only_protected_ones_write() {
+        let github = |protected| [("GITHUB_ACTIONS", "true"), ("GITHUB_EVENT_NAME", "push"), ("GITHUB_REF_TYPE", "branch"), ("GITHUB_REF_PROTECTED", protected)];
+        let only_protected = [R2, KEY[0], KEY[1], READ_KEY[0], READ_KEY[1], ("TT_CACHE_WRITE", "protected")];
+        assert!(run(&[&only_protected[..], &github("true")].concat()).unwrap().writer.is_some());
+        let access = run(&[&only_protected[..], &github("false")].concat()).unwrap();
+        assert!(access.writer.is_none() && !access.credential.can_write());
+        let note = access.note.unwrap();
+        assert!(note.contains("TT_CACHE_WRITE=protected ignored") && note.contains("protected branch"), "{note}");
     }
 
     #[test]

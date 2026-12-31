@@ -1848,6 +1848,7 @@ dependencies = [
  "tempfile",
  "tokio",
  "toml",
+ "tt-cache-model",
  "tt-cache-run",
  "tt-cache-stage",
 ]

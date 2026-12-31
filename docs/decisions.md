@@ -15,6 +15,19 @@ got the wrong output. The comparison with mise, which checks this, brought it up
 - **New files do not count**: tasks write some, and Git does not know whose they are.
 - **It is a refusal like any other**: the task and what needs it run again uncached. But it is not remembered, because it says nothing about these inputs.
 
+## 2026-12-31 · A setting that lets only protected branches write
+
+Michael chose this after a comparison with mise, whose task cache only takes results from protected branches. In tt-cache every branch of the repository could write, if its CI
+had the write key.
+
+- **`TT_CACHE_WRITE=protected`**, a value of the setting that was there and not a new one: a typing error, or an older tt-cache, then writes nothing. In the GitHub Action
+  it is `write: protected`.
+- **Not the default.** Pull requests that leave their results for the merge are worth much in a repository where everyone who can push is trusted, as in this one.
+- **On GitHub only a push, a schedule or a manual run counts.** `workflow_run` and `issue_comment` also run on the default branch, but often build the code of a pull request.
+- **Never on Azure Pipelines**, which does not tell a job whether its branch is protected.
+- **It is no security boundary**: a branch can change its own workflow. The [README](../tt-cache/README.md#only-protected-branches-write) says how to keep the write key from
+  other branches.
+
 ## 2026-12-31 · mise installs what it only downloads
 
 Michael chose to reuse what mise does for these tools, after a comparison with mise's own code. `tt-cache mise install` now caches only what mise compiles: `cargo:`, `go:`,

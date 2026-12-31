@@ -8,7 +8,7 @@ use std::{
 use reqwest::{Client, Method, StatusCode};
 use tempfile::TempDir;
 use tokio::{net::TcpListener, sync::oneshot, task::JoinHandle};
-use tt_cache_model::{Digest, ObjectName, Secret, TurboHash};
+use tt_cache_model::{Digest, ObjectName, Secret, TurboHash, WritesFrom};
 use tt_cache_service::{Counts, Event, Settings, Shared, serve};
 use tt_cache_storage::{CiRun, Credential, Limits, Sas, Storage, Stored, Target, Writer};
 
@@ -26,7 +26,7 @@ struct Service {
 
 fn writer() -> Writer {
     let ci = CiRun { azure_pipelines: Some("True".into()), ..CiRun::default() };
-    Writer::for_trusted_ci(true, &ci, &Credential::Sas(Sas::parse("sp=racwl&sig=x").unwrap())).unwrap()
+    Writer::for_trusted_ci(Some(WritesFrom::AnyBranch), &ci, &Credential::Sas(Sas::parse("sp=racwl&sig=x").unwrap())).unwrap()
 }
 
 impl Service {

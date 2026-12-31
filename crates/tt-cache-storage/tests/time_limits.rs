@@ -6,7 +6,7 @@ use tokio::{
     io::{AsyncReadExt, AsyncWriteExt},
     net::{TcpListener, TcpStream},
 };
-use tt_cache_model::{ObjectName, TurboHash};
+use tt_cache_model::{ObjectName, TurboHash, WritesFrom};
 use tt_cache_storage::{CiRun, Credential, Limits, Sas, Storage, StorageError, Stored, Target, Writer};
 
 const IDLE: Duration = Duration::from_millis(400);
@@ -22,7 +22,7 @@ async fn storage<F: Future<Output = ()> + Send>(serve: impl FnOnce(TcpStream) ->
 
 async fn put(storage: &Storage, size: usize) -> Result<(), StorageError> {
     let ci = CiRun { azure_pipelines: Some("True".into()), ..CiRun::default() };
-    let writer = Writer::for_trusted_ci(true, &ci, &Credential::Sas(Sas::parse("sp=racwl&sig=x").unwrap())).unwrap();
+    let writer = Writer::for_trusted_ci(Some(WritesFrom::AnyBranch), &ci, &Credential::Sas(Sas::parse("sp=racwl&sig=x").unwrap())).unwrap();
     let file = std::env::temp_dir().join(format!("tt-cache-time-limits-{}-{size}", std::process::id()));
     std::fs::write(&file, vec![7; size]).unwrap();
     let name = ObjectName::turbo(&TurboHash::parse("ab").unwrap());

@@ -36,8 +36,8 @@ fn mode(mode: &str, checkout: &Value, builds_nothing: bool) -> String {
         _ if mode.contains("remote:rw") => "enabled",
         (true, false) => "DISABLED (checkout not clean)",
         (true, true) if builds_nothing => "off (nothing to write)",
-        (true, true) => "off (not a writer: untrusted run, read-only key or no remote)",
-        (false, _) => "off (TT_CACHE_WRITE!=1)",
+        (true, true) => "off (not a writer: untrusted run, branch not protected, read-only key or no remote)",
+        (false, _) => "off (TT_CACHE_WRITE not set)",
     };
     format!("CACHE WRITES {writes}, {reads}")
 }
@@ -86,7 +86,7 @@ mod tests {
                 "DISABLED (checkout not clean), remote reads on: checkout NOT clean (3 untracked/ignored file(s): a, b ...)",
             ),
             ("remote:r,local:rw", &clean, "not a writer"),
-            ("remote:r,local:rw", &json!({"clean": true}), "off (TT_CACHE_WRITE!=1), remote reads on"),
+            ("remote:r,local:rw", &json!({"clean": true}), "off (TT_CACHE_WRITE not set), remote reads on"),
             ("local:rw", &dirty, "remote reads OFF"),
         ] {
             let line = line_of(&[("cache-mode", mode)], checkout.clone());

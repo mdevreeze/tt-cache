@@ -33,6 +33,7 @@ pub use lockfile::from_registry;
 pub use manifest::{Manifest, Project};
 pub use nuget::checksum as nuget_checksum;
 pub use secrets::{has_secret, is_secret, why_not_public};
+use tt_cache_model::WritesFrom;
 use tt_cache_run::{Folder, Vars};
 pub use unread::{applies as leaves_out_unread, patterns as unread_patterns, state as unread_state};
 
@@ -118,7 +119,7 @@ impl Decisions {
     }
 
     fn is_writer(&self) -> bool {
-        self.vars.get("TT_CACHE_WRITE") == Some("1")
+        WritesFrom::parse(self.vars.get("TT_CACHE_WRITE")).is_some()
     }
 }
 
