@@ -832,7 +832,7 @@ job_with tools tools1b ci; check "  again: nothing to install" bash -c 'test "$2
 : > "$M/cargo.log"; job_with tools2 tools2 dev
 check "another computer: the compiled tool and the task are from the cache" bash -c 'test "$2" = 0 && grep -q "cargo:plain@1.0.0: from the cache" <<<"$1" && grep -Eq "HIT  js-a#build +remote" <<<"$1"' _ "$out" "$rc"; check "  nothing compiled" test ! -s "$M/cargo.log"
 job_with tools3 tools3 none TT_CACHE_MISE=0; check "TT_CACHE_MISE=0: mise is left alone" test ! -e "$M/none/data/installs" -a "$rc" = 0
-printf '[env]\nX = "1"\n' >> "$w/tools4/mise.toml"; unset TF_BUILD; job_with tools4 tools4 stranger MISE_TRUSTED_CONFIG_PATHS= CI=; export TF_BUILD=True # mise trusts every folder in CI, and an empty TF_BUILD is CI for it
+printf '[env]\nX = "1"\n' >> "$w/tools4/mise.toml"; job_with tools4 tools4 stranger MISE_TRUSTED_CONFIG_PATHS= MISE_PARANOID=1 # else mise trusts every folder in CI
 check "a folder that mise does not trust: says so, and goes on" bash -c 'test "$2" = 0 && grep -q "mise trust" <<<"$1"' _ "$out" "$rc"; [ "$rc" = 0 ] || echo "$out" | tail -40
 sed -i 's/^checksum = .*/checksum = "sha256:'"$(printf '0%.0s' $(seq 64))"'"/' "$w/tools5/mise.lock"; job_with tools5 tools5 broken
 check "a tool that cannot be installed: the run fails" bash -c 'test "$2" != 0 && grep -q "mise could not install the tools" <<<"$1"' _ "$out" "$rc"
