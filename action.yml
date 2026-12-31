@@ -22,6 +22,9 @@ inputs:
   key-token:
     description: The session token of a temporary AWS key
     default: ''
+  write:
+    description: Which runs may write with that key. `1` is every run but pull requests from forks, `protected` only those on a protected branch. The others read, with the read-only key
+    default: '1'
   read-key-id:
     description: The ID of the key that may only read, for runs that may not write
     default: ''
@@ -60,10 +63,11 @@ runs:
         TT_CACHE_STORAGE_KEY_ID: ${{ inputs.key-id }}
         TT_CACHE_STORAGE_KEY_SECRET: ${{ inputs.key-secret }}
         TT_CACHE_STORAGE_KEY_TOKEN: ${{ inputs.key-token }}
+        WRITE: ${{ inputs.write }}
         TT_CACHE_STORAGE_READ_KEY_ID: ${{ inputs.read-key-id }}
         TT_CACHE_STORAGE_READ_KEY_SECRET: ${{ inputs.read-key-secret }}
       run: |
-        if [ -n "$TT_CACHE_STORAGE_KEY_SECRET" ]; then export TT_CACHE_WRITE=1; fi
+        if [ -n "$TT_CACHE_STORAGE_KEY_SECRET" ]; then export TT_CACHE_WRITE=$WRITE; fi
         set -f
         # shellcheck disable=SC2086     # words
         tt-cache run $TASKS

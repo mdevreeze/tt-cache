@@ -6,7 +6,7 @@ use sha2::{Digest as _, Sha256};
 use tempfile::TempDir;
 use tokio_util::sync::CancellationToken;
 use tt_cache_layers::{NotRestored, NotSaved, Restored, Room, restore, save};
-use tt_cache_model::{Digest, LayersName, ObjectName};
+use tt_cache_model::{Digest, LayersName, ObjectName, WritesFrom};
 use tt_cache_storage::{CiRun, Credential, Sas, Storage, Stored, Writer};
 
 const ROOM: Room = Room { max_bytes: 1 << 20, reserve: 0 };
@@ -14,7 +14,7 @@ const MANIFEST: &str = "application/vnd.oci.image.manifest.v1+json";
 
 fn writer() -> Writer {
     let ci = CiRun { azure_pipelines: Some("True".into()), ..CiRun::default() };
-    Writer::for_trusted_ci(true, &ci, &Credential::Sas(Sas::parse("sp=racwl&sig=x").unwrap())).unwrap()
+    Writer::for_trusted_ci(Some(WritesFrom::AnyBranch), &ci, &Credential::Sas(Sas::parse("sp=racwl&sig=x").unwrap())).unwrap()
 }
 
 fn name(text: &str) -> LayersName {

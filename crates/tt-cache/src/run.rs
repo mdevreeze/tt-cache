@@ -20,7 +20,7 @@ use tokio::{
     time::timeout,
 };
 use tt_cache_generate::Generator;
-use tt_cache_model::{ObjectName, TurboHash};
+use tt_cache_model::{ObjectName, TurboHash, WritesFrom};
 use tt_cache_plan::Decisions;
 use tt_cache_run::{Folder, Turbo, Vars};
 use tt_cache_stage::{Checkout, Error};
@@ -186,7 +186,7 @@ impl Run<'_> {
         let generator = Generator { home: self.home, folder: self.folder, vars: &self.vars };
         generator.bring_up_to_date().await.map_err(|why| Failed(2, why))?;
         self.folder.prune_dotnet_entries();
-        if env.get("TT_CACHE_WRITE") != Some("1") {
+        if WritesFrom::parse(env.get("TT_CACHE_WRITE")).is_none() {
             self.start_service();
         }
         Ok(())
@@ -526,7 +526,7 @@ impl Run<'_> {
 
     /// Processes of their own, which end themselves in time.
     fn start_saves(&self) -> Vec<Child> {
-        if self.local_only || self.vars.get("TT_CACHE_WRITE") != Some("1") {
+        if self.local_only || WritesFrom::parse(self.vars.get("TT_CACHE_WRITE")).is_none() {
             return Vec::new();
         }
         let (Ok(program), state) = (std::env::current_exe(), self.folder.state()) else {

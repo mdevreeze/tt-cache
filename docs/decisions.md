@@ -2,6 +2,19 @@
 
 One entry per decision, newest first. Each entry says what was decided, why, and what it changes. Superseded entries stay, marked as such.
 
+## 2026-12-31 · A setting that lets only protected branches write
+
+Michael chose this after a comparison with mise, whose task cache only takes results from protected branches. In tt-cache every branch of the repository could write, if its CI
+had the write key.
+
+- **`TT_CACHE_WRITE=protected`**, a value of the setting that was there and not a new one: a typing error, or an older tt-cache, then writes nothing. In the GitHub Action
+  it is `write: protected`.
+- **Not the default.** Pull requests that leave their results for the merge are worth much in a repository where everyone who can push is trusted, as in this one.
+- **On GitHub only a push, a schedule or a manual run counts.** `workflow_run` and `issue_comment` also run on the default branch, but often build the code of a pull request.
+- **Never on Azure Pipelines**, which does not tell a job whether its branch is protected.
+- **It is no security boundary**: a branch can change its own workflow. The [README](../tt-cache/README.md#only-protected-branches-write) says how to keep the write key from
+  other branches.
+
 ## 2026-12-31 · The tools that mise installs come from the shared cache
 
 Michael asked for the caching of mise as the next step. This was read as: the tools that mise installs, not the results of mise's tasks, for which mise has a remote cache protocol of its own.

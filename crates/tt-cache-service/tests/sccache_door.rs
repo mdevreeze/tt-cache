@@ -5,7 +5,7 @@ use std::sync::Arc;
 use reqwest::{Client, Method};
 use tempfile::TempDir;
 use tokio::net::TcpListener;
-use tt_cache_model::Secret;
+use tt_cache_model::{Secret, WritesFrom};
 use tt_cache_service::{Settings, Shared, serve};
 use tt_cache_storage::{CiRun, Credential, Sas, Storage, Writer};
 
@@ -38,7 +38,7 @@ fn entry() -> String {
 #[tokio::test]
 async fn a_writer_stores_what_a_later_compile_reads() {
     let ci = CiRun { azure_pipelines: Some("True".into()), ..CiRun::default() };
-    let writer = Writer::for_trusted_ci(true, &ci, &Credential::Sas(Sas::parse("sp=racwl&sig=x").unwrap())).unwrap();
+    let writer = Writer::for_trusted_ci(Some(WritesFrom::AnyBranch), &ci, &Credential::Sas(Sas::parse("sp=racwl&sig=x").unwrap())).unwrap();
     let door = Door::open(Some(writer)).await;
     assert_eq!(door.ask(Method::PUT, ".sccache_check", "sccache").await.0, 200);
     assert_eq!(door.ask(Method::GET, ".sccache_check", "sccache").await.0, 404, "nothing is stored for the check");

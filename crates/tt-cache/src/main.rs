@@ -68,6 +68,7 @@ Settings (more in docs/reference.md and tt-cache/README.md):
                                   the read-only key. CI needs it next to the other: a run that may not write reads with it
   TT_CACHE_STORAGE_FILE           a file with these settings (~/.config/turboturbo/storage)
   TT_CACHE_WRITE=1                also write. Only trusted CI can
+  TT_CACHE_WRITE=protected        the same, but on GitHub's protected branches only
   TT_CACHE_OFF=1                  local caches only
   TT_CACHE_DEV=0                  build a .NET solution from clean outputs, as CI does, and not on top of bin/ and obj/
   TT_CACHE_DNCACHE=0              no compile cache for each project in a .NET solution build
