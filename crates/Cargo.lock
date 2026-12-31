@@ -1734,6 +1734,7 @@ dependencies = [
  "tt-cache-dotnet",
  "tt-cache-generate",
  "tt-cache-layers",
+ "tt-cache-mise",
  "tt-cache-model",
  "tt-cache-plan",
  "tt-cache-run",
@@ -1792,6 +1793,17 @@ dependencies = [
  "tokio-util",
  "tt-cache-model",
  "tt-cache-storage",
+]
+
+[[package]]
+name = "tt-cache-mise"
+version = "0.1.0"
+dependencies = [
+ "serde_json",
+ "sha2",
+ "tempfile",
+ "toml",
+ "tt-cache-model",
 ]
 
 [[package]]
@@ -1893,6 +1905,7 @@ name = "tt-cache-stores"
 version = "0.1.0"
 dependencies = [
  "base64",
+ "memchr",
  "serde_json",
  "sha2",
  "tar",

@@ -62,6 +62,11 @@ impl ObjectName {
         Self(format!("{tool}/{key}.tar.zst"))
     }
 
+    /// The folder of one tool that mise installed.
+    pub fn mise(key: &StoreKey) -> Self {
+        Self(format!("mise/{key}.tar.zst"))
+    }
+
     /// The outputs of one C# compile. `key` is the checksum of its inputs.
     pub fn dotnet(key: &Digest) -> Self {
         Self(format!("dotnet/{key}.zip"))

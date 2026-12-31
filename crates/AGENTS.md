@@ -14,6 +14,7 @@ compile cache, the generator of the task graph, the package stores of pnpm, uv a
 | [tt-cache-verify](tt-cache-verify/src/lib.rs) | `tt-cache verify`: builds some tasks again in a copy, without the cache, and compares the outputs. |
 | [tt-cache-service](tt-cache-service/src/lib.rs) | The service of one run. `turbo.rs` speaks Turborepo's protocol, `dotnet.rs` serves the MSBuild task, `sccache.rs` the sccache server. What every door needs is in `door.rs`, `shared.rs`, `checked.rs` and `spool.rs`. |
 | [tt-cache-stores](tt-cache-stores/src/lib.rs) | The package stores: keys, archives, and the proof that a store was made by this job. |
+| [tt-cache-mise](tt-cache-mise/src/lib.rs) | Which tools of mise can be cached, and under which name: `identity.rs` has what is in a key, `backend.rs` what each backend of mise depends on. The command is [mise.rs](tt-cache/src/mise.rs). |
 | [tt-cache-dotnet](tt-cache-dotnet/src/lib.rs) | What the compile cache of .NET does around a solution build. The cache itself is an MSBuild task in [tt-dotnet](../tt-dotnet/AGENTS.md). |
 | [tt-cache-layers](tt-cache-layers/src/lib.rs) | The layers of Docker images, in the folder layout that BuildKit reads and writes. |
 | [tt-cache-storage](tt-cache-storage/src/lib.rs) | Azure Blob and S3. The only crate that talks to the shared storage. |
@@ -33,4 +34,4 @@ compile cache, the generator of the task graph, the package stores of pnpm, uv a
 - The native library of the .NET cache stays in [tt-dotnet/native](../tt-dotnet/native/): its sources are in every .NET cache key.
 
 In this folder run `cargo test --locked` and `cargo clippy --all-targets --locked -- -D warnings`. After `cargo build --release --locked`, run the scopes
-`store`, `nuget`, `buildkit`, `service`, `sccache`, `run` and `timeouts` of `tt-cache/test/e2e.sh` from the repository root, on `azure`, `s3` and `r2`.
+`store`, `nuget`, `buildkit`, `service`, `sccache`, `mise`, `run` and `timeouts` of `tt-cache/test/e2e.sh` from the repository root, on `azure`, `s3` and `r2`.

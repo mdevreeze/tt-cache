@@ -20,6 +20,7 @@ time = "0.3"
 tokio = { version = "1.55", features = ["macros", "net", "rt-multi-thread", "process", "signal", "sync", "time"] }
 tokio-util = "0.7"
 tt-cache-layers = { path = "../tt-cache-layers" }
+tt-cache-mise = { path = "../tt-cache-mise" }
 tt-cache-model = { path = "../tt-cache-model" }
 tt-cache-dotnet = { path = "../tt-cache-dotnet" }
 tt-cache-generate = { path = "../tt-cache-generate" }

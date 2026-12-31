@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Local e2e for tt-cache against a mock Azure Blob and S3 server (no real storage, dummy credentials).
 #   TT_CACHE_E2E_BACKEND=azure (default) | s3 | r2 (s3 with the limits of Cloudflare R2, see mock_s3.py): the storage the scopes run on (infra always tests both providers' scripts)
-#   tt-cache/test/e2e.sh [store|nuget|buildkit|timeouts|service|sccache|run|infra|dotnet|all]      (all but infra and dotnet need crates/ built;
+#   tt-cache/test/e2e.sh [store|nuget|buildkit|timeouts|service|sccache|mise|run|infra|dotnet|all]      (all but infra and dotnet need crates/ built;
 #   dotnet needs mise with dotnet@10 - TT_CACHE_E2E_DOTNET="9 10 11" for more SDKs - and Microsoft.CodeAnalysis.CSharp 4.0.0 from NuGet)
 set -uo pipefail
 HERE=$(cd "$(dirname "$0")" && pwd); TT=$(cd "$HERE/.." && pwd); REPO=$(cd "$TT/.." && pwd)
@@ -637,6 +637,71 @@ check "key: bad image name => nothing" test -z "$(k 'a/b' base-a stable)"
 clearjob; unset TT_CACHE_BUILDKIT_DISK_RESERVE
 }
 
+run_mise() {
+echo "== mise"
+[ -x "$SERVICE" ] || { bad "mise: build it first (cargo build --release --locked --manifest-path crates/Cargo.toml)"; return; }
+command -v mise >/dev/null || { echo "  skip mise is not installed"; return; }
+local M=$T/mise web lib out v; mkdir -p "$M/repo" "$M/www" "$M/fake" "$M/lib"
+# a download that brings a file with a private name, as Node does
+mkdir -p "$M/pack/hello/bin" "$M/pack/hello/lib"; printf '#!/bin/sh\necho hello 1.0.0\n' > "$M/pack/hello/bin/hello"; chmod +x "$M/pack/hello/bin/hello"
+echo 'x=y' > "$M/pack/hello/lib/.npmrc"; tar -czf "$M/www/hello.tar.gz" -C "$M/pack" hello
+python3 -I -u -m http.server --bind 127.0.0.1 --directory "$M/www" 0 > "$M/web.log" 2>&1 & PARTS_PIDS+=($!)
+for _ in $(seq 50); do web=$(grep -o 'port [0-9]*' "$M/web.log" | head -1 | cut -d' ' -f2); [ -z "$web" ] || break; sleep 0.1; done
+# a stand-in for cargo: `plain` works anywhere, `tied` has its own path in it, `linked` needs a library of this computer, `secret` has a private file
+lib=$M/lib/libttgone.so; echo 'int f(void){return 0;}' | cc -shared -x c -o "$lib" - ; echo 'int f(void);int main(void){return f();}' | cc -x c -o "$M/linked" - -L"$M/lib" -lttgone
+cat > "$M/fake/cargo" <<EOF
+#!/usr/bin/env bash
+case \$1 in install) ;; *) echo "cargo 1.89.0"; exit ;; esac
+echo "\$*" >> "$M/cargo.log"; env | grep -c '^TT_CACHE_STORAGE_' >> "$M/keys.log"
+while [ \$# -gt 0 ]; do case \$1 in --root) root=\$2; shift ;; --root=*) root=\${1#*=} ;; plain*|tied*|linked*|secret*) name=\${1%@*} ;; esac; shift; done
+mkdir -p "\$root/bin"; printf '#!/bin/sh\necho %s\n' "\$name" > "\$root/bin/\$name"
+[ "\$name" != tied ] || echo "# \$root" >> "\$root/bin/tied"; [ "\$name" != linked ] || cp "$M/linked" "\$root/bin/linked"; [ "\$name" != secret ] || echo x > "\$root/.netrc"
+chmod +x "\$root/bin/\$name"
+EOF
+chmod +x "$M/fake/cargo"
+{ echo '[tools]'; echo "\"http:hello\" = { version = \"1.0.0\", url = \"http://127.0.0.1:$web/hello.tar.gz\" }"
+  for v in plain tied linked secret; do echo "\"cargo:$v\" = \"1.0.0\""; done; echo '"cargo:unlocked" = "1.0.0"'; } > "$M/repo/mise.toml"
+{ echo 'lockfile_version = 5'; printf '[[tools."http:hello"]]\nversion = "1.0.0"\nbackend = "http:hello"\nspecifiers = ["1.0.0"]\n'
+  for v in linux-x64 linux-arm64; do printf '[tools."http:hello"."platforms.%s"]\nchecksum = "sha256:%s"\nurl = "http://127.0.0.1:%s/hello.tar.gz"\n' "$v" "$(sha256sum "$M/www/hello.tar.gz" | cut -d' ' -f1)" "$web"; done
+  for v in plain tied linked secret; do printf '[[tools."cargo:%s"]]\nversion = "1.0.0"\nbackend = "cargo:%s"\nspecifiers = ["1.0.0"]\n' "$v" "$v"; done; } > "$M/repo/mise.lock"
+sed -i '/unlocked/d' "$M/repo/mise.toml"
+# on <computer> <command>: every computer has its own folders of mise
+on() { ( local d=$M/$1; shift; mkdir -p "$d/home"; cd "$M/repo" && env -u MISE_OFFLINE -u GITHUB_TOKEN HOME="$d/home" PATH="$M/fake:$PATH" MISE_DATA_DIR="$d/data" MISE_CACHE_DIR="$d/cache" MISE_STATE_DIR="$d/state" \
+  MISE_CONFIG_DIR="$d/config" MISE_TRUSTED_CONFIG_PATHS="$M/repo" MISE_LOCKFILE=1 MISE_CARGO_BINSTALL=0 MISE_YES=1 LD_LIBRARY_PATH="$M/lib" "$@" 2>&1 ); }
+install() { on "$1" env "$KEY=$SAS" "$SERVICE" mise install; }
+compiled() { grep -c "$1" "$M/cargo.log"; }
+
+# 1. trusted CI fills the cache
+export TT_CACHE_WRITE=1; SAS=$RW; newjob m1; ctl reset=1; : > "$MOCK_LOG"; : > "$M/cargo.log"
+out=$(install ci); check "an empty cache: mise installs everything" test $? = 0 -a "$(compiled .)" = 4
+for v in http:hello cargo:plain cargo:tied cargo:linked; do check "  $v is uploaded" grep -q "$v@1.0.0: uploaded" <<<"$out"; done
+check "  a file with a private name in a build keeps the tool out, by name" grep -q 'secret@1.0.0: not uploaded: .*\.netrc looks private' <<<"$out"
+check "  four entries" test "$(curl -s "http://127.0.0.1:$PORT/__stat" | grep -o '"mise/' | wc -l)" = 4
+check "  the install had no key to the storage" test "$(sort -u "$M/keys.log")" = 0
+[ "$FAILS" = 0 ] || echo "$out" | tail -30
+# 2. another computer with other folders, which may only read
+export TT_CACHE_WRITE=0; SAS=$RO; newjob m2; : > "$MOCK_LOG"; : > "$M/cargo.log"; : > "$M/web.log"
+out=$(install dev); check "another folder: from the cache" test $? = 0 -a "$(grep -c 'from the cache' <<<"$out")" = 3
+check "  no download, and only what cannot move is built" test "$(grep -c GET "$M/web.log")" = 0 -a "$(compiled .)" = 2 -a "$(compiled tied)" = 1
+check "  the tools run" test "$(on dev mise x -- sh -c 'hello; plain; tied; linked && echo linked')" = "$(printf 'hello 1.0.0\nplain\ntied\nlinked')"
+check "  the folder is as mise made it" diff -r "$M/ci/data/installs/http-hello" "$M/dev/data/installs/http-hello"
+check "  mise knows the tool outside the project, too" bash -c 'grep -q "http:hello" <<<"$1"' _ "$(cd / && env HOME="$M/dev/home" MISE_DATA_DIR="$M/dev/data" MISE_CACHE_DIR="$M/dev/cache" MISE_STATE_DIR="$M/dev/state" MISE_CONFIG_DIR="$M/dev/config" mise ls 2>&1)"
+check "  nothing uploaded" test "$(puts)" = 0
+: > "$MOCK_LOG"; out=$(install dev); check "again: nothing to do, no request" test $? = 0 -a "$(grep -c '/mise/' "$MOCK_LOG")" = 0
+# 3. the same folder as CI: also the tool with its path in it
+newjob m3; mv "$M/ci" "$M/ci-before"; : > "$M/cargo.log"
+out=$(install ci); check "the folder of CI: also the tool that has its path in it" bash -c 'grep -q "tied@1.0.0: from the cache" <<<"$1"' _ "$out"; check "  only the refused tool is built" test "$(compiled .)" = 1
+# 4. a computer without a library
+newjob m4; mv "$lib" "$lib.gone"; : > "$M/cargo.log"
+out=$(install bare); check "a missing library: mise builds the tool" bash -c 'grep -q "linked@1.0.0: this computer misses a library" <<<"$1"' _ "$out"; check "  and nothing is left of the cached one" test "$(compiled linked)" = 1; mv "$lib.gone" "$lib"
+# 5. storage that is down, wrong bytes, and a mise that fails
+newjob m5; : > "$M/cargo.log"; out=$(at http://127.0.0.1:9 install down); check "no storage: mise installs everything" test $? = 0 -a "$(compiled .)" = 4
+newjob m6; v=$(curl -s "http://127.0.0.1:$PORT/__stat" | tr -d '[]" ' | tr , '\n' | grep '^mise/'); echo junk > "$M/junk"; for v in $v; do plant "$v" "$M/junk" -H "$([ "$BACKEND" = s3 ] && echo x-amz || echo x-ms)-meta-sha256: $(printf '0%.0s' $(seq 64))"; done
+out=$(install damaged); check "damaged entries: mise installs everything" test $? = 0 -a "$(grep -c 'sha256 mismatch' <<<"$out")" -ge 3; check "  and the tools run" test "$(on damaged mise x -- hello)" = "hello 1.0.0"
+newjob m7; sed -i 's/^checksum = .*/checksum = "sha256:'"$(printf '0%.0s' $(seq 64))"'"/' "$M/repo/mise.lock"; export TT_CACHE_WRITE=1; SAS=$RW; ctl reset=1
+out=$(install wrong); check "a download with a wrong checksum fails as in mise" test $? != 0; check "  and is not uploaded" bash -c '! grep -q "hello@1.0.0: uploaded" <<<"$1"' _ "$out"
+}
+
 run_run() {
 echo "== tt-cache run (a small Rust workspace, real Turborepo and sccache)"
 [ -x "$SERVICE" ] || { bad "run: build it first (cargo build --release --locked --manifest-path crates/Cargo.toml)"; return; }
@@ -757,7 +822,7 @@ done
 }
 
 case $SCOPE in
-  store) run_store ;; nuget) run_nuget ;; buildkit) run_buildkit ;; timeouts) run_timeouts ;; service) run_service ;; sccache) run_sccache ;; run) run_run ;; infra) run_infra ;; dotnet) run_dotnet ;;
-  all) run_store; run_nuget; run_buildkit; run_timeouts; run_service; run_sccache; run_run; run_infra; run_dotnet ;;
+  store) run_store ;; nuget) run_nuget ;; buildkit) run_buildkit ;; timeouts) run_timeouts ;; service) run_service ;; sccache) run_sccache ;; mise) run_mise ;; run) run_run ;; infra) run_infra ;; dotnet) run_dotnet ;;
+  all) run_store; run_nuget; run_buildkit; run_timeouts; run_service; run_sccache; run_mise; run_run; run_infra; run_dotnet ;;
 esac
 echo "== $PASS passed, $FAILS failed"; [ "$FAILS" = 0 ]
