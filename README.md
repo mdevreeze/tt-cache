@@ -15,8 +15,8 @@ It is early software and runs on Linux only. Read the [known limits](docs/refere
 
 ## Start
 
-You need Linux on x86_64, Git, [mise](https://mise.jdx.dev/installing-mise.html), and the tools your repository already builds with. JavaScript projects need a
-`pnpm-lock.yaml`.
+You need Linux on x86_64, Git, [mise](https://mise.jdx.dev/installing-mise.html), and the tools your repository already builds with. JavaScript projects need the
+lockfile of pnpm, npm, Yarn or Bun in the root of the repository.
 
 ```sh
 mise use -g github:mdevreeze/tt-cache

@@ -3,6 +3,7 @@
 use std::{collections::BTreeSet, sync::LazyLock};
 
 use tt_cache_plan::{
+    MADE_BY_YARN,
     files::{is_below, join},
     leaves_out_unread, unread_patterns,
 };
@@ -20,7 +21,7 @@ const MOST_TREES: usize = 64;
 /// Names that hold no sources in a folder that several projects share.
 const NOT_SHARED: [&str; 8] = ["node_modules", ".git", "target", "bin", "obj", ".venv", "dist", ".turbo"];
 
-/// When the checkout itself is a project: what tt-cache and Git keep there.
+/// When the checkout itself is a project: what tt-cache and Git keep there. Yarn has more.
 const OURS: [&str; 7] =
     [".turboturbo/.dncache/**", ".git/**", "**/.turbo/**", "**/node_modules/**", ".turboturbo/pkgs/*/out/**", ".turboturbo/*", ".turboturbo/state/*"];
 
@@ -83,7 +84,7 @@ fn tree(dir: &str, excludes: &[&str], top: Option<&str>, outputs: &[&str]) -> Ve
     inputs.extend(top.map(|name| format!("!{base}/{name}/**")));
     inputs.extend(without_secrets(&base));
     if dir.is_empty() {
-        inputs.extend(OURS.iter().map(|path| without(path)));
+        inputs.extend(OURS.iter().chain(&MADE_BY_YARN).map(|path| without(path)));
     }
     inputs.extend(outputs.iter().map(|path| without(path)));
     inputs
@@ -101,7 +102,7 @@ fn trees<'a>(dirs: &[String], excludes: &[&str], top: impl Fn(&str) -> Option<&'
     }
     inputs.extend(without_secrets(&reference("")));
     if trees.contains("") {
-        inputs.extend(OURS.iter().map(|path| without(path)));
+        inputs.extend(OURS.iter().chain(&MADE_BY_YARN).map(|path| without(path)));
     }
     let is_new = |path: &&&str| !split(path).0.split('/').any(|name| excludes.contains(&name));
     inputs.extend(outputs.iter().filter(is_new).map(|path| without(path)));

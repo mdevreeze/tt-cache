@@ -4,7 +4,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use serde_json::{Map, Value, json};
-use tt_cache_plan::unread_state;
+use tt_cache_plan::{PackageManager, unread_state};
 
 use crate::{
     changes, graph, inputs,
@@ -211,10 +211,11 @@ fn manifest(repository: &Repository, projects: &[Project], packages: &Packages, 
         "publicEnv": facts.public_env,
         "solutionFilters": filters,
         "locks": {
-            "pnpm": repository.has("pnpm-lock.yaml").then_some(["pnpm-lock.yaml"]),
+            "pnpm": repository.javascript.as_ref().filter(|js| js.manager == PackageManager::Pnpm).and_then(|js| js.lockfile.as_ref()).map(|name| [name]),
             "uv": projects.iter().filter_map(|project| project.uv_lock.as_ref()).collect::<BTreeSet<_>>(),
             "nuget": repository.named("packages.lock.json").collect::<Vec<_>>(),
         },
+        "js": repository.javascript,
         "langs": projects.iter().map(|project| project.lang.id()).collect::<BTreeSet<_>>(),
         "watched": watched,
         "graph": changes::sources(repository, &watched),
@@ -329,6 +330,7 @@ fn variables(lang: Lang) -> &'static [&'static str] {
             "BABEL_ENV",
             "PNPM_NODE_LINKER",
             "npm_config_node_linker",
+            "YARN_NODE_LINKER",
             "TSC_*",
             "ESBUILD_*",
             "VITE_*",
@@ -339,7 +341,7 @@ fn variables(lang: Lang) -> &'static [&'static str] {
 }
 
 /// These only say where things are, or are for tt-cache itself. A task gets them, and no key has them.
-const PASSED_ON: [&str; 54] = [
+const PASSED_ON: [&str; 59] = [
     "HOME",
     "USER",
     "LOGNAME",
@@ -379,6 +381,11 @@ const PASSED_ON: [&str; 54] = [
     "npm_config_store_dir",
     "npm_config_cache",
     "npm_config_registry",
+    "YARN_CACHE_FOLDER",
+    "YARN_GLOBAL_FOLDER",
+    "YARN_ENABLE_GLOBAL_CACHE",
+    "BUN_INSTALL",
+    "BUN_INSTALL_CACHE_DIR",
     "COREPACK_*",
     "SSL_CERT_FILE",
     "SSL_CERT_DIR",

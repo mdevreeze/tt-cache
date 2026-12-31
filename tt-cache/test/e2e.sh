@@ -788,6 +788,23 @@ rm "$w/edit"; echo 1 > "$w/js9/a/in.txt"; job js9 js9b TF_BUILD= CI=; check "  t
 check "  its own output" test "$(cat "$w/js9/a/dist/a.js")" = 1
 touch "$w/edit"; job js10 js10 TT_CACHE_WRITE=1 "$KEY=$RW"; rm "$w/edit"
 check "in CI, a build that changes its own source: built once and stored" bash -c 'test "$2" = 0 -a "$3" -gt 0 && ! grep -q "re-running refused" <<<"$1"' _ "$out" "$rc" "$(turbo_puts)"
+# the other package managers, with a package in the root that has everything in its key: also what an install of Yarn leaves there
+local m n=20
+for m in npm yarn bun; do
+  command -v $m >/dev/null 2>&1 || { echo "  skip $m is not installed"; continue; }
+  mkdir -p "$w/$m/a"; printf 'dist/\nnode_modules/\n.pnp.*\n.yarn/\n.turboturbo/\n' > "$w/$m/.gitignore"; echo '{"name": "a", "version": "1.0.0"}' > "$w/$m/a/package.json"
+  echo '{"name": "root", "version": "1.0.0", "main": "dist/a.js", "dependencies": {"a": "file:./a"}, "scripts": {"build": "node build.js"}}' > "$w/$m/package.json"
+  cp "$w/js/a/build.js" "$w/$m/build.js"
+  case $m in npm) v="npm install --package-lock-only" ;; *) v="$m install" ;; esac     # Yarn 2 and later change no lockfile in CI by themselves
+  (cd "$w/$m" && git init -q && YARN_ENABLE_IMMUTABLE_INSTALLS=false $v >/dev/null 2>&1; rm -rf node_modules .pnp.* .yarn); commit "$w/$m"
+  git clone -q "$w/$m" "$w/$m.1"; job "$m.1" run$((n++)) TT_CACHE_WRITE=1 "$KEY=$RW"
+  check "$m: installed, built and stored" test "$rc" = 0 -a "$(turbo_puts)" -gt 0; check "  installed" grep -q "$m install (workspace)" <<<"$out"; [ "$rc" = 0 ] || echo "$out" | tail -40
+  git clone -q "$w/$m" "$w/$m.2"; job "$m.2" run$((n++))
+  check "  another checkout: a hit without an install" bash -c 'test "$2" = 0 && grep -Eq "HIT  js-root#build +remote" <<<"$1" && grep -q "$3 install left out" <<<"$1"' _ "$out" "$rc" $m
+  job "$m.1" run$((n++)) TF_BUILD= CI=
+  check "  a developer runs it again" bash -c 'test "$2" = 0 && grep -Eq "HIT  js-root#build" <<<"$1"' _ "$out" "$rc"
+  sed -i 's/1.0.0/1.0.1/' "$w/$m.1/a/package.json"; [ $m = npm ] && { sed -i '/"a": {/,/}/s/1.0.0/1.0.1/' "$w/$m.1/package-lock.json"; job "$m.1" run$((n++)) TF_BUILD= CI=; check "  a new lockfile: installed and built" bash -c 'test "$2" = 0 && grep -Eq "MISS js-root#build" <<<"$1" && grep -q "npm install (workspace)" <<<"$1"' _ "$out" "$rc"; }
+done
 # a run that somebody stops while it builds. The build says its process id and then takes a minute
 printf 'fn main() { std::fs::write("%s", std::process::id().to_string()).unwrap(); std::thread::sleep(std::time::Duration::from_secs(60)); }\n' "$w/building" > "$w/reader/a/build.rs"
 commit "$w/reader"; out=$(tt reader gen 2>&1); commit "$w/reader"; newjob run6

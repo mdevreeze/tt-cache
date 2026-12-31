@@ -14,6 +14,8 @@ use serde_json::Value;
 use tokio::{sync::Mutex, time::timeout};
 use tt_cache_run::Vars;
 
+use crate::javascript::PackageManager;
+
 /// What a tool says about itself, by name.
 pub type Versions = BTreeMap<String, String>;
 /// A language, and the folder where the build runs. Settings there and above it choose the version: `rust-toolchain.toml`, `global.json` and others.
@@ -23,9 +25,12 @@ const ABSENT: &str = "absent";
 const LIMIT: Duration = Duration::from_secs(30);
 const SIDE_BY_SIDE: usize = 8;
 
-/// With these in a folder, node and pnpm can be other versions there and below it. The files are those of pnpm, nvm, fnm, asdf, mise, proto and direnv.
-const CHOOSES: [&str; 14] = [
+/// With these in a folder, node and the package manager can be other versions there and below it. The files are those of pnpm, Yarn, Bun, nvm, fnm, asdf, mise, proto and direnv.
+const CHOOSES: [&str; 17] = [
     "pnpm-workspace.yaml",
+    ".yarnrc.yml",
+    ".yarnrc",
+    ".bun-version",
     ".npmrc",
     ".nvmrc",
     ".node-version",
@@ -50,17 +55,18 @@ static JAVA_VERSION: LazyLock<Regex> = LazyLock::new(|| Regex::new(r#"JAVA_VERSI
 /// The tools as the builds will find them, with the variables of this run.
 pub struct Tools<'a> {
     vars: &'a Vars,
-    /// Several pnpm processes at once can break its cache.
-    pnpm: Mutex<()>,
+    manager: PackageManager,
+    /// Several processes of pnpm at once can break its cache.
+    alone: Mutex<()>,
 }
 
 impl<'a> Tools<'a> {
-    pub fn of(vars: &'a Vars) -> Self {
-        Self { vars, pnpm: Mutex::new(()) }
+    pub fn of(vars: &'a Vars, manager: PackageManager) -> Self {
+        Self { vars, manager, alone: Mutex::new(()) }
     }
 
     pub async fn versions(&self, places: BTreeSet<Place>) -> BTreeMap<Place, Versions> {
-        // starting pnpm takes a while, and a workspace can have a hundred packages
+        // starting a package manager takes a while, and a workspace can have a hundred packages
         let mut alike = BTreeMap::<_, Vec<_>>::new();
         for (language, folder) in places {
             let chosen_in = if language == "js" { chosen_in(&folder) } else { Some(folder.clone()) };
@@ -81,8 +87,8 @@ impl<'a> Tools<'a> {
         let first = async |command: &[&str]| first_line(&ask(command).await);
         let versions = match language {
             "js" => {
-                let _alone = self.pnpm.lock().await;
-                vec![("node", first(&["node", "--version"]).await), ("pnpm", first(&["pnpm", "--version"]).await)]
+                let _alone = self.alone.lock().await;
+                vec![("node", first(&["node", "--version"]).await), (self.manager.name(), first(&[self.manager.name(), "--version"]).await)]
             }
             "rust" => vec![("rustc", in_one_line(&ask(&["rustc", "-vV"]).await)), ("cargo", first(&["cargo", "--version"]).await)],
             "dotnet" => vec![("dotnet-sdk", first(&["dotnet", "--version"]).await)],
@@ -129,7 +135,7 @@ impl<'a> Tools<'a> {
     }
 }
 
-/// The nearest folder, from this one upwards, that can choose the versions of node and pnpm. Folders with the same one have the same versions.
+/// The nearest folder, from this one upwards, that can choose the versions of node and the package manager. Folders with the same one have the same versions.
 fn chosen_in(folder: &Path) -> Option<PathBuf> {
     let chooses = |folder: &&Path| {
         let package = match fs::read_to_string(folder.join("package.json")) {
@@ -220,7 +226,7 @@ pub mod tests {
             (language.to_owned(), checkout.path().join(folder))
         };
         let places = [place("js", "web"), place("rust", "core"), place("py", "tool"), place("dotnet", "a"), place("dotnet", "b"), place("go", "x")];
-        let found = Tools::of(&vars).versions(places.clone().into()).await;
+        let found = Tools::of(&vars, PackageManager::Pnpm).versions(places.clone().into()).await;
         let versions = |at: usize| found[&places[at]].iter().map(|(tool, version)| format!("{tool}={version}")).collect::<Vec<_>>();
         assert_eq!(versions(0), ["node=node in web", "pnpm=pnpm in web"]);
         assert_eq!(versions(1), ["cargo=cargo in core", "rustc=rustc in core more"]);
@@ -246,7 +252,7 @@ pub mod tests {
         write("volta/package.json", r#"{"volta": {"node": "20.0.0"}}"#);
         write("broken/package.json", "{");
         let folders = ["", "a", "b", "own/x", "own/y", "volta", "broken"].map(|folder| ("js".to_owned(), checkout.path().join(folder)));
-        let found = Tools::of(&vars).versions(folders.clone().into()).await;
+        let found = Tools::of(&vars, PackageManager::Pnpm).versions(folders.clone().into()).await;
         let nodes = folders.map(|place| found[&place]["node"].clone());
         let root = format!("node in {}", checkout.path().file_name().unwrap().to_string_lossy());
         assert_eq!(nodes, [&*root, &*root, &*root, "node in x", "node in x", "node in volta", "node in broken"]);
@@ -260,7 +266,7 @@ pub mod tests {
         vars.set("PATH", tools.path());
         write_tool(tools.path(), "node", "echo v1; exit 1");
         let place = ("js".to_owned(), tools.path().to_owned());
-        let found = Tools::of(&vars).versions([place.clone()].into()).await;
+        let found = Tools::of(&vars, PackageManager::Pnpm).versions([place.clone()].into()).await;
         assert_eq!(found[&place].values().collect::<Vec<_>>(), [ABSENT, ABSENT]);
     }
 

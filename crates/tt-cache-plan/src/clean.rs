@@ -11,6 +11,7 @@ use crate::{
     Decisions,
     files::{is_below, join, write_json},
     installed,
+    javascript::{JavaScript, MADE_BY_YARN, PackageManager},
     manifest::{Manifest, Project},
 };
 
@@ -71,6 +72,9 @@ fn expected(decisions: &Decisions, manifest: &Manifest) -> Patterns {
             OF_A_RESTORE.iter().for_each(|name| patterns.add(join(folder, &format!("obj/{name}"))));
         }
     }
+    if manifest.js.as_ref().is_some_and(|js| js.manager == PackageManager::Yarn) {
+        MADE_BY_YARN.iter().for_each(|made| patterns.add((*made).to_owned()));
+    }
     if let Some(hooks) = hooks_folder(decisions) {
         patterns.add(format!("{hooks}/**"));
     }
@@ -112,10 +116,10 @@ pub fn other_files(decisions: &Decisions, manifest: &Manifest) -> Option<Vec<Str
     let paths = list.split('\0').filter_map(|entry| entry.strip_prefix("?? ").or(entry.strip_prefix("!! ")));
     let mut files: Vec<_> =
         paths.map(|path| path.strip_prefix(above).unwrap_or(path)).filter(|path| !expected.matches(path)).map(str::to_owned).collect();
-    // pnpm takes half a second to say where its store is, and most checkouts have nothing left here
+    // a package manager takes half a second to say where its store is, and most checkouts have nothing left here
     if !files.is_empty()
         && manifest.projects.values().any(|project| project.lang == "js")
-        && let Some(store) = pnpm_store(decisions)
+        && let Some(store) = manifest.js.as_ref().and_then(|js| package_store(decisions, js))
     {
         files.retain(|path| !is_below(path, &store));
     }
@@ -137,9 +141,10 @@ fn hooks_folder(decisions: &Decisions) -> Option<String> {
     Some(join("", &inside)).filter(|path| !path.is_empty() && !path.starts_with(".."))
 }
 
-/// The package store of pnpm, when a setting puts it into the checkout.
-fn pnpm_store(decisions: &Decisions) -> Option<String> {
-    let output = decisions.vars.command("pnpm", decisions.root()).into_std().args(["store", "path"]).output().ok()?;
+/// Where the package manager keeps its downloads, when a setting puts that into the checkout.
+fn package_store(decisions: &Decisions, js: &JavaScript) -> Option<String> {
+    let mut question = decisions.vars.command(js.manager.name(), decisions.root()).into_std();
+    let output = question.args(js.store(decisions.root())).output().ok()?;
     let path = String::from_utf8(output.stdout).ok().filter(|_| output.status.success())?;
     // before the first install it does not exist
     let store = path.lines().last()?.trim();
@@ -244,6 +249,7 @@ mod tests {
     #[test]
     fn a_pnpm_store_in_the_checkout() {
         let mut sample = Sample::new(json!({ "web": { "lang": "js" } }));
+        set_manager(&sample, "pnpm");
         let tools = tempfile::tempdir().unwrap();
         let (pnpm, store) = (tools.path().join("pnpm"), sample.dir.path().join(".pnpm-store/v10"));
         fs::write(&pnpm, format!("#!/bin/sh\necho a warning\necho '{}'\n", store.display())).unwrap();
@@ -253,6 +259,25 @@ mod tests {
         sample.write(".pnpm-store/v10/files/00/a", "");
         assert!(may_write(&mut sample));
         sample.write(".pnpm-store/other", "");
+        assert!(!may_write(&mut sample));
+    }
+
+    fn set_manager(sample: &Sample, manager: &str) {
+        let mut manifest = sample.decisions.folder.manifest();
+        manifest["js"] = json!({ "manager": manager });
+        sample.write(".turboturbo/manifest.json", &manifest.to_string());
+    }
+
+    #[test]
+    fn what_an_install_of_yarn_leaves() {
+        let mut sample = Sample::new(json!({ "web": { "lang": "js" } }));
+        for path in [".pnp.cjs", ".yarn/install-state.gz", ".yarn/unplugged/x/a.js"] {
+            sample.write(path, "");
+        }
+        assert!(!may_write(&mut sample));
+        set_manager(&sample, "yarn");
+        assert!(may_write(&mut sample));
+        sample.write(".yarn/other", "");
         assert!(!may_write(&mut sample));
     }
 }

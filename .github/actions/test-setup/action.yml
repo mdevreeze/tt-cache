@@ -8,11 +8,15 @@ runs:
       env:
         MISE_VERSION: 2026.12.15
         PNPM_VERSION: 12.26.0      # packageManager of fixtures/mock-monorepo
+        YARN_VERSION: 4.12.0
+        BUN_VERSION: 1.3.5
         UV_VERSION: 0.9.9
         DOTNET_SDK: 10.0.405       # the suites choose SDK 10 through mise; this one reuses MSBuild worker nodes, see docs/reference.md
       run: |
         set -euo pipefail
-        npm install --global --no-fund --no-audit "pnpm@$PNPM_VERSION" "@jdxcode/mise@$MISE_VERSION"
+        npm install --global --no-fund --no-audit "pnpm@$PNPM_VERSION" "bun@$BUN_VERSION" "@jdxcode/mise@$MISE_VERSION"
+        # the runner has Yarn 1 under the same name
+        npm install --global --force --no-fund --no-audit "@yarnpkg/cli-dist@$YARN_VERSION"
         pipx install "uv==$UV_VERSION"
         mise install "dotnet@$DOTNET_SDK"
         sdk=$(mise where dotnet@10)
@@ -24,4 +28,4 @@ runs:
       shell: bash
       run: |
         set -euo pipefail
-        dotnet --version; mise exec dotnet@10 -- dotnet --version; pnpm --version; uv --version; cargo --version; python3 --version
+        dotnet --version; mise exec dotnet@10 -- dotnet --version; pnpm --version; yarn --version; bun --version; uv --version; cargo --version; python3 --version
