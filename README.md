@@ -46,7 +46,7 @@ Set up the tools of your repository before it, as you do now. Leave out the last
 
 ### Tools of mise
 
-With shared storage, `tt-cache mise install` does what `mise install` does, but takes the tools from the cache. Most is saved on tools that mise compiles. It needs a `mise.lock`.
+With shared storage, `tt-cache mise install` does what `mise install` does, but takes the tools that mise compiles from the cache. It needs a `mise.lock`.
 See [which tools, and how it works in CI](tt-cache/README.md#tools-of-mise-tt-cache-mise-install).
 
 ### Share the cache

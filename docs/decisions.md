@@ -15,7 +15,19 @@ got the wrong output. The comparison with mise, which checks this, brought it up
 - **New files do not count**: tasks write some, and Git does not know whose they are.
 - **It is a refusal like any other**: the task and what needs it run again uncached. But it is not remembered, because it says nothing about these inputs.
 
+## 2026-12-31 · mise installs what it only downloads
+
+Michael chose to reuse what mise does for these tools, after a comparison with mise's own code. `tt-cache mise install` now caches only what mise compiles: `cargo:`, `go:`,
+`gem:`, and a Ruby that has no compiled download.
+
+- **The gain was small.** Node and ripgrep took 1.7 to 3.4 s with mise and 0.6 s from the cache, with the storage on the same machine. `npm:prettier` takes 0.2 to 0.7 s with mise.
+  Storage at a distance costs more: on GitHub's runners, restoring the stores of pnpm and uv was slower than installing.
+- **What is lost:** a fresh computer now needs the servers of each download, such as GitHub's, to be up.
+- **What is gone:** the keys for downloads, `npm:` tools, and the exception for files that look private in a public download.
+
 ## 2026-12-31 · The tools that mise installs come from the shared cache
+
+Superseded in part by the entry above: downloads are left to mise.
 
 Michael asked for the caching of mise as the next step. This was read as: the tools that mise installs, not the results of mise's tasks, for which mise has a remote cache protocol of its own.
 On 4 CPUs, with a stand-in for the storage on the same machine: `just`, compiled by the `cargo:` backend, 59.2 s with mise and 0.1 s from the cache; Node and ripgrep, which are
