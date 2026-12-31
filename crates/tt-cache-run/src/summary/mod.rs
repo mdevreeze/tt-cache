@@ -2,6 +2,7 @@
 
 mod cache_mode;
 mod dotnet;
+mod missed;
 mod profile;
 mod sccache;
 mod stores;
@@ -17,6 +18,7 @@ use std::{
 use serde_json::Value;
 
 use crate::folder::{Folder, json};
+pub use missed::lines as missed;
 use tasks::{Status, Task};
 
 pub struct Options {
@@ -71,6 +73,7 @@ pub fn summary(folder: &Folder, options: &Options) -> Option<String> {
                 .to_owned(),
         );
     }
+    out.extend(missed(folder));
     out.extend(cache_mode::line(&state));
     if options.profile {
         out.extend(profile::lines(&state.join("profile.tsv")));

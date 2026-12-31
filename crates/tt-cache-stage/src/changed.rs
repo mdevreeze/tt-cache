@@ -2,12 +2,11 @@
 //! So after an edit during a build, the key of the old sources would give the output of the new ones.
 
 use std::{
-    collections::{BTreeMap, BTreeSet},
+    collections::BTreeMap,
     fs, io,
     os::unix::{ffi::OsStrExt, fs::MetadataExt},
 };
 
-use globset::{GlobBuilder, GlobSet, GlobSetBuilder};
 use serde::{Deserialize, Serialize};
 use tt_cache_run::json;
 
@@ -15,7 +14,9 @@ use crate::{
     Checkout,
     checkout::Task,
     error::{Error, Result, stop},
-    git, hash, parallel,
+    git, hash,
+    inputs::Keys,
+    parallel,
 };
 
 /// The start of the reason for such a refusal. It says nothing about the next run with these inputs.
@@ -23,9 +24,6 @@ pub const CHANGED: &str = "an input changed after the run started";
 
 /// See `Folder::start_run`.
 const STATE: &str = "sources.json";
-/// How the generator writes the checkout in `turbo.json`.
-const CHECKOUT: &str = "$TURBO_ROOT$/../";
-const NAMED: &str = "$TURBO_ROOT$/state/named/";
 const NOT_OURS: [&str; 2] = [":(exclude).turboturbo", ":(exclude,glob)**/node_modules/**"];
 /// Above this, the size and the time of a file stand for its content.
 const LARGE: u64 = 16 << 20;
@@ -81,7 +79,7 @@ pub fn check(checkout: &Checkout, task: &Task) -> Result<()> {
     }
     let sources: Sources = serde_json::from_value(json(&file)).unwrap_or_default();
     let Some(commit) = &sources.commit else { stop!(Refused, "Git cannot tell whether its inputs changed during the run") };
-    let inputs = Inputs::of(checkout, task)?;
+    let inputs = Keys::of(checkout).inputs(task)?;
     let folders = inputs.folders();
     let mut paths = git::changed_since(checkout, commit, &folders.iter().map(String::as_str).chain(NOT_OURS).collect::<Vec<_>>())?;
     paths.extend(sources.others.keys().cloned());
@@ -98,63 +96,15 @@ pub fn check(checkout: &Checkout, task: &Task) -> Result<()> {
     stop!(Refused, "{CHANGED}, so the result may not belong to its key: {}{more}", changed[..changed.len().min(SHOWN)].join(", "))
 }
 
-/// The files of the checkout in the key of a task.
-struct Inputs {
-    with: Vec<String>,
-    without: Vec<String>,
-    /// Documentation that the code can read. The patterns leave it out, and a file of state has it.
-    named: BTreeSet<String>,
-}
-
-impl Inputs {
-    fn of(checkout: &Checkout, task: &Task) -> Result<Self> {
-        let tasks = json(&checkout.folder.path().join("turbo.json"))["tasks"].take();
-        let Some(patterns) = tasks[task.id()]["inputs"].as_array() else { stop!(Fatal, "{task} has no inputs in turbo.json") };
-        let mut inputs = Self { with: Vec::new(), without: Vec::new(), named: BTreeSet::new() };
-        for pattern in patterns.iter().filter_map(|pattern| pattern.as_str()) {
-            if let Some(name) = pattern.strip_prefix(NAMED) {
-                let state = json(&checkout.folder.path().join("state/named").join(name));
-                inputs.named.extend(state.as_object().into_iter().flatten().map(|(path, _)| path.clone()));
-            } else if let Some(pattern) = pattern.strip_prefix('!') {
-                inputs.without.extend(pattern.strip_prefix(CHECKOUT).map(str::to_owned));
-            } else {
-                inputs.with.extend(pattern.strip_prefix(CHECKOUT).map(str::to_owned));
-            }
-        }
-        Ok(inputs)
-    }
-
-    /// Where Git has to look. Nothing is everywhere.
-    fn folders(&self) -> BTreeSet<String> {
-        let start = |pattern: &String| {
-            let names: Vec<_> = pattern.split('/').take_while(|name| !name.contains(['*', '?', '[', '{', '\\'])).collect();
-            names.join("/")
-        };
-        let folders: BTreeSet<_> = self.with.iter().map(start).chain(self.named.iter().cloned()).collect();
-        if folders.contains("") { BTreeSet::new() } else { folders.into_iter().map(|folder| format!(":(literal){folder}")).collect() }
-    }
-
-    fn matcher(&self) -> Result<impl Fn(&str) -> bool> {
-        let (with, without) = (set(&self.with)?, set(&self.without)?);
-        Ok(move |path: &str| self.named.contains(path) || (with.is_match(path) && !without.is_match(path)))
-    }
-}
-
-fn set(patterns: &[String]) -> Result<GlobSet> {
-    let bad = |error: globset::Error| Error::Fatal(format!("an input in turbo.json: {error}"));
-    let mut set = GlobSetBuilder::new();
-    for pattern in patterns {
-        set.add(GlobBuilder::new(pattern).literal_separator(true).build().map_err(bad)?);
-    }
-    set.build().map_err(bad)
-}
-
 #[cfg(test)]
 mod tests {
     use serde_json::json;
 
     use super::*;
-    use crate::checkout::tests::{Sample, task};
+    use crate::{
+        checkout::tests::{Sample, task},
+        inputs::{CHECKOUT, NAMED},
+    };
 
     /// A checkout with a commit, an edit that is not committed and a new file, at the start of a run.
     fn sample() -> Sample {
