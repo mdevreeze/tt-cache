@@ -772,14 +772,16 @@ fresh js7; echo 'process.exit(1)' > "$w/js7/a/build.js"; job js7 js7
 check "a failed build: says that not all packages were installed" bash -c 'test "$2" != 0 && grep -q "only the packages that these projects declare were installed" <<<"$1"' _ "$out" "$rc"
 fresh js8; echo '// new' >> "$w/js8/a/build.js"; job js8 js8 TT_CACHE_STORE_PNPM=on
 check "a run that fills the shared store of pnpm: all packages" whole js8
-# a source that changes while the task runs. Stored under the key of the old source, everybody with that source would get the output of the new one
+# an edit while the task runs. Stored under the key of the old source, a later run with that source would get the output of the new one
 fresh js9; echo 1 > "$w/js9/a/in.txt"
 echo 'const fs = require("fs"); if (fs.existsSync("'"$w/edit"'")) fs.writeFileSync("in.txt", "2\n"); fs.mkdirSync("dist", { recursive: true }); fs.copyFileSync("in.txt", "dist/a.js");' > "$w/js9/a/build.js"
-commit "$w/js9"; git clone -q "$w/js9" "$w/js10"; touch "$w/edit"; job js9 js9 TT_CACHE_WRITE=1 "$KEY=$RW"; rm "$w/edit"
-check "a source that changes during a build: built" test "$rc" = 0 -a "$(cat "$w/js9/a/dist/a.js")" = 2; [ "$rc" = 0 ] || echo "$out" | tail -40
-check "  the log names the file" grep -q 'an input changed after the run started.*: a/in.txt' <<<"$out"; check "  not stored" test "$(turbo_puts)" = 0
-job js10 js10; check "  who has the old source gets no output of the new one" bash -c 'test "$2" = 0 && grep -Eq "MISS js-a#build" <<<"$1"' _ "$out" "$rc"
-check "  but its own" test "$(cat "$w/js10/a/dist/a.js" 2>/dev/null)" = 1
+commit "$w/js9"; git clone -q "$w/js9" "$w/js10"; touch "$w/edit"; job js9 js9 TF_BUILD= CI=
+check "a developer edits a source during a build: built" test "$rc" = 0 -a "$(cat "$w/js9/a/dist/a.js")" = 2; [ "$rc" = 0 ] || echo "$out" | tail -40
+check "  the log names the file" grep -q 'an input changed after the run started.*: a/in.txt' <<<"$out"
+rm "$w/edit"; echo 1 > "$w/js9/a/in.txt"; job js9 js9b TF_BUILD= CI=; check "  the old source again: built, no hit with the output of the new one" bash -c 'test "$2" = 0 && grep -Eq "MISS js-a#build" <<<"$1"' _ "$out" "$rc"
+check "  its own output" test "$(cat "$w/js9/a/dist/a.js")" = 1
+touch "$w/edit"; job js10 js10 TT_CACHE_WRITE=1 "$KEY=$RW"; rm "$w/edit"
+check "in CI, a build that changes its own source: built once and stored" bash -c 'test "$2" = 0 -a "$3" -gt 0 && ! grep -q "re-running refused" <<<"$1"' _ "$out" "$rc" "$(turbo_puts)"
 # a run that somebody stops while it builds. The build says its process id and then takes a minute
 printf 'fn main() { std::fs::write("%s", std::process::id().to_string()).unwrap(); std::thread::sleep(std::time::Duration::from_secs(60)); }\n' "$w/building" > "$w/reader/a/build.rs"
 commit "$w/reader"; out=$(tt reader gen 2>&1); commit "$w/reader"; newjob run6

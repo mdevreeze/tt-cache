@@ -40,7 +40,7 @@ struct Sources {
     others: BTreeMap<String, Option<String>>,
 }
 
-/// Before every call of Turborepo that runs tasks.
+/// Before every call of Turborepo that runs tasks, where somebody can edit the checkout meanwhile. Without this, [`check`] refuses nothing.
 pub fn note_sources(checkout: &Checkout) -> Result<()> {
     let sources = Sources::now(checkout).unwrap_or_default();
     let text = serde_json::to_vec(&sources).map_err(io::Error::from)?;
@@ -77,7 +77,7 @@ fn content(checkout: &Checkout, path: &str) -> Option<String> {
 pub fn check(checkout: &Checkout, task: &Task) -> Result<()> {
     let file = checkout.state(STATE);
     if !file.is_file() {
-        return Ok(()); // not started by `tt-cache run`
+        return Ok(());
     }
     let sources: Sources = serde_json::from_value(json(&file)).unwrap_or_default();
     let Some(commit) = &sources.commit else { stop!(Refused, "Git cannot tell whether its inputs changed during the run") };

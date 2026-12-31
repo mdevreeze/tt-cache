@@ -26,6 +26,7 @@ mod unread;
 
 use std::path::{Path, PathBuf};
 
+pub use developer::can_be_edited;
 pub use fingerprints::write as write_fingerprints;
 pub use includes::SOURCES;
 pub use lockfile::from_registry;

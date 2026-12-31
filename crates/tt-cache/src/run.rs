@@ -21,7 +21,7 @@ use tokio::{
 };
 use tt_cache_generate::Generator;
 use tt_cache_model::{ObjectName, TurboHash};
-use tt_cache_plan::Decisions;
+use tt_cache_plan::{Decisions, can_be_edited};
 use tt_cache_run::{Folder, Turbo, Vars};
 use tt_cache_stage::{Checkout, Error};
 use tt_cache_storage::Storage;
@@ -480,8 +480,11 @@ impl Run<'_> {
         Ok((self.turbo.run(&self.vars).await, true))
     }
 
-    /// Turborepo makes the keys now. A task whose inputs change later must not be stored under its key.
+    /// Turborepo makes the keys now. A task whose inputs are edited later must not be stored under its key.
     async fn note_sources(&self) -> Result<(), Failed> {
+        if !can_be_edited(&self.vars) {
+            return Ok(());
+        }
         match self.staging(|checkout| tt_cache_stage::note_sources(checkout).map(|()| 0)).await {
             0 => Ok(()),
             code => Err(Failed(code, "cannot note the state of the sources".to_owned())),
