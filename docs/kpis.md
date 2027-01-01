@@ -6,7 +6,7 @@ What tt-cache is steered by. **Projects that build faster** is the main one, bec
 | --- | --- | --- | --- |
 | Wrong cache results: known cases where an old result is restored | known gaps, see the [contract](reference.md#contract) | 0 | by hand, for now |
 | **Projects that build faster** on real commits | 15 of 20 | 18 of 20 | benchmark |
-| Average build time saved on real commits | 21%, 26 s per build | not set | benchmark |
+| Average build time saved on real commits | 21%, 26 s per build | at least 30% | benchmark |
 | Slowest project, compared with a normal build | 114% (Vue Router) | at most 105% | benchmark |
 | Checksum time | not measured yet | under 0.5 s, and at most 2% of a normal build | benchmark, and the summary of every run |
 | Cache hit rate in our own CI | not tracked | set after two weeks of data | nothing yet |

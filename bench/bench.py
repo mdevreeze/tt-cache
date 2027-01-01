@@ -34,7 +34,7 @@ SCENARIOS = {"baseline": "normal build", "empty": "tt-cache, empty cache", "full
 MIN_FREE_GB = 20
 LOCK = Path("/tmp/tt-bench.lock")       # one for the machine, whatever --work says
 # The targets of docs/kpis.md that a run can check
-FASTER, SLOWEST, CHECKSUM_SECONDS, CHECKSUM_SHARE = 0.9, 1.05, 0.5, 0.02
+SAVED, FASTER, SLOWEST, CHECKSUM_SECONDS, CHECKSUM_SHARE = 0.3, 0.9, 1.05, 0.5, 0.02
 BUSY = 0.10                             # more than this share of the CPUs in use by something else: the time is not reliable
 # the same in every run, so that no tool behaves differently between the two sides; tt-cache writes only in what looks like trusted CI
 CI_ENV = {"CI": "true", "GITHUB_ACTIONS": "true", "GITHUB_EVENT_NAME": "push"}
@@ -325,7 +325,7 @@ def kpis(rows):
         faster, slowest = sum(s < 1 for s in share.values()), max(share, key=share.get)
         saved = statistics.mean(1 - s for s in share.values())
         seconds = statistics.mean(normal[n] - commits[n] for n in commits)
-        lines += [f"| Average build time saved | {saved:.0%}, {seconds:.1f} s per build | |",
+        lines += [f"| Average build time saved | {saved:.0%}, {seconds:.1f} s per build | at least {SAVED:.0%} |",
                   f"| Projects that build faster | {faster} of {len(normal)} | at least {FASTER:.0%} |",
                   f"| Slowest project, compared with a normal build | {share[slowest]:.0%} ({slowest}) | at most {SLOWEST:.0%} |"]
     for key, what in (("checksums", "a fresh checkout"), ("checksums_again", "a repeat run")):
