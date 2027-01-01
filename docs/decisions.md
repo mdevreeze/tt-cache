@@ -2,6 +2,19 @@
 
 One entry per decision, newest first. Each entry says what was decided, why, and what it changes. Superseded entries stay, marked as such.
 
+## 2027-01-01 · Faster checksums, from JavaScript on
+
+Michael asked for it, because every run pays that time. TanStack Query was the slowest. In a test workspace of that size, with 156 projects, the checksums took 2.4 s, and now 1.0 s. A
+repeat run that found a leftover file took 3.0 s, and now 1.1 s.
+
+- **The lockfile of pnpm is read once**, and not again for each project.
+- **Node and the package manager are asked for their versions at the start of a run**, while it does other work. A pnpm that starts the version that `packageManager` names takes
+  over half a second. The answer is never kept for a later run: settings outside the checkout can change it, and a wrong version in a key can give a wrong result.
+- **Turborepo gets two patterns for the secrets of a folder**, and not one for each name with a class for each letter. It spent most of its time on these patterns. They leave out the same
+  files, and a test asks Turborepo.
+- **What may be cached is decided once** when nothing has to be installed. And pnpm is only asked where its store is when a leftover file can be in one.
+- **What is left** is mostly one start of pnpm and two of Turborepo: one to look for the tasks in the cache, and one to run them.
+
 ## 2027-01-01 · KPIs, and a timer for the checksums
 
 Michael asked for KPIs, and added the time for checksums and the average build time saved. They are in [kpis.md](kpis.md) with their targets.

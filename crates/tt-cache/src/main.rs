@@ -161,7 +161,7 @@ async fn main() -> ExitCode {
         }
         ["fingerprint"] => {
             return with_checkout(async |home, folder| {
-                let changes = tt_cache_plan::write_fingerprints(home, folder, &Vars::inherited()).await?;
+                let changes = tt_cache_plan::write_fingerprints(home, folder, &Vars::inherited(), None).await?;
                 changes.iter().for_each(|change| eprintln!("tt-cache: {change}"));
                 Ok(0)
             })

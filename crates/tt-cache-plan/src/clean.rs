@@ -116,10 +116,10 @@ pub fn other_files(decisions: &Decisions, manifest: &Manifest) -> Option<Vec<Str
     let paths = list.split('\0').filter_map(|entry| entry.strip_prefix("?? ").or(entry.strip_prefix("!! ")));
     let mut files: Vec<_> =
         paths.map(|path| path.strip_prefix(above).unwrap_or(path)).filter(|path| !expected.matches(path)).map(str::to_owned).collect();
-    // a package manager takes half a second to say where its store is, and most checkouts have nothing left here
-    if !files.is_empty()
-        && manifest.projects.values().any(|project| project.lang == "js")
-        && let Some(store) = manifest.js.as_ref().and_then(|js| package_store(decisions, js))
+    // a package manager takes half a second to say where its store is, and most checkouts have nothing left that can be in one
+    if manifest.projects.values().any(|project| project.lang == "js")
+        && let Some(js) = manifest.js.as_ref().filter(|js| files.iter().any(|path| can_be_in_store(js.manager, path)))
+        && let Some(store) = package_store(decisions, js)
     {
         files.retain(|path| !is_below(path, &store));
     }
@@ -139,6 +139,12 @@ fn hooks_folder(decisions: &Decisions) -> Option<String> {
         join("", hooks).strip_prefix(above.trim_end_matches('\n'))?.to_owned()
     };
     Some(join("", &inside)).filter(|path| !path.is_empty() && !path.starts_with(".."))
+}
+
+/// The store of pnpm is in a folder for its version, such as `v10`.
+fn can_be_in_store(manager: PackageManager, path: &str) -> bool {
+    let is_version = |name: &str| name.strip_prefix('v').is_some_and(|number| !number.is_empty() && number.bytes().all(|c| c.is_ascii_digit()));
+    manager != PackageManager::Pnpm || path.rsplit_once('/').is_some_and(|(folder, _)| folder.split('/').any(is_version))
 }
 
 /// Where the package manager keeps its downloads, when a setting puts that into the checkout.
@@ -260,6 +266,13 @@ mod tests {
         assert!(may_write(&mut sample));
         sample.write(".pnpm-store/other", "");
         assert!(!may_write(&mut sample));
+        fs::remove_file(sample.dir.path().join(".pnpm-store/other")).unwrap();
+        fs::remove_dir_all(sample.dir.path().join(".pnpm-store/v10")).unwrap();
+        fs::write(&pnpm, format!("#!/bin/sh\ntouch {}/asked\n", tools.path().display())).unwrap();
+        for path in ["a.tsbuildinfo", "src/v1", "vx/a", "v/a"] {
+            sample.write(path, "");
+        }
+        assert!(!may_write(&mut sample) && !tools.path().join("asked").exists(), "no store is there");
     }
 
     fn set_manager(sample: &Sample, manager: &str) {

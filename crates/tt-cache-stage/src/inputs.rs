@@ -15,6 +15,8 @@ use crate::{
 /// How the generator writes the checkout in `turbo.json`.
 pub const CHECKOUT: &str = "$TURBO_ROOT$/../";
 pub const NAMED: &str = "$TURBO_ROOT$/state/named/";
+/// The rest of a pattern matches letters in any case.
+pub const ANY_CASE: &str = "(?i)";
 const PACKAGE: &str = "@tt-cache/";
 
 /// The keys of all tasks.
@@ -130,11 +132,26 @@ fn start(pattern: &str) -> String {
     names.join("/")
 }
 
+/// The library knows no [`ANY_CASE`], so each letter after it becomes a class.
+fn in_any_case(pattern: &str) -> String {
+    let Some((start, rest)) = pattern.split_once(ANY_CASE) else { return pattern.to_owned() };
+    let (mut all, mut is_in_class) = (start.to_owned(), false);
+    for c in rest.chars() {
+        is_in_class = c == '[' || is_in_class && c != ']';
+        match (c.is_ascii_alphabetic(), is_in_class) {
+            (false, _) => all.push(c),
+            (true, true) => all.extend([c.to_ascii_lowercase(), c.to_ascii_uppercase()]),
+            (true, false) => all.extend(['[', c.to_ascii_lowercase(), c.to_ascii_uppercase(), ']']),
+        }
+    }
+    all
+}
+
 fn set(patterns: &[String]) -> Result<GlobSet> {
     let bad = |error: globset::Error| Error::Fatal(format!("an input in turbo.json: {error}"));
     let mut set = GlobSetBuilder::new();
     for pattern in patterns {
-        set.add(GlobBuilder::new(pattern).literal_separator(true).build().map_err(bad)?);
+        set.add(GlobBuilder::new(&in_any_case(pattern)).literal_separator(true).build().map_err(bad)?);
     }
     set.build().map_err(bad)
 }
@@ -145,6 +162,17 @@ mod tests {
 
     use super::*;
     use crate::checkout::tests::{Sample, task};
+
+    #[test]
+    fn letters_in_any_case() {
+        let set = set(&["Lib/**/(?i){.env.[!e]*,*.pem}".to_owned(), "Lib/**/(?i){.aws,.ssh}/**".to_owned()]).unwrap();
+        for path in ["Lib/.env.x", "Lib/a/.ENV.X", "Lib/a.Pem", "Lib/.AWS/a/b", "Lib/x/.ssh/a"] {
+            assert!(set.is_match(path), "{path}");
+        }
+        for path in ["lib/a.pem", "Lib/.env.e", "Lib/.ENV.EX", "Lib/.awsx/a", "Lib/a.pem.txt"] {
+            assert!(!set.is_match(path), "{path}");
+        }
+    }
 
     #[test]
     fn a_key_has_what_the_earlier_tasks_read() {

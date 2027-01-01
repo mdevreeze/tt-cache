@@ -10,9 +10,35 @@ type Blocks<'a> = BTreeMap<&'a str, Vec<&'a str>>;
 
 const GROUPS: [&str; 4] = ["dependencies", "devDependencies", "optionalDependencies", "configDependencies"];
 
-/// `folders` has the package and those of the workspace that it needs.
-pub fn part_for(lockfile: &str, folders: &BTreeSet<&str>) -> String {
-    slice(lockfile, folders).unwrap_or_else(|| lockfile.to_owned())
+/// A lockfile that is read once, for the parts of many packages.
+pub struct Lockfile<'a> {
+    text: &'a str,
+    /// `None` when the layout is not the one that is known.
+    documents: Option<Vec<Document<'a>>>,
+}
+
+impl<'a> Lockfile<'a> {
+    pub fn parse(text: &'a str) -> Self {
+        let documents = documents(text).and_then(|all| all.iter().map(|lines| Document::parse(lines)).collect());
+        Self { text, documents }
+    }
+
+    /// `folders` has the package and those of the workspace that it needs.
+    pub fn part_for(&self, folders: &BTreeSet<&str>) -> String {
+        self.slice(folders).unwrap_or_else(|| self.text.to_owned())
+    }
+
+    fn slice(&self, folders: &BTreeSet<&str>) -> Option<String> {
+        let (mut parts, mut found) = (Vec::new(), BTreeSet::new());
+        // pnpm 10 can write a document with its own tools before the real one
+        for document in self.documents.as_ref()? {
+            let (part, importers) = document.slice(folders)?;
+            parts.push(part);
+            found.extend(importers);
+        }
+        let has_all = folders.iter().all(|folder| found.contains(*folder));
+        (has_all && !parts.is_empty()).then(|| parts.join("---\n"))
+    }
 }
 
 /// For each folder of the workspace the packages that it got from a registry, and not from another folder. A package of the workspace can have the same name:
@@ -28,20 +54,6 @@ pub fn from_registry(lockfile: &str) -> Option<BTreeMap<String, BTreeSet<String>
         }
     }
     Some(found)
-}
-
-/// `None` when the layout is not the one that is known.
-fn slice(lockfile: &str, folders: &BTreeSet<&str>) -> Option<String> {
-    let (mut parts, mut found) = (Vec::new(), BTreeSet::new());
-    // pnpm 10 can write a document with its own tools before the real one
-    for document in documents(lockfile)? {
-        let document = Document::parse(&document)?;
-        let (part, importers) = document.slice(folders)?;
-        parts.push(part);
-        found.extend(importers);
-    }
-    let has_all = folders.iter().all(|folder| found.contains(*folder));
-    (has_all && !parts.is_empty()).then(|| parts.join("---\n"))
 }
 
 fn documents(lockfile: &str) -> Option<Vec<Vec<&str>>> {
@@ -232,6 +244,10 @@ fn unquoted(text: &str) -> &str {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn part_for(lockfile: &str, folders: &BTreeSet<&str>) -> String {
+        Lockfile::parse(lockfile).part_for(folders)
+    }
 
     const MAIN: &str = "lockfileVersion: '9.0'
 

@@ -109,7 +109,7 @@ fn names_in(repository: &Repository, folder: &str, ends: &BTreeSet<String>) -> S
         split(path).0.split('/').any(|name| made.contains(&name))
     };
     let counts = |path: &&String| is_below(path, folder) && (ends.contains("*") || ends.contains(&ending(path))) && !is_made(path);
-    let there = repository.known.iter().filter(counts).filter(|path| repository.path(path).symlink_metadata().is_ok());
+    let there = repository.known().iter().filter(counts).filter(|path| repository.path(path).symlink_metadata().is_ok());
     short_hash(&there.map(String::as_str).collect::<Vec<_>>().join("\n"), 16)
 }
 

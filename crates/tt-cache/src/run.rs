@@ -21,7 +21,7 @@ use tokio::{
 };
 use tt_cache_generate::Generator;
 use tt_cache_model::{ObjectName, TurboHash, WritesFrom};
-use tt_cache_plan::{Decisions, JavaScript, Manifest, PackageManager, can_be_edited};
+use tt_cache_plan::{Decisions, Early, JavaScript, Manifest, PackageManager, can_be_edited};
 use tt_cache_run::{Folder, Turbo, Vars};
 use tt_cache_stage::{Checkout, Error};
 use tt_cache_storage::Storage;
@@ -96,7 +96,9 @@ pub async fn run(home: &Path, folder: &Folder, args: &[String]) -> u8 {
         service: Service::Off,
         has_sccache: false,
         has_some_packages: false,
+        early: None,
         fingerprints: None,
+        decided: None,
     };
     let code = tokio::select! {
         result = run.everything() => result.unwrap_or_else(|Failed(code, why)| {
@@ -151,6 +153,10 @@ struct Run<'a> {
     has_some_packages: bool,
     /// Finds the versions of the tools while other things go on. Its result is what changed, for the user.
     fingerprints: Option<Fingerprints>,
+    /// Asks the slowest tools, from the start of the run.
+    early: Option<JoinHandle<Option<Early>>>,
+    /// What the run may cache was decided before the install, and nothing was installed since. It has the messages.
+    decided: Option<Vec<String>>,
 }
 
 impl Run<'_> {
@@ -189,6 +195,8 @@ impl Run<'_> {
         let start = Instant::now();
         self.vars.apply(mise::for_checkout(self.folder.checkout()).await.map_err(|why| Failed(1, why))?);
         self.installing += start.elapsed();
+        let (folder, vars) = (Folder::of(self.folder.checkout()), self.vars.clone());
+        self.early = Some(tokio::spawn(async move { Early::ask(&folder, vars).await }));
         self.folder.mark("tt-cache: graph check");
         let env = self.env();
         let settings = env.path("TT_CACHE_STORAGE_FILE").unwrap_or_else(|| env.config_file("storage"));
@@ -208,7 +216,8 @@ impl Run<'_> {
     async fn install(&mut self) -> Result<(), Failed> {
         self.folder.mark("tt-cache: turbo install check, package store restores");
         let start = Instant::now();
-        let (installed, restored) = tokio::join!(self.install_turbo(), self.restore_stores());
+        let early = self.early.take();
+        let (installed, restored) = tokio::join!(self.install_turbo(), self.restore_stores(early));
         self.installing += start.elapsed();
         (self.vars, self.fingerprints) = (restored.0, Some(restored.1));
         installed?;
@@ -253,7 +262,7 @@ impl Run<'_> {
     }
 
     /// Returns the variables with the restored stores, and the search for the versions of the tools.
-    async fn restore_stores(&self) -> (Vars, Fingerprints) {
+    async fn restore_stores(&self, early: Option<JoinHandle<Option<Early>>>) -> (Vars, Fingerprints) {
         let (env, mut vars) = (self.env(), self.vars.clone());
         if let Some(budget) = store::budget_for_all(&env).filter(|_| !self.local_only) {
             let (manifest, logs) = (self.folder.path().join("manifest.json"), self.folder.state());
@@ -262,7 +271,14 @@ impl Run<'_> {
         }
         // while other things go on, but not before the stores: a toolchain is looked up as the build will see it
         let (home, folder, seen) = (self.home.to_owned(), Folder::of(self.folder.checkout()), vars.clone());
-        (vars, tokio::spawn(async move { tt_cache_plan::write_fingerprints(&home, &folder, &seen).await }))
+        let fingerprints = tokio::spawn(async move {
+            let early = match early {
+                Some(early) => early.await.ok().flatten(),
+                None => None,
+            };
+            tt_cache_plan::write_fingerprints(&home, &folder, &seen, early).await
+        });
+        (vars, fingerprints)
     }
 
     /// In CI, a run installs only what it needs: nothing when all of its tasks are in the shared cache, else the packages of the projects that it builds.
@@ -296,10 +312,14 @@ impl Run<'_> {
         let storage = if self.local_only { None } else { Job::open(&env).and_then(|job| remote::open(&env, &job).ok()) };
         let Some((storage, _)) = storage else { return Ok(false) };
         // next to the fingerprints: both take a while, and the install waits for them
-        let decisions = Decisions::of(self.folder.checkout(), self.vars.clone()).quietly();
-        let decided = tokio::task::spawn_blocking(move || decisions.find_uncached().and_then(|()| decisions.may_write()));
+        // as a run that installs nothing decides: it writes nothing either
+        let mut vars = self.vars.clone();
+        vars.set("TT_CACHE_WRITE", "0");
+        let decisions = Decisions::of(self.folder.checkout(), vars).quietly();
+        let decided = tokio::task::spawn_blocking(move || decisions.find_uncached().and_then(|()| decisions.may_write()).map(|_| decisions.unsaid()));
         self.fingerprints_are_ready().await?;
-        if !matches!(decided.await, Ok(Ok(_))) || !self.turbo.plan(&self.vars, SPARE_LIMIT).await {
+        let Ok(Ok(messages)) = decided.await else { return Ok(false) };
+        if !self.turbo.plan(&self.vars, SPARE_LIMIT).await {
             return Ok(false);
         }
         let plan = self.turbo.plan_file();
@@ -310,6 +330,7 @@ impl Run<'_> {
                 false
             }
         };
+        self.decided = found.then_some(messages);
         Ok(found)
     }
 
@@ -377,6 +398,10 @@ impl Run<'_> {
     /// After the installs, because an install script can leave files that no task may read or that make the checkout unclean.
     async fn decide(&mut self) -> Result<(), Failed> {
         self.folder.mark("tt-cache: taint + clean-checkout checks");
+        if let Some(messages) = self.decided.take() {
+            messages.iter().for_each(|message| eprintln!("{message}"));
+            return Ok(());
+        }
         let may_write = self.plan(|decisions| decisions.find_uncached().and_then(|()| decisions.may_write())).await;
         if !may_write.map_err(|why| Failed(2, why))? {
             self.vars.set("TT_CACHE_WRITE", "0");

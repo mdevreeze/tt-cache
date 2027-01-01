@@ -24,7 +24,7 @@ mod glob;
 pub mod hash;
 mod hold;
 mod inplace;
-mod inputs;
+pub mod inputs;
 mod leaks;
 mod ledger;
 mod lockfiles;

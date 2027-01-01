@@ -4,11 +4,12 @@ use std::{
     collections::{BTreeMap, BTreeSet},
     fs,
     path::Path,
+    sync::Arc,
 };
 
 use serde_json::{Value, json};
 use tt_cache_run::{Folder, Vars, json};
-use tt_cache_stage::{VERSION, hash};
+use tt_cache_stage::{VERSION, hash, parallel};
 
 use crate::{
     files::{keep_only, write_json},
@@ -16,22 +17,29 @@ use crate::{
     lockfile,
     manifest::{Manifest, Project},
     nuget,
-    toolchains::{Place, Tools},
+    toolchains::{Early, Place, Tools},
 };
 
 /// The files of the installation that a .NET build gets.
 const OF_TT_CACHE: [&str; 2] = ["tt-gen/redirect.props", "tt-gen/no-new-lock.targets"];
 
-/// Writes them for every project. `home` is the installation of tt-cache. Returns what changed since the last run, for the user.
-pub async fn write(home: &Path, folder: &Folder, vars: &Vars) -> Result<Vec<String>, String> {
-    let (manifest, root) = (Manifest::read(folder)?, folder.checkout());
+/// Writes them for every project. `home` is the installation of tt-cache. `early` has answers of tools from before. Returns what changed since the last run,
+/// for the user.
+pub async fn write(home: &Path, folder: &Folder, vars: &Vars, early: Option<Early>) -> Result<Vec<String>, String> {
+    let (manifest, root) = (Arc::new(Manifest::read(folder)?), folder.checkout());
+    let state = folder.path().join("state");
+    // while the tools start
+    let parts = {
+        let (manifest, root, state) = (manifest.clone(), root.to_owned(), state.clone());
+        tokio::task::spawn_blocking(move || write_lockfile_parts(&manifest, &root, &state))
+    };
     let place = |project: &Project| -> Place { (project.lang.clone(), root.join(&project.dir)) };
-    let tools = Tools::of(vars, manifest.js.as_ref().map_or(PackageManager::Npm, |js| js.manager));
-    let (platform, versions) = (tools.platform().await, tools.versions(manifest.projects.values().map(place).collect()).await);
+    let tools = Tools::of(vars, manifest.js.as_ref().map_or(PackageManager::Npm, |js| js.manager), early);
+    let (platform, versions) = tokio::join!(tools.platform(), tools.versions(manifest.projects.values().map(place).collect()));
     let code = version(home)?;
     let public_env: BTreeMap<_, _> = manifest.public_env.iter().map(|path| (path, checksum(&root.join(path)))).collect();
 
-    let (state, mut changes) = (folder.path().join("state"), Vec::new());
+    let mut changes = Vec::new();
     for (name, project) in &manifest.projects {
         let mut fingerprint = json!({ "platform": platform, "tools": versions[&place(project)], "stage": code });
         if project.is_dotnet() {
@@ -52,23 +60,25 @@ pub async fn write(home: &Path, folder: &Folder, vars: &Vars) -> Result<Vec<Stri
         changes.extend(changes_of(name, &json(&file), &fingerprint));
         write_json(file, &fingerprint)?;
     }
-    write_lockfile_parts(&manifest, root, &state)?;
+    parts.await.map_err(|error| error.to_string())??;
     keep_only(&state.join("fp"), &manifest.projects.keys().map(|name| format!("{name}.json")).collect())?;
     Ok(changes)
 }
 
 fn write_lockfile_parts(manifest: &Manifest, root: &Path, state: &Path) -> Result<(), String> {
-    let (folder, mut names) = (state.join("locks"), BTreeSet::new());
+    let folder = state.join("locks");
     let lockfile = Lockfile::read(manifest, root)?;
-    for (name, project) in manifest.projects.iter().filter(|(_, project)| project.lang == "js") {
+    let parts = lockfile.parts();
+    let projects: Vec<_> = manifest.projects.iter().filter(|(_, project)| project.lang == "js").collect();
+    let names = parallel::each(&projects, |(name, project)| {
         let needed = project.closure.iter().filter_map(|name| manifest.projects.get(name)).filter(|project| project.lang == "js");
-        let folders = needed.chain([project]).map(|project| project.dir.as_str()).collect();
-        let part = lockfile.part_for(&folders);
+        let folders = needed.chain([*project]).map(|project| project.dir.as_str()).collect();
+        let part = parts.part_for(&folders);
         let file = folder.join(format!("{name}.slice"));
         fs::create_dir_all(&folder).and_then(|()| fs::write(&file, part)).map_err(|e| format!("cannot write {}: {e}", file.display()))?;
-        names.insert(format!("{name}.slice"));
-    }
-    keep_only(&folder, &names)
+        Ok::<_, String>(format!("{name}.slice"))
+    })?;
+    keep_only(&folder, &names.into_iter().collect())
 }
 
 /// Of the JavaScript packages, for the keys.
@@ -95,11 +105,26 @@ impl Lockfile {
         Ok(Self::Whole(format!("{name} {checksum}\n")))
     }
 
+    fn parts(&self) -> Parts<'_> {
+        match self {
+            Self::Missing => Parts::Same("no lockfile\n"),
+            Self::Pnpm(text) => Parts::Each(lockfile::Lockfile::parse(text)),
+            Self::Whole(checksum) => Parts::Same(checksum),
+        }
+    }
+}
+
+/// What the key of a package gets from the lockfile.
+enum Parts<'a> {
+    Same(&'a str),
+    Each(lockfile::Lockfile<'a>),
+}
+
+impl Parts<'_> {
     fn part_for(&self, folders: &BTreeSet<&str>) -> String {
         match self {
-            Self::Missing => "no lockfile\n".to_owned(),
-            Self::Pnpm(lockfile) => lockfile::part_for(lockfile, folders),
-            Self::Whole(checksum) => checksum.clone(),
+            Self::Same(part) => (*part).to_owned(),
+            Self::Each(lockfile) => lockfile.part_for(folders),
         }
     }
 }
@@ -161,7 +186,7 @@ mod tests {
         }
         let tools = tempfile::tempdir().unwrap();
         let (vars, home) = (fake(tools.path()), root.join("home"));
-        let run = async || write(&home, folder, &vars).await.unwrap();
+        let run = async || write(&home, folder, &vars, None).await.unwrap();
         let read = |name: &str| json(&folder.path().join(format!("state/fp/{name}.json")));
 
         assert!(run().await.is_empty(), "nothing to compare with");
@@ -213,10 +238,10 @@ mod tests {
         let mut seen = BTreeSet::new();
         for text in ["A=1", "A=2"] {
             sample.write(".env", text);
-            write(&sample.dir.path().join("home"), &sample.decisions.folder, &sample.decisions.vars).await.unwrap();
+            write(&sample.dir.path().join("home"), &sample.decisions.folder, &sample.decisions.vars, None).await.unwrap();
             seen.insert(json(&sample.decisions.folder.path().join("state/fp/a.json"))["public-env"][".env"].to_string());
         }
         assert_eq!(seen.len(), 2);
-        assert!(write(Path::new("/gone"), &sample.decisions.folder, &sample.decisions.vars).await.unwrap_err().contains("redirect.props"));
+        assert!(write(Path::new("/gone"), &sample.decisions.folder, &sample.decisions.vars, None).await.unwrap_err().contains("redirect.props"));
     }
 }

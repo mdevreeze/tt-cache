@@ -12,7 +12,7 @@ const FIELDS: [&str; 11] = ["main", "module", "browser", "types", "typings", "ex
 
 /// For each entry the highest folder in which the user has no file, or the entry itself. The one of `main` comes first.
 pub fn outputs(repository: &Repository, dir: &str, manifest: &Map<String, Value>) -> Vec<String> {
-    let is_free = |path: &str| !repository.known.contains(path) && !repository.is_known_folder(path);
+    let is_free = |path: &str| !repository.known().contains(path) && !repository.is_known_folder(path);
     let output = |entry: &str| {
         let path = join("", entry);
         let names: Vec<_> = path.split('/').collect();

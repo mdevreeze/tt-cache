@@ -36,7 +36,7 @@ pub async fn packages(repository: &Repository, js: &JavaScript, findings: &mut F
         ));
     }
     // also those that `exclude` names: another package can still need one, and that is an error
-    let packages = repository.known.iter().map(|path| split(path)).filter(|(dir, name)| *name == "package.json" && !dir.is_empty());
+    let packages = repository.known().iter().map(|path| split(path)).filter(|(dir, name)| *name == "package.json" && !dir.is_empty());
     let dirs = packages.map(|(dir, _)| dir).filter(|dir| dir.split('/').all(can_have_sources) && repository.has(&join(dir, "package.json")));
     let is_member = |dir: &&str| wanted.iter().any(|glob| glob.matches(dir)) && !unwanted.iter().any(|glob| glob.matches(dir));
     Ok(dirs.filter(is_member).map(str::to_owned).collect())
@@ -61,6 +61,7 @@ struct Listed {
 
 async fn listed_by_pnpm(repository: &Repository) -> Result<BTreeSet<String>, String> {
     let args = ["ls", "-r", "--depth", "-1", "--json"];
+    let _alone = tt_cache_plan::ONE_PACKAGE_MANAGER.lock().await;
     let output = repository.start(&repository.root, "pnpm", args, &[("CI", "")]).await?;
     let failed = |why: &str| format!("pnpm cannot list the packages of pnpm-workspace.yaml: {}", why.chars().take(500).collect::<String>().trim());
     if !output.status.success() {
