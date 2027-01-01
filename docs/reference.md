@@ -98,7 +98,7 @@ that check can miss one: read the file first.
 ## .NET solution builds
 
 A solution is one Turborepo task. When it misses, `dotnet build` runs and each C# project restores its compiler outputs if the compiler's inputs
-match. The summary counts hits and gives a reason for every uncached project. Linux only. Other languages compile as usual.
+match. The summary counts hits and gives a reason for every uncached project. Other languages compile as usual.
 
 **Not cached:** a project without `Deterministic`, with `ErrorLog`, `EmitCompilerGeneratedFiles`, a compiler response file, its own
 `CoreCompile` or a custom compiler, and one that writes documentation from `<include>` comments. `<TtCompileCache>false</TtCompileCache>` opts a project out.
@@ -261,6 +261,13 @@ An edit to a public API recompiles every dependent project. On OrchardCore the c
 
 - A build that is killed together with everything around it (`kill -9` of the whole run, a crash of the machine) leaves its half-written output.
   The next run cannot tell it from your files and refuses until you delete it. After Ctrl-C or a failed build this does not happen.
+- A Mac shares task results only with Macs of the same major version of macOS, because the key holds the platform. So Linux CI does not fill the
+  cache for Macs: that needs a CI job on a Mac runner. There is no package for Intel Macs.
+- On macOS, a process that a task starts in a session of its own and leaves behind is not seen, so it can go on writing after the task. On Linux tt-cache
+  waits for it or ends it.
+- On macOS, the stored Rust programs have no line numbers in a backtrace and no sources in a debugger. That information is in object files that the program
+  names by their full paths, which would tie the program to one folder. For debugging, build with plain `cargo build`.
+- On macOS, `tt-cache verify` cannot check a task whose outputs name the folder that they were built in. That needs a mount that only Linux has.
 - JavaScript projects are found when `package.json` and the lockfile are in the root of the repository. See [npm, Yarn and Bun](#npm-yarn-and-bun).
 - The files in `.turboturbo/`, such as `manifest.json` and `turbo.json`, are not in Prettier's style. Put `.turboturbo/` in `.prettierignore`.
 - A symlink in the outputs keeps the task out of the cache. A task that reads a copy of those outputs gets the linked file, but no linked folder.

@@ -1,6 +1,6 @@
 # Turbo Turbo
 
-Turbo Turbo (`tt-cache`) runs Linux builds through Turborepo. It discovers projects from their
+Turbo Turbo (`tt-cache`) runs Linux and macOS builds through Turborepo. It discovers projects from their
 native metadata and generates a separate workspace in the consuming repo’s `.turboturbo/`.
 Start with [main.rs](crates/tt-cache/src/main.rs) to follow a command from the CLI; [bin/tt-cache](bin/tt-cache) only starts that program.
 

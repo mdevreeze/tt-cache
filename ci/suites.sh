@@ -15,7 +15,7 @@ failed=0
 case ${1:-} in
   rust)
     cargo test --release --locked --manifest-path tt-dotnet/native/Cargo.toml || failed=1
-    cargo test --locked --manifest-path crates/Cargo.toml || failed=1
+    cargo test --locked --no-fail-fast --manifest-path crates/Cargo.toml || failed=1
     cargo clippy --all-targets --locked --manifest-path crates/Cargo.toml -- -D warnings || failed=1 ;;
   generator)
     tt-gen/test/run.sh 2>&1 | tee "$log" || failed=1

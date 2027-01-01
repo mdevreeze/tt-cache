@@ -1,11 +1,12 @@
 use std::{
-    fmt, fs,
+    fmt,
     path::PathBuf,
     thread,
     time::{Duration, Instant},
 };
 
 use rustix::process::{Pid, Signal, kill_process};
+use tt_cache_run::Processes;
 
 use crate::job::Job;
 
@@ -38,7 +39,7 @@ impl Service {
 
     /// And still our service: a process id can be used again.
     fn is_running(&self) -> bool {
-        fs::read(format!("/proc/{}/cmdline", self.0)).is_ok_and(|line| line.ends_with(b"\0service\0serve\0"))
+        i32::try_from(self.0).is_ok_and(|pid| Processes::command(pid).ends_with(&["service".to_owned(), "serve".to_owned()]))
     }
 }
 
@@ -46,11 +47,6 @@ impl fmt::Display for Service {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         write!(f, "tt-service-{}", self.0)
     }
-}
-
-/// True also when it belongs to someone else.
-pub fn exists(pid: u32) -> bool {
-    PathBuf::from(format!("/proc/{pid}")).exists()
 }
 
 #[cfg(test)]

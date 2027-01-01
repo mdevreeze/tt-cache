@@ -11,11 +11,11 @@ Storage, Cloudflare R2 or Amazon S3.
 - **CI writes, everyone else reads.** Developers and pull requests from forks cannot change the shared cache.
 - **The cache is never required.** If the storage is down, the build runs without it.
 
-It is early software and runs on Linux only. Read the [known limits](docs/reference.md#known-limits) first.
+It is early software for Linux and macOS. Read the [known limits](docs/reference.md#known-limits) first.
 
 ## Start
 
-You need Linux on x86_64, Git, [mise](https://mise.jdx.dev/installing-mise.html), and the tools your repository already builds with. JavaScript projects need the
+You need Linux on x86_64 or macOS 14 or later on Apple silicon, Git, [mise](https://mise.jdx.dev/installing-mise.html), and the tools your repository already builds with. JavaScript projects need the
 lockfile of pnpm, npm, Yarn or Bun in the root of the repository.
 
 ```sh

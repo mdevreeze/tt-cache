@@ -38,7 +38,7 @@ azure_key() {
   local kv=${TT_CACHE_KV:?Set TT_CACHE_KV to the Azure Key Vault name} sub=${TT_CACHE_SUBSCRIPTION_NAME:?Set TT_CACHE_SUBSCRIPTION_NAME to the Azure subscription name or ID} sp
   command -v az >/dev/null || { echo "login: az CLI not found" >&2; return 1; }
   ERR=$(mktemp) || return 1
-  if ! SECRET=$(timeout 60 az keyvault secret show --subscription "$sub" --vault-name "$kv" --name tt-cache-sas-ro --query value -o tsv 2>"$ERR") || [ -z "$SECRET" ]; then
+  if ! SECRET=$(tt_at_most 60 az keyvault secret show --subscription "$sub" --vault-name "$kv" --name tt-cache-sas-ro --query value -o tsv 2>"$ERR") || [ -z "$SECRET" ]; then
     echo "login: could not read tt-cache-sas-ro from $kv (run 'az login'; need Key Vault secret 'get' access):" >&2
     sed 's/^/  /' "$ERR" >&2; return 1
   fi
@@ -57,7 +57,7 @@ s3_key() {
     [ ! -t 0 ] || echo >&2
   else
     command -v aws >/dev/null || { echo "login: aws CLI (v2) not found" >&2; return 1; }
-    lines=$(timeout 60 aws configure export-credentials --profile "$PROFILE" --format env-no-export) \
+    lines=$(tt_at_most 60 aws configure export-credentials --profile "$PROFILE" --format env-no-export) \
       || { echo "login: no credentials from AWS profile '$PROFILE' (--profile <name>; SSO: run 'aws sso login --profile $PROFILE')" >&2; return 1; }
     while IFS= read -r line; do
       case $line in AWS_ACCESS_KEY_ID=*) ID=${line#*=} ;; AWS_SECRET_ACCESS_KEY=*) SECRET=${line#*=} ;; AWS_SESSION_TOKEN=*) TOKEN=${line#*=} ;;

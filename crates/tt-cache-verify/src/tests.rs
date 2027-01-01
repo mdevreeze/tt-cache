@@ -76,7 +76,7 @@ async fn both_builds() {
 
 #[tokio::test]
 async fn an_input_that_nobody_declared() {
-    let sample = Sample::new("[ -n \"$TT_CACHE_VERIFY_COPY\" ] && sed -i s/same/other/ .turboturbo/pkgs/a/out/build/MANIFEST || true");
+    let sample = Sample::new("[ -n \"$TT_CACHE_VERIFY_COPY\" ] && sed -i.old s/same/other/ .turboturbo/pkgs/a/out/build/MANIFEST || true");
     let vars = without_mounts(&sample);
     assert_eq!(sample.verify(&vars, "--filter=!@tt-cache/b").await, Ok(false));
 }

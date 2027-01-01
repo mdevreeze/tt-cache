@@ -35,13 +35,13 @@
       "build": [
         "export CARGO_TARGET_DIR=\"$S\"",
         "printf 'build.rustflags = [\"--remap-path-prefix=%s=/tt\", \"--remap-path-prefix=%s=/cargo\"]\\n' \"$R\" \"${CARGO_HOME:-$HOME/.cargo}\" > \"$W/remap.toml\"",
-        "cargo build --workspace --locked --config \"$W/remap.toml\" --message-format=json-render-diagnostics > \"$W/cargo.json\" || { rc=$?; [ \"${RUSTC_WRAPPER:-}\" = sccache ] && ! timeout 5 sccache --show-stats >/dev/null 2>&1 || exit $rc; echo 'tt-cache: sccache unavailable, retrying without it' >&2; env -u RUSTC_WRAPPER cargo build --workspace --locked --config \"$W/remap.toml\" --message-format=json-render-diagnostics > \"$W/cargo.json\"; }",
+        "cargo build --workspace --locked --config \"$W/remap.toml\" --message-format=json-render-diagnostics > \"$W/cargo.json\" || { rc=$?; [ \"${RUSTC_WRAPPER:-}\" = sccache ] && ! $(command -v timeout >/dev/null && echo timeout 5) sccache --show-stats >/dev/null 2>&1 || exit $rc; echo 'tt-cache: sccache unavailable, retrying without it' >&2; env -u RUSTC_WRAPPER cargo build --workspace --locked --config \"$W/remap.toml\" --message-format=json-render-diagnostics > \"$W/cargo.json\"; }",
         "\"$TT_CACHE_HOME/bin/tt-cache\" stage \"$R/.turboturbo\" programs \"$W\" \"$S\""
       ],
       "test": [
         "export CARGO_TARGET_DIR=\"$S\"",
         "printf 'build.rustflags = [\"--remap-path-prefix=%s=/tt\", \"--remap-path-prefix=%s=/cargo\"]\\n' \"$R\" \"${CARGO_HOME:-$HOME/.cargo}\" > \"$W/remap.toml\"",
-        "cargo test --workspace --locked --config \"$W/remap.toml\" || { rc=$?; [ \"${RUSTC_WRAPPER:-}\" = sccache ] && ! timeout 5 sccache --show-stats >/dev/null 2>&1 || exit $rc; echo 'tt-cache: sccache unavailable, retrying without it' >&2; env -u RUSTC_WRAPPER cargo test --workspace --locked --config \"$W/remap.toml\"; }"
+        "cargo test --workspace --locked --config \"$W/remap.toml\" || { rc=$?; [ \"${RUSTC_WRAPPER:-}\" = sccache ] && ! $(command -v timeout >/dev/null && echo timeout 5) sccache --show-stats >/dev/null 2>&1 || exit $rc; echo 'tt-cache: sccache unavailable, retrying without it' >&2; env -u RUSTC_WRAPPER cargo test --workspace --locked --config \"$W/remap.toml\"; }"
       ]
     }
   },

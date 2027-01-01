@@ -36,6 +36,7 @@ pub use lockfile::from_registry;
 pub use manifest::{Manifest, Project};
 pub use nuget::checksum as nuget_checksum;
 pub use secrets::{has_secret, is_secret, why_not_public};
+pub use toolchains::macos;
 use tt_cache_model::WritesFrom;
 use tt_cache_run::{Folder, Vars};
 pub use unread::{applies as leaves_out_unread, patterns as unread_patterns, state as unread_state};

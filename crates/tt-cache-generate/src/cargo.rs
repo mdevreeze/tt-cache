@@ -252,10 +252,10 @@ fn dependency_paths(manifest: &Table) -> Vec<&str> {
     slice::from_ref(manifest).iter().chain(platforms).flat_map(|tables| TABLES.iter().flat_map(|name| paths(tables.get(*name)))).collect()
 }
 
-/// When sccache is gone, and only then, it tries again without it.
+/// When sccache is gone, and only then, it tries again without it. macOS has no `timeout`.
 fn with_sccache(cargo: &str) -> String {
     format!(
-        "{cargo} || {{ rc=$?; [ \"${{RUSTC_WRAPPER:-}}\" = sccache ] && ! timeout 5 sccache --show-stats >/dev/null 2>&1 || exit $rc; \
+        "{cargo} || {{ rc=$?; [ \"${{RUSTC_WRAPPER:-}}\" = sccache ] && ! $(command -v timeout >/dev/null && echo timeout 5) sccache --show-stats >/dev/null 2>&1 || exit $rc; \
          echo 'tt-cache: sccache unavailable, retrying without it' >&2; env -u RUSTC_WRAPPER {cargo}; }}"
     )
 }

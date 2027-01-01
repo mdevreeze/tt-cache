@@ -43,16 +43,20 @@ runs:
         FOLDER: ${{ runner.temp }}/tt-cache-install
         TASKS: ${{ inputs.run }}
       run: |
-        [ "$(uname -sm)" = 'Linux x86_64' ] || { echo "::error::tt-cache runs on Linux x86_64 only, and this is $(uname -sm)"; exit 1; }
+        case $(uname -sm) in
+          'Linux x86_64') platform=x86_64-linux ;;
+          'Darwin arm64') platform=aarch64-macos ;;
+          *) echo "::error::tt-cache runs on Linux x86_64 and on macOS with Apple silicon, and this is $(uname -sm)"; exit 1 ;;
+        esac
         if [ -n "$TASKS" ] && [ "$TT_CACHE_MISE" != 0 ] && [ -f mise.lock ] && ! command -v mise > /dev/null; then echo needs-mise=true >> "$GITHUB_OUTPUT"; fi
         if [ -z "$VERSION" ] && [[ $USED_AT =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then VERSION=$USED_AT; fi
         releases=https://github.com/mdevreeze/tt-cache/releases
         if [ -n "$VERSION" ]; then from=$releases/download/$VERSION; else from=$releases/latest/download; fi
         from=${TT_CACHE_DOWNLOAD_URL:-$from}           # our own tests
-        file=tt-cache-x86_64-linux.tar.gz
+        file=tt-cache-$platform.tar.gz
         rm -rf "$FOLDER" && mkdir "$FOLDER" && cd "$FOLDER"
         curl -fsSL --retry 3 --remote-name-all "$from/$file" "$from/$file.sha256" || { echo "::error::could not download tt-cache from $from"; exit 1; }
-        sha256sum -c --quiet "$file.sha256" || { echo "::error::the download of tt-cache is damaged"; exit 1; }
+        if [ "$platform" = aarch64-macos ]; then shasum -a 256 -c "$file.sha256" > /dev/null; else sha256sum -c --quiet "$file.sha256"; fi || { echo "::error::the download of tt-cache is damaged"; exit 1; }
         tar -xzf "$file" && rm "$file"
         tt-cache/bin/tt-cache version
         echo "$FOLDER/tt-cache/bin" >> "$GITHUB_PATH"

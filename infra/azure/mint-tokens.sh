@@ -28,7 +28,7 @@ if [ "$PUBLISH" = 1 ]; then
   : "${TT_CACHE_KV:?Set TT_CACHE_KV to the Azure Key Vault name}"
   : "${TT_CACHE_GH_REPOS:?Set TT_CACHE_GH_REPOS to the space-separated GitHub repositories to publish to}"
 fi
-EXP=$(date -u -d "+${DAYS} days" +%Y-%m-%dT%H:%MZ)
+EXP=$(date -u -d "+${DAYS} days" +%Y-%m-%dT%H:%MZ 2>/dev/null || date -u -v "+${DAYS}d" +%Y-%m-%dT%H:%MZ)      # GNU, macOS
 
 # gh may not be on PATH (mise-managed)
 find_gh() { command -v gh 2>/dev/null || { command -v mise >/dev/null 2>&1 && mise which gh 2>/dev/null; } || true; }
