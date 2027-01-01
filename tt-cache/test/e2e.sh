@@ -17,7 +17,8 @@ BACKEND=${TT_CACHE_E2E_BACKEND:-azure}; if [ "$BACKEND" = r2 ]; then BACKEND=s3;
 MOCK_LOG=$T/mock.log; : > "$MOCK_LOG"
 python3 "$HERE/mock-blob.py" "$PORT" "$MOCK_LOG" & MOCK=$!
 trap 'kill $MOCK ${PARTS_PIDS[@]:-} 2>/dev/null; rm -rf "${T:?}"' EXIT
-sleep 0.5
+mock_is_up() { for _ in $(seq 300); do (: < "/dev/tcp/127.0.0.1/$PORT") 2>/dev/null && return; sleep 0.1; done; echo "the mock storage did not start" >&2; exit 1; }
+mock_is_up
 RW='sv=2023-11-03&sp=racwl&se=2999-01-01T00%3A00%3A00Z&sig=dummyrw'
 READ='sv=2023-11-03&sp=rl&se=2999-01-01T00%3A00%3A00Z&sig=dummyro'
 if [ "$BACKEND" = s3 ]; then RW=dummyrw+/secret READ=dummyro+/secret; fi
@@ -371,7 +372,7 @@ s=$(ms); code=$(rq "$h"); s=$(( $(ms) - s )); check "  and lookups miss at once 
 TT_CACHE_SIDECAR_LOG=$T/kept svc stop >/dev/null; check "  the kept log says so, without a credential" bash -c 'grep -q "storage is down" "$1" && ! grep -qE "sig=|dummy" "$1"' _ "$T/kept"
 name='' ; sstart "$KEY"="$RO"; check "a later start in the job starts nothing" bash -c '! grep -q TURBO_API <<<"$1" && grep -q "earlier in this job" <<<"$1"' _ "$out"
 clearjob; s=$(ms); sstart "$KEY"="$RO"; s=$(( $(ms) - s )); check "storage unreachable: no service, in $s ms" bash -c '! grep -q TURBO_API <<<"$1" && [ "$2" -lt 6000 ]' _ "$out" "$s"
-python3 "$HERE/mock-blob.py" "$PORT" "$MOCK_LOG" & MOCK=$!; sleep 0.5; clearjob
+python3 "$HERE/mock-blob.py" "$PORT" "$MOCK_LOG" & MOCK=$!; mock_is_up; clearjob
 }
 
 run_sccache() {
@@ -656,8 +657,8 @@ local M=$T/mise web lib out v; mkdir -p "$M/repo" "$M/www" "$M/fake" "$M/lib"
 # a download, which is mise's own work
 mkdir -p "$M/pack/hello/bin"; printf '#!/bin/sh\necho hello 1.0.0\n' > "$M/pack/hello/bin/hello"; chmod +x "$M/pack/hello/bin/hello"
 tar -czf "$M/www/hello.tar.gz" -C "$M/pack" hello
-python3 -I -u -m http.server --bind 127.0.0.1 --directory "$M/www" 0 > "$M/web.log" 2>&1 & PARTS_PIDS+=($!)
-for _ in $(seq 50); do web=$(grep -o 'port [0-9]*' "$M/web.log" | head -1 | cut -d' ' -f2); [ -z "$web" ] || break; sleep 0.1; done
+python3 "$HERE/serve.py" "$M/www" > "$M/web.log" 2>&1 & PARTS_PIDS+=($!)
+for _ in $(seq 300); do web=$(grep -o 'port [0-9]*' "$M/web.log" | head -1 | cut -d' ' -f2); [ -z "$web" ] || break; sleep 0.1; done
 # a stand-in for cargo: `plain` works anywhere, `tied` has its own path in it, `linked` needs a library of this computer, `secret` has a private file
 lib=$M/lib/libttgone.$SO; echo 'int f(void){return 0;}' | cc -shared -x c -o "$lib" - ; echo 'int f(void);int main(void){return f();}' | cc -x c -o "$M/linked" - -L"$M/lib" -lttgone
 cat > "$M/fake/cargo" <<EOF
@@ -828,8 +829,8 @@ export TMPDIR=${T%/*}; clearjob
 if command -v mise >/dev/null; then
 local M=$w/mise web; mkdir -p "$M/pack/hello/bin" "$M/www" "$M/fake"
 printf '#!/bin/sh\necho hello 1.0.0\n' > "$M/pack/hello/bin/hello"; chmod +x "$M/pack/hello/bin/hello"; tar -czf "$M/www/hello.tar.gz" -C "$M/pack" hello
-python3 -I -u -m http.server --bind 127.0.0.1 --directory "$M/www" 0 > "$M/web.log" 2>&1 & PARTS_PIDS+=($!)
-for _ in $(seq 50); do web=$(grep -o 'port [0-9]*' "$M/web.log" | head -1 | cut -d' ' -f2); [ -z "$web" ] || break; sleep 0.1; done
+python3 "$HERE/serve.py" "$M/www" > "$M/web.log" 2>&1 & PARTS_PIDS+=($!)
+for _ in $(seq 300); do web=$(grep -o 'port [0-9]*' "$M/web.log" | head -1 | cut -d' ' -f2); [ -z "$web" ] || break; sleep 0.1; done
 cat > "$M/fake/cargo" <<EOF
 #!/usr/bin/env bash
 case \$1 in install) ;; *) echo "cargo 1.89.0"; exit ;; esac
