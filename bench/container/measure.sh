@@ -1,11 +1,13 @@
 #!/usr/bin/env bash
 # Runs in a fresh container: checks that it is cold, takes the commit BENCH_COMMIT, then times each command. Usage: measure.sh <name=command>...
+# With BENCH_AGAIN=1 the last command runs a second time, untimed, for the checksum time of a checkout that was built before.
 # The last line of the output is `@@bench <json>`.
 set -uo pipefail
 . /opt/bench/caches.sh
 cd /src
 [ -z "${BENCH_COMMIT:-}" ] || git checkout -q --detach "$BENCH_COMMIT" || exit 92
-unset BENCH_COMMIT
+again=${BENCH_AGAIN:-}
+unset BENCH_COMMIT BENCH_AGAIN
 for d in "${CACHES[@]}"; do
   [ -z "$(ls -A "$d" 2> /dev/null)" ] || { echo "measure: $d is not empty: this container is not cold" >&2; exit 90; }
 done
@@ -17,6 +19,8 @@ now() { local t; read -r t _ < /proc/uptime; echo $((10#${t/./} * 10)); }
 outputs() {
   git ls-files --others --ignored --exclude-standard | grep -E "${BENCH_OUTPUTS:-^$}" | grep -vE '(^|/)(node_modules|obj|\.turboturbo|\.turbo|\.cache)/' | LC_ALL=C sort
 }
+# The seconds that tt-cache needed for the keys, as a member of the JSON object. Nothing when it did not say
+checksums() { local s; s=$(cat .turboturbo/local/node_modules/state/checksums.sec 2> /dev/null) && [ -n "$s" ] && echo ", \"$1\": $s"; }
 : > /tmp/fetched
 for step in "$@"; do
   echo "== ${step%%=*}: ${step#*=}"
@@ -37,5 +41,10 @@ PY
 )
 # What the build left behind, so that bench.py can see whether a cached run has the files of a normal build. Names only: few builds are the same to the byte.
 outputs | LC_ALL=C comm -23 - /tmp/fetched > /tmp/outputs
+sums=$(checksums checksums)
+if [ -n "$again" ] && [ $rc = 0 ]; then
+  echo "== again: ${step#*=}"
+  bash -o pipefail -c "${step#*=}" && sums+=$(checksums checksums_again)     # its exit code does not count: the build above is the result
+fi
 echo "@@outputs $(gzip -9c /tmp/outputs | base64 -w0)"
-echo "@@bench {\"rc\": $rc, \"ms\": {$times}$hits}"
+echo "@@bench {\"rc\": $rc, \"ms\": {$times}$hits$sums}"

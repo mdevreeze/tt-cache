@@ -2,6 +2,16 @@
 
 One entry per decision, newest first. Each entry says what was decided, why, and what it changes. Superseded entries stay, marked as such.
 
+## 2027-01-01 · KPIs, and a timer for the checksums
+
+Michael asked for KPIs, and added the time for checksums and the average build time saved. They are in [kpis.md](kpis.md) with their targets.
+
+- **Checksum time runs until the first task starts**, without installs. A user pays that part in every run, also when nothing comes from the cache. Turborepo does not report
+  how long it hashes, but it has read all files before its first task: with 5.4 GB of new files, the first task started after 3 to 4 seconds, also when it came from the cache.
+- **Every run shows it**, in the summary, and the benchmark measures it in a fresh checkout and in a repeat run.
+- **The benchmark report starts with the KPIs that it measures.** It also names the CPU, the system and the disk, because a time says little without the machine.
+- **The average counts each project the same.** As a share of all seconds it would be mostly Nushell, which takes a third of the time of all normal builds.
+
 ## 2026-12-31 · npm, Yarn and Bun
 
 Michael asked for them, because only projects with pnpm ran. The generator now finds the package manager once, and writes it into the manifest for all later steps.

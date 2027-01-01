@@ -57,6 +57,9 @@ pub fn summary(folder: &Folder, options: &Options) -> Option<String> {
     if let Ok(seconds) = fs::read_to_string(state.join("js-install.sec")) {
         out.push(format!("  {manager} install (workspace) {seconds}s"));
     }
+    if let Ok(seconds) = fs::read_to_string(state.join("checksums.sec")) {
+        out.push(format!("  checksums {seconds}s (until all keys were known, without installs)"));
+    }
     if folder.is_not_installed() {
         out.push(format!("  {manager} install left out: the cache has every task (TT_CACHE_INSTALL=always installs anyway)"));
     }
@@ -200,6 +203,7 @@ mod tests {
             ("pkgs/web/out/build/MANIFEST", json!({"ms": 4200})),
             ("local/node_modules/state/uncached.json", json!({"@tt-cache/lib#lint": "holds a key"})),
             ("local/node_modules/state/js-install.sec", json!("1.25")),
+            ("local/node_modules/state/checksums.sec", json!("0.31")),
             (
                 "manifest.json",
                 json!({"projects": {
@@ -219,6 +223,7 @@ mod tests {
        UNCACHED: reads the network
   HIT  web#build                      remote saved 4.2s
   pnpm install (workspace) 1.25s
+  checksums 0.31s (until all keys were known, without installs)
   OUT OF THE CACHE: a.pem, b/c.key
   DIFFERS FROM NATIVE: .NET builds run with -p:EnableSourceControlManagerQueries=false -p:IncludeSourceRevisionInInformationalVersion=false: no commit SHA in InformationalVersion, no SourceLink in the pdbs (a cached assembly must not carry the commit it was first built at)
   TOTAL 2 hit / 1 miss / 1 FAILED of 4 tasks; time saved by cache 4.3s; executed 2.5s; wall 12.50s
