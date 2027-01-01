@@ -4,13 +4,14 @@ mod workspace;
 
 use std::{
     collections::{BTreeMap, BTreeSet},
+    path::Path,
     sync::LazyLock,
 };
 
 use regex::Regex;
 use serde::Deserialize;
 use serde_json::{Map, Value};
-use tt_cache_plan::{files::join, from_registry};
+use tt_cache_plan::{JavaScript, files::join, from_registry};
 use tt_cache_stage::Glob;
 
 use crate::{
@@ -19,7 +20,17 @@ use crate::{
 };
 
 /// Files in the root that every package can read.
-const SHARED: [&str; 6] = ["pnpm-workspace.yaml", "package.json", "tsconfig.base.json", "tsconfig.json", ".nvmrc", ".node-version"];
+const SHARED: [&str; 9] = [
+    "pnpm-workspace.yaml",
+    ".yarnrc.yml",
+    ".yarnrc",
+    "bunfig.toml",
+    "package.json",
+    "tsconfig.base.json",
+    "tsconfig.json",
+    ".nvmrc",
+    ".node-version",
+];
 const SCRIPTS: [&str; 4] = ["build", "bundle", "test", "lint"];
 
 /// What `npm init` writes when there are no tests.
@@ -72,14 +83,19 @@ impl Manifest {
 }
 
 pub async fn find(repository: &Repository, findings: &mut Findings) -> Result<Vec<Project>, String> {
-    let dirs = workspace::packages(repository, findings).await?;
+    let Some(js) = &repository.javascript else { return Ok(Vec::new()) };
+    let dirs = workspace::packages(repository, js, findings).await?;
     let packages = dirs.into_iter().map(|dir| Ok((Manifest::read(repository, &dir)?, dir))).collect::<Result<Vec<_>, String>>()?;
-    let has_lockfile = repository.has("pnpm-lock.yaml");
-    if !has_lockfile && !packages.is_empty() {
-        findings.warnings.push("js: no pnpm-lock.yaml: tt-cache never creates one in your checkout; js tasks refuse to run".to_owned());
+    if let Some(warning) = js.warning(&repository.root).filter(|_| !packages.is_empty()) {
+        findings.warnings.push(format!("js: {warning}"));
     }
     // the lockfile is not one of them: each package has its own part of it in the key
-    let shared: Vec<_> = SHARED.iter().filter(|name| repository.has(name)).map(|name| (*name).to_owned()).collect();
+    let mut shared: Vec<_> = SHARED.iter().filter(|name| repository.has(name)).map(|name| (*name).to_owned()).collect();
+    // of patch-package and Bun. Unlike the lockfile of pnpm, theirs do not say what is in a patch. Also when there is none yet: a first patch does not
+    // change the graph
+    if !js.manager.is_strict() {
+        shared.push("patches/**".to_owned());
+    }
     let mut projects = Vec::new();
     for (manifest, dir) in &packages {
         let folder = repository.path(dir);
@@ -94,13 +110,15 @@ pub async fn find(repository: &Repository, findings: &mut Findings) -> Result<Ve
         }
         for script in SCRIPTS {
             if let Some(text) = manifest.script(script).filter(|text| !NO_TEST.is_match(text)) {
-                project.tasks.insert(script.to_owned(), task(script, text, dir, &outputs, has_lockfile));
+                project.tasks.insert(script.to_owned(), task(script, text, dir, &outputs, js, &repository.root));
             }
         }
         projects.push(project);
     }
     let names: BTreeMap<_, _> = projects.iter().map(|project| (project.name.clone(), project.key())).collect();
-    let released = std::fs::read_to_string(repository.path("pnpm-lock.yaml")).ok().and_then(|text| from_registry(&text)).unwrap_or_default();
+    // the other package managers are not asked: a build then waits for a package that it may not use
+    let lockfile = js.lockfile.as_ref().filter(|_| js.manager.is_strict()).and_then(|name| std::fs::read_to_string(repository.path(name)).ok());
+    let released = lockfile.and_then(|text| from_registry(&text)).unwrap_or_default();
     for (project, (manifest, _)) in projects.iter_mut().zip(&packages) {
         let key = project.key();
         let needed = manifest.needs().chain(manifest.dev_dependencies.keys()).filter_map(|name| names.get(name));
@@ -151,15 +169,16 @@ fn outputs(repository: &Repository, dir: &str, manifest: &Manifest) -> Result<Ve
 }
 
 /// The script runs in the package: it finds the other packages of the workspace at their real places.
-fn task(name: &str, script: &str, dir: &str, outputs: &Result<Vec<String>, String>, has_lockfile: bool) -> Task {
-    let native = format!("pnpm run {name}");
-    let mut task = Task { cwd: dir.to_owned(), steps: vec![native.clone()], native, mode: Mode::InPlace, ..Task::default() };
+fn task(name: &str, script: &str, dir: &str, outputs: &Result<Vec<String>, String>, js: &JavaScript, root: &Path) -> Task {
+    let native = format!("{} run {name}", js.manager);
+    let mut task = Task { cwd: dir.to_owned(), steps: vec![js.script(name, root)], native, mode: Mode::InPlace, ..Task::default() };
     let refuse = |task: &mut Task, message: &str, why: &str| {
         task.steps = vec![format!("echo {} >&2", quoted(message)), "false".to_owned()];
         task.uncached = Some(why.to_owned());
     };
-    if !has_lockfile {
-        refuse(&mut task, "tt-cache: no pnpm-lock.yaml: tt-cache never creates one in your checkout", "no pnpm-lock.yaml");
+    if js.lockfile.is_none() {
+        let missing = js.missing();
+        refuse(&mut task, &format!("tt-cache: {missing}: tt-cache never creates one in your checkout"), &missing);
     }
     if !matches!(name, "build" | "bundle") {
         return task;
@@ -184,8 +203,8 @@ fn quoted(text: &str) -> String {
     format!("'{}'", text.replace('\'', r#"'"'"'"#))
 }
 
-/// Turborepo refuses a graph with a loop, and pnpm allows one. A dev-dependency in a loop is left out. The build can still read that package, and no key
-/// would show it, so the project runs uncached.
+/// Turborepo refuses a graph with a loop, and package managers allow one. A dev-dependency in a loop is left out. The build can still read that package, and
+/// no key would show it, so the project runs uncached.
 fn cut_loops(projects: &mut [Project], manifests: &[&Manifest], names: &BTreeMap<String, Key>, findings: &mut Findings) {
     let graph = |projects: &[Project]| projects.iter().map(|project| (project.key(), project.deps.clone())).collect::<BTreeMap<_, _>>();
     let before = graph(projects);

@@ -3,7 +3,10 @@
   "names": [".env", ".env.*", ".netrc", "credentials", ".pypirc", ".git-credentials"],
   "allow": [".env.example", ".env.sample", ".env.template"],
   "exts": [".pem", ".key", ".pfx", ".p12"],
-  "content_checked": {".npmrc": "(?im)^\\s*(?://[^\\s=]+:)?_?(auth|authToken|password|_password|username)\\s*="},
+  "content_checked": {".npmrc": "(?im)^\\s*(?://[^\\s=]+:)?_?(auth|authToken|password|_password|username)\\s*=",
+    ".yarnrc.yml": "(?im)^\\s*[\"']?npm(AuthToken|AuthIdent)[\"']?\\s*:\\s*[\"']?[^\\s\"'$#]",
+    ".yarnrc": "(?im)_(auth|authToken|password)[\"']?\\s",
+    "bunfig.toml": "(?im)\\b(token|password)\\s*=\\s*[\"'][^$\"']"},
   "output_content": [
     "(?m)(?:^[ \\t]*|//[^\\s'\"]{1,200}/:)_auth(?:Token)?[ \\t]*=[ \\t]*[\"']?[A-Za-z0-9+/=_.\\-]{8,}",
     "[\"'](?:[^\\s\"'\\\\]{1,200}:)?_auth(?:Token)?\\\\*[\"'][ \\t]*:[ \\t]*\\\\*[\"'][A-Za-z0-9+/=_.\\-]{8,}\\\\*[\"']",

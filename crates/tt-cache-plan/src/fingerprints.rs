@@ -12,6 +12,7 @@ use tt_cache_stage::{VERSION, hash};
 
 use crate::{
     files::{keep_only, write_json},
+    javascript::PackageManager,
     lockfile,
     manifest::{Manifest, Project},
     nuget,
@@ -25,7 +26,7 @@ const OF_TT_CACHE: [&str; 2] = ["tt-gen/redirect.props", "tt-gen/no-new-lock.tar
 pub async fn write(home: &Path, folder: &Folder, vars: &Vars) -> Result<Vec<String>, String> {
     let (manifest, root) = (Manifest::read(folder)?, folder.checkout());
     let place = |project: &Project| -> Place { (project.lang.clone(), root.join(&project.dir)) };
-    let tools = Tools::of(vars);
+    let tools = Tools::of(vars, manifest.js.as_ref().map_or(PackageManager::Npm, |js| js.manager));
     let (platform, versions) = (tools.platform().await, tools.versions(manifest.projects.values().map(place).collect()).await);
     let code = version(home)?;
     let public_env: BTreeMap<_, _> = manifest.public_env.iter().map(|path| (path, checksum(&root.join(path)))).collect();
@@ -58,21 +59,49 @@ pub async fn write(home: &Path, folder: &Folder, vars: &Vars) -> Result<Vec<Stri
 
 fn write_lockfile_parts(manifest: &Manifest, root: &Path, state: &Path) -> Result<(), String> {
     let (folder, mut names) = (state.join("locks"), BTreeSet::new());
-    let lockfile = root.join("pnpm-lock.yaml");
-    // one that is there but cannot be read must not look like none
-    let lockfile = match fs::read_to_string(&lockfile) {
-        Err(error) if lockfile.exists() => return Err(format!("cannot read {}: {error}", lockfile.display())),
-        lockfile => lockfile.ok(),
-    };
+    let lockfile = Lockfile::read(manifest, root)?;
     for (name, project) in manifest.projects.iter().filter(|(_, project)| project.lang == "js") {
         let needed = project.closure.iter().filter_map(|name| manifest.projects.get(name)).filter(|project| project.lang == "js");
         let folders = needed.chain([project]).map(|project| project.dir.as_str()).collect();
-        let part = lockfile.as_deref().map_or_else(|| "no pnpm-lock.yaml\n".to_owned(), |lockfile| lockfile::part_for(lockfile, &folders));
+        let part = lockfile.part_for(&folders);
         let file = folder.join(format!("{name}.slice"));
         fs::create_dir_all(&folder).and_then(|()| fs::write(&file, part)).map_err(|e| format!("cannot write {}: {e}", file.display()))?;
         names.insert(format!("{name}.slice"));
     }
     keep_only(&folder, &names)
+}
+
+/// Of the JavaScript packages, for the keys.
+enum Lockfile {
+    Missing,
+    /// Each package has its own part.
+    Pnpm(String),
+    /// Every package can read what others declare, so all of it counts.
+    Whole(String),
+}
+
+impl Lockfile {
+    fn read(manifest: &Manifest, root: &Path) -> Result<Self, String> {
+        let Some((manager, name)) = manifest.js.as_ref().and_then(|js| Some((js.manager, js.lockfile.as_ref()?))) else {
+            return Ok(Self::Missing);
+        };
+        let lockfile = root.join(name);
+        let failed = |error| format!("cannot read {}: {error}", lockfile.display());
+        if manager.is_strict() {
+            return Ok(Self::Pnpm(fs::read_to_string(&lockfile).map_err(failed)?));
+        }
+        // that of older versions of Bun is no text
+        let checksum = hash::of_bytes(&fs::read(&lockfile).map_err(failed)?);
+        Ok(Self::Whole(format!("{name} {checksum}\n")))
+    }
+
+    fn part_for(&self, folders: &BTreeSet<&str>) -> String {
+        match self {
+            Self::Missing => "no lockfile\n".to_owned(),
+            Self::Pnpm(lockfile) => lockfile::part_for(lockfile, folders),
+            Self::Whole(checksum) => checksum.clone(),
+        }
+    }
 }
 
 /// Of the code of tt-cache that decides what a task stores.
@@ -140,7 +169,7 @@ mod tests {
         let solution = read("all");
         assert_eq!((&solution["checkout"], &solution["secret-files"]), (&json!(root), &json!({ "a/x.key": "present", "gone.key": "absent" })));
         assert!(read("web")["checkout"].is_null() && read("web")["platform"]["machine"].is_string());
-        assert_eq!(fs::read_to_string(folder.path().join("state/locks/web.slice")).unwrap(), "no pnpm-lock.yaml\n");
+        assert_eq!(fs::read_to_string(folder.path().join("state/locks/web.slice")).unwrap(), "no lockfile\n");
         assert!(read("gone").is_null() && !folder.path().join("state/locks/gone.slice").exists());
         assert!(run().await.is_empty());
 
@@ -150,6 +179,26 @@ mod tests {
         assert_eq!(run().await, ["NuGet.config (sanitized) changed for all"]);
         sample.write("home/tt-gen/redirect.props", "new");
         assert_eq!(run().await.len(), 4);
+    }
+
+    #[test]
+    fn lockfiles() {
+        let sample = Sample::new(json!({ "a": { "lang": "js", "dir": "a" }, "b": { "lang": "js", "dir": "b" } }));
+        let (root, mut manifest) = (sample.dir.path(), Manifest::read(&sample.decisions.folder).unwrap());
+        let mut parts = |manager: &str, lockfile: &str, text: &[u8]| {
+            manifest.js = serde_json::from_value(json!({ "manager": manager, "lockfile": lockfile })).unwrap();
+            fs::write(root.join(lockfile), text).unwrap();
+            write_lockfile_parts(&manifest, root, root).unwrap();
+            ["a", "b"].map(|name| fs::read_to_string(root.join(format!("locks/{name}.slice"))).unwrap())
+        };
+        let pnpm = "lockfileVersion: '9.0'\n\nimporters:\n\n  a: {}\n\n  b: {}\n\nsnapshots:\n\n  x@1.0.0: {}\n";
+        let [a, b] = parts("pnpm", "pnpm-lock.yaml", pnpm.as_bytes());
+        assert!(a.contains("a: {}") && !a.contains("b: {}") && a != b);
+        let [a, b] = parts("bun", "bun.lockb", &[0xff, 1]);
+        assert!(a.starts_with("bun.lockb ") && a == b);
+        assert_ne!(parts("bun", "bun.lockb", &[0xff, 2])[0], a);
+        fs::remove_file(root.join("bun.lockb")).unwrap();
+        assert!(write_lockfile_parts(&manifest, root, root).unwrap_err().contains("cannot read"), "it must not look like none");
     }
 
     #[tokio::test]

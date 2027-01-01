@@ -103,7 +103,10 @@ async fn a_loop_of_dev_dependencies_is_cut() {
 async fn which_folders_are_packages() {
     let folders = async |files: &[(&str, &str)]| {
         let mut findings = Findings::default();
-        workspace::packages(&Sample::new(files).repository(), &mut findings).await.map(|found| (found, findings.warnings.len()))
+        let sample = Sample::new(files);
+        let repository = sample.repository();
+        let Some(js) = &repository.javascript else { return Ok((BTreeSet::new(), 0)) };
+        workspace::packages(&repository, js, &mut findings).await.map(|found| (found, findings.warnings.len()))
     };
     let all = |patterns: &'static str| {
         let others = ["packages/ok", "packages/old/z", "node_modules/x", "packages/ok/node_modules/y", "packages/ok/dist/z"];
@@ -120,7 +123,8 @@ async fn which_folders_are_packages() {
     assert_eq!(find(patterns).await, Ok((set(&["packages/ok"]), 1)), "it would match .turboturbo/pkgs/*, too");
     assert_eq!(find(r#"{ "workspaces": { "packages": ["packages/*"] } }"#).await, Ok((set(&["packages/ok"]), 0)));
     assert_eq!(find("{}").await, Ok((set(&[""]), 0)));
-    assert!(find(r#"{ "workspaces": ["packages/{a,b}"] }"#).await.is_err());
+    assert_eq!(find(r#"{ "workspaces": ["{apps,packages}/{o,a}k", "{x,packages/old}/*"] }"#).await, Ok((set(&["packages/ok", "packages/old/z"]), 0)));
+    assert!(find(r#"{ "workspaces": ["packages/{1..3}"] }"#).await.is_err());
     assert_eq!(folders(&[]).await, Ok((set(&[]), 0)));
 }
 
@@ -187,4 +191,21 @@ async fn a_released_version_of_a_package_in_the_workspace() {
     let restores = |manifest: &Value| manifest["projects"]["js-b"]["restores"].clone();
     assert_eq!((&restores(&with_link)["build"], &restores(&with_release)["build"]), (&json!([["js-a", "build"]]), &Value::Null));
     assert_ne!(with_link["graph"]["pnpm-lock.yaml"], with_release["graph"]["pnpm-lock.yaml"], "the graph is out of date");
+}
+
+#[tokio::test]
+async fn the_other_package_managers() {
+    let package = json!({ "name": "a", "main": "dist/a.js", "scripts": { "build": "x" } });
+    let settings = "npmAuthToken: \"${NPM_TOKEN}\"\n";
+    for (lockfile, step) in [("package-lock.json", "npm run build"), ("bun.lock", "bun run build"), ("yarn.lock", "NPM_TOKEN= yarn run build")] {
+        let files = [("package.json", r#"{ "workspaces": ["p/*"] }"#), (lockfile, ""), (".yarnrc.yml", settings)];
+        let sample = Sample::new(&files);
+        sample.write("p/a/package.json", &package.to_string());
+        sample.git(&["add", "-A"]);
+        let (projects, findings) = projects(&sample).await;
+        let build = &projects[0].tasks["build"];
+        assert_eq!((&build.steps, &build.uncached), (&vec![step.to_owned()], &None));
+        assert_eq!(projects[0].shared_inputs, [".yarnrc.yml", "package.json", "patches/**"], "their lockfiles do not say what is in a patch");
+        assert!(findings.warnings.is_empty(), "{:?}", findings.warnings);
+    }
 }

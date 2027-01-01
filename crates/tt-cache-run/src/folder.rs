@@ -28,7 +28,7 @@ const OF_ONE_RUN: [&str; 13] = [
     "sccache-stats.json",
     "dncache",
     "dry.json",
-    "pnpm-install.sec",
+    "js-install.sec",
     NOT_INSTALLED,
 ];
 /// There while the JavaScript packages are not installed, because the cache has every task.

@@ -3,6 +3,8 @@ use std::collections::BTreeMap;
 use serde::Deserialize;
 use tt_cache_run::Folder;
 
+use crate::javascript::JavaScript;
+
 /// What the generator found out about the projects: `.turboturbo/manifest.json`. Paths are relative to the checkout, `.` or nothing is the checkout.
 #[derive(Default, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
@@ -12,6 +14,8 @@ pub struct Manifest {
     pub secret_files: Vec<String>,
     /// `.env` files that the user declared to have no secrets. They are in every key.
     pub public_env: Vec<String>,
+    /// How the JavaScript packages are installed.
+    pub js: Option<JavaScript>,
 }
 
 #[derive(Default, Deserialize)]
