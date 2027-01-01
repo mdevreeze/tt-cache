@@ -13,8 +13,9 @@ use crate::{
     manifest::{Manifest, Project},
 };
 
-/// The scripts of a package in the workspace that `pnpm install` runs.
-const SCRIPTS: [&str; 8] = ["pnpm:devPreinstall", "preinstall", "install", "postinstall", "prepublish", "preprepare", "prepare", "postprepare"];
+/// The scripts of a package in the workspace that an install runs, with one of the package managers.
+const SCRIPTS: [&str; 9] =
+    ["pnpm:devPreinstall", "dependencies", "preinstall", "install", "postinstall", "prepublish", "preprepare", "prepare", "postprepare"];
 /// These only write hooks for Git, which no build reads.
 const HOOKS: [&str; 5] = ["husky", "husky install", "simple-git-hooks", "lefthook install", "true"];
 
@@ -77,7 +78,7 @@ fn folders<'a>(manifest: &'a Manifest, planned: &[Planned]) -> BTreeSet<&'a str>
     projects.flat_map(needed).flat_map(Project::folders).map(String::as_str).chain([""]).collect()
 }
 
-fn install_script(decisions: &Decisions, folder: &str) -> Option<String> {
+pub fn install_script(decisions: &Decisions, folder: &str) -> Option<String> {
     let text = fs::read_to_string(decisions.root().join(folder).join("package.json")).ok()?;
     let package: Value = serde_json::from_str(text.trim_start_matches('\u{feff}')).ok()?;
     let only_hooks = |script: &str| script.split("&&").flat_map(|part| part.split("||")).all(|command| HOOKS.contains(&command.trim()));

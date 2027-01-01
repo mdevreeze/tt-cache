@@ -72,6 +72,9 @@ pub struct Override {
     /// Files of a project that none of its tasks read, relative to its folder.
     #[serde(default)]
     pub unread: Vec<String>,
+    /// Files that the tasks read and that tt-cache does not know about, relative to its folder. They can be anywhere in the checkout.
+    #[serde(default)]
+    pub inputs: Vec<String>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -132,10 +135,10 @@ impl Settings {
             *folder = path;
         }
         for one in &settings.overrides {
-            let mut patterns = one.outputs.iter().chain(&one.unread).peekable();
+            let mut patterns = one.outputs.iter().chain(&one.unread).chain(&one.inputs).peekable();
             if one.secrets.is_none() && patterns.peek().is_none() || patterns.any(String::is_empty) {
                 return Err(format!(
-                    "{FILE}: the override of {:?} needs `secrets = \"exclude\"` or a list of `outputs` or `unread` files",
+                    "{FILE}: the override of {:?} needs `secrets = \"exclude\"` or a list of `outputs`, `inputs` or `unread` files",
                     one.project
                 ));
             }
@@ -193,7 +196,7 @@ mod tests {
             ("sulution = 1", "unknown field `sulution`"),
             ("[[link]]\nproducer = \"a\"", "missing field `consumer`"),
             ("[[override]]\nproject = \"a\"", "needs `secrets"),
-            ("[[override]]\nproject = \"a\"\nunread = [\"\"]", "or `unread`"),
+            ("[[override]]\nproject = \"a\"\nunread = [\"\"]", "`unread` files"),
             ("[[override]]\nproject = \"a\"\nsecrets = \"keep\"", "unknown variant `keep`"),
             ("[[override]]\nproject = \"a\"\nunlocked = \"cache\"", "unknown field `unlocked`"),
             ("[[public_env]]\nfile = \".env\"\nreason = \" \"", "needs a reason"),

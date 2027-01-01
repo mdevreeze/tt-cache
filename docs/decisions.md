@@ -15,6 +15,33 @@ Michael asked for it: developers work on Macs, and until now tt-cache only ran i
 - **Tests run on GitHub's Mac runners**, for pull requests and on `main`: the Rust suite, the service, sccache, mise, `tt-cache run`, the mock monorepo and the package. The long .NET
   suite runs on Linux only; the package's smoke test covers .NET on a Mac.
 
+## 2026-12-31 · tt-cache names the files that it missed
+
+Michael asked for it, after mise's use of strace as an example. A task could read a file that no key has, and nobody knew before a hit gave an old result. In TanStack Query it found
+one at once: the build of every package reads `scripts/getTsdownConfig.js`. This is the first part of [issue 28](https://github.com/mdevreeze/tt-cache/issues/28). The keys themselves do not follow from what a task opened.
+
+- **inotify, not strace or a preloaded library.** The kernel says which files in a folder were opened. It needs no other program and no rights, sees static programs such as esbuild, and
+  costs little: the tests of click took 7.05 s without and 7.18 s with it, on average of four runs. strace made the tests of Redux Toolkit almost three times as slow.
+- **What that costs:** Linux does not say which process it was. So a run in CI does not name what a task at the same time may have read, `tt-cache verify` runs one task at a time, and
+  outside CI, where editors open files too, it is off.
+- **A message, not a refusal.** Tools open files that do not matter, and then every such build would run uncached.
+- **`inputs` in `turboturbo.toml`** is new: until now a file outside the project could not be declared at all. Its files go into the state that already has the documentation that code
+  names, so they also work for files that the patterns leave out.
+- **The manifests of other projects are left out**, because package managers open all of them for every task.
+
+## 2026-12-31 · npm, Yarn and Bun
+
+Michael asked for them, because only projects with pnpm ran. The generator now finds the package manager once, and writes it into the manifest for all later steps.
+
+- **The whole lockfile is in the key of every JavaScript project**, not the part that the project declares, as with pnpm. In the one `node_modules` that npm, Yarn and Bun can make, a project
+  also reads what others declare: TypeScript takes in every `@types` package there without being asked. A part would give wrong hits. The price is that an update of any package builds
+  all of them again.
+- **No install of only some packages**, for the same reason: the result of a build would depend on what the run left out. An install that is not needed at all is still left out.
+- **`npm ci` only when something changed.** It removes `node_modules` first, which on a developer's machine would happen in every run. An install script can read files that nobody
+  knows, so a repository with one installs every time.
+- **What `package.json` names counts before the lockfiles.** With several lockfiles and no name, the order is pnpm, Bun, Yarn, npm, and a warning says so.
+- **No package stores for them.** Restoring those of pnpm and uv was slower than a fresh install on GitHub's runners.
+
 ## 2026-12-31 · An edit during a run does not get into the cache
 
 Turborepo makes all keys before the first task. So an edit during a build stored the output of the new source under the key of the old one, and a later run with the old source

@@ -69,7 +69,7 @@ async fn both_builds() {
     let calls = sample.calls();
     let args = "run build --filter=@tt-cache/a --filter=!@tt-cache/b";
     assert_eq!(calls[0], format!("{} {args} dev=0 off= copy= locked=x", sample.folder.checkout().display()));
-    assert!(calls[1].ends_with(&format!("/repo {args} --force dev= off=1 copy=1 locked=")), "{}", calls[1]);
+    assert!(calls[1].ends_with(&format!("/repo {args} --force --concurrency=1 dev= off=1 copy=1 locked=")), "{}", calls[1]);
     let copy = calls[1].split(' ').next().unwrap();
     assert!(!Path::new(copy).exists() && copy != sample.folder.checkout().to_str().unwrap());
 }

@@ -1,15 +1,15 @@
 use std::collections::BTreeSet;
 
 use serde::Deserialize;
-use tt_cache_plan::files::join;
+use tt_cache_plan::{JavaScript, PackageManager, files::join};
 use tt_cache_stage::Glob;
 
 use super::Manifest;
 use crate::repository::{Findings, Repository, can_have_sources, split};
 
 /// The folders of the JavaScript packages. pnpm lists its own workspace. `workspaces` in `package.json` is for the other package managers.
-pub async fn packages(repository: &Repository, findings: &mut Findings) -> Result<BTreeSet<String>, String> {
-    if repository.has("pnpm-workspace.yaml") {
+pub async fn packages(repository: &Repository, js: &JavaScript, findings: &mut Findings) -> Result<BTreeSet<String>, String> {
+    if js.manager == PackageManager::Pnpm && repository.has("pnpm-workspace.yaml") {
         return listed_by_pnpm(repository).await;
     }
     if !repository.has("package.json") {
@@ -17,12 +17,12 @@ pub async fn packages(repository: &Repository, findings: &mut Findings) -> Resul
     }
     let workspaces = Manifest::read(repository, "")?.workspaces;
     let patterns = workspaces.get("packages").unwrap_or(&workspaces).as_array().cloned().unwrap_or_default();
-    let patterns: Vec<_> = patterns.iter().filter_map(|pattern| pattern.as_str()).collect();
+    let patterns: Vec<_> = patterns.iter().filter_map(|pattern| pattern.as_str()).flat_map(alternatives).collect();
     if patterns.is_empty() {
         return Ok(BTreeSet::from([String::new()]));
     }
     if let Some(bad) = patterns.iter().find(|pattern| pattern.contains(['{', '}', '[', ']', '(', ')', '\\']) || matches!(pattern.trim(), "" | "!")) {
-        return Err(format!("package.json workspaces: pattern {bad:?} uses syntax that tt-cache cannot read without a pnpm-workspace.yaml"));
+        return Err(format!("package.json workspaces: pattern {bad:?} uses syntax that tt-cache cannot read"));
     }
     let globs = |is_wanted: bool| -> Vec<Glob> {
         let patterns = patterns.iter().filter(|pattern| pattern.starts_with('!') != is_wanted);
@@ -40,6 +40,18 @@ pub async fn packages(repository: &Repository, findings: &mut Findings) -> Resul
     let dirs = packages.map(|(dir, _)| dir).filter(|dir| dir.split('/').all(can_have_sources) && repository.has(&join(dir, "package.json")));
     let is_member = |dir: &&str| wanted.iter().any(|glob| glob.matches(dir)) && !unwanted.iter().any(|glob| glob.matches(dir));
     Ok(dirs.filter(is_member).map(str::to_owned).collect())
+}
+
+/// `a/{b,c}` is `a/b` and `a/c`. Turns the last braces with a comma into patterns, and then those before them.
+fn alternatives(pattern: &str) -> Vec<String> {
+    let found = pattern.rfind('{').and_then(|open| Some((open, open + pattern[open..].find('}')?)));
+    match found {
+        Some((open, close)) if pattern[open..close].contains(',') => {
+            let each = pattern[open + 1..close].split(',');
+            each.flat_map(|one| alternatives(&format!("{}{one}{}", &pattern[..open], &pattern[close + 1..]))).collect()
+        }
+        _ => vec![pattern.to_owned()],
+    }
 }
 
 #[derive(Deserialize)]
