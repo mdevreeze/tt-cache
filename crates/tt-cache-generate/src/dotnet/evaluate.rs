@@ -253,6 +253,6 @@ fn why_not_locked(repository: &Repository, dir: &str, evaluation: &Evaluation, d
     if !dotnet.has_lockfile {
         return Some("no packages.lock.json: package resolution is not part of any key".to_owned());
     }
-    let is_new = !repository.tracked.is_empty() && !repository.tracked.contains(&standard);
+    let is_new = !repository.tracked().is_empty() && !repository.tracked().contains(&standard);
     is_new.then(|| format!("{standard} is not tracked by git: the key only covers what a clean checkout has"))
 }

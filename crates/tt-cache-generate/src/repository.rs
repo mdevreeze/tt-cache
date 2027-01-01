@@ -4,6 +4,7 @@ use std::{
     fs,
     path::{Path, PathBuf},
     process::{Output, Stdio},
+    sync::OnceLock,
     time::Duration,
 };
 
@@ -26,10 +27,10 @@ pub struct Repository {
     /// `Release`, or what `TT_CACHE_DOTNET_CONFIGURATION` says.
     pub configuration: String,
     pub javascript: Option<JavaScript>,
-    /// The files in Git.
-    pub tracked: BTreeSet<String>,
-    /// These, and new files that Git does not ignore.
-    pub known: BTreeSet<String>,
+    /// The check before a run often needs none of what Git knows.
+    git: Decisions,
+    tracked: OnceLock<BTreeSet<String>>,
+    known: OnceLock<BTreeSet<String>>,
     /// All files in folders that can hold sources, except those that `exclude` names. In order.
     pub sources: Vec<String>,
 }
@@ -51,7 +52,6 @@ impl Repository {
         let root = root.canonicalize().map_err(|e| format!("{}: {e}", root.display()))?;
         let settings = Settings::read(&root)?;
         let git = Decisions::of(&root, vars.clone());
-        let tracked = git.git(&["ls-files", "-z"]).unwrap_or_default().split_terminator('\0').map(str::to_owned).collect();
         let mut sources = Vec::new();
         files::walk(&root, "", &mut |entry| {
             if !entry.is_folder {
@@ -62,7 +62,19 @@ impl Repository {
         sources.sort_unstable();
         let configuration = vars.get("TT_CACHE_DOTNET_CONFIGURATION").unwrap_or("Release").to_owned();
         let javascript = JavaScript::find(&root);
-        Ok(Self { home: home.to_owned(), javascript, known: git.known_files(), vars: vars.clone(), root, settings, configuration, tracked, sources })
+        let (home, tracked, known) = (home.to_owned(), OnceLock::new(), OnceLock::new());
+        Ok(Self { home, javascript, vars: vars.clone(), root, settings, configuration, git, tracked, known, sources })
+    }
+
+    /// The files in Git.
+    pub fn tracked(&self) -> &BTreeSet<String> {
+        let list = || self.git.git(&["ls-files", "-z"]).unwrap_or_default();
+        self.tracked.get_or_init(|| list().split_terminator('\0').map(str::to_owned).collect())
+    }
+
+    /// These, and new files that Git does not ignore.
+    pub fn known(&self) -> &BTreeSet<String> {
+        self.known.get_or_init(|| self.git.known_files())
     }
 
     pub fn path(&self, path: &str) -> PathBuf {
@@ -86,16 +98,16 @@ impl Repository {
 
     /// Whether Git has this file, or files in this folder.
     pub fn is_tracked(&self, path: &str) -> bool {
-        self.tracked.contains(path) || self.tracked_in(path).next().is_some()
+        self.tracked().contains(path) || self.tracked_in(path).next().is_some()
     }
 
     pub fn tracked_in(&self, folder: &str) -> impl Iterator<Item = &String> {
-        below(&self.tracked, folder)
+        below(self.tracked(), folder)
     }
 
     /// Whether the user has files in this folder.
     pub fn is_known_folder(&self, folder: &str) -> bool {
-        below(&self.known, folder).next().is_some()
+        below(self.known(), folder).next().is_some()
     }
 
     /// The files with one of these names in the folder and in all folders around it, the closest first.

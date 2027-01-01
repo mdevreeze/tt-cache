@@ -2865,6 +2865,26 @@ class P5_SolutionInputsStayBounded(unittest.TestCase):
         self.assertEqual([k for k in found if k.startswith("src/")], ["src/Group07/Mod0007/C.cs"])
 
 
+class P5_SecretsInNoKey(unittest.TestCase):
+    """the generator gives Turborepo few patterns for all secrets, whose letters count in any case"""
+
+    @unittest.skipUnless(find_turbo(), "no Turborepo: run tt-cache/install-turbo.sh")
+    def test_turbo_leaves_out_secrets_and_nothing_else(self):
+        secrets = [".env", ".ENV", ".env.local", ".Env.Exampl", ".env.examples", ".env.s", ".netrc", "Credentials", ".pypirc", ".git-credentials",
+                   "a.pem", "B.PEM", "c.Key", "d.pfx", "e.p12", "NuGet.Config", ".npmrc", ".aws/x", ".SSH/deep/y", ".kube/config"]
+        sources = [".env.example", ".ENV.Sample", ".env.template", ".envrc", "x.env", "credentials.ts", "a.pem.ts", "pem", "my.npmrc", "aws/x", ".dockerx/y"]
+        r = temp_repo(self, {"package.json": '{"name":"root","private":true}', "pnpm-workspace.yaml": "packages: ['Lib']\n",
+                             "pnpm-lock.yaml": "lockfileVersion: '9.0'\n\nimporters:\n\n  .: {}\n\n  Lib: {}\n",
+                             "Lib/package.json": '{"name":"lib","version":"1.0.0","main":"dist/i.js","scripts":{"build":"node b.js"}}',
+                             **{f"Lib/{folder}{name}": "x" for folder in ("", "src/deep/") for name in secrets + sources}})
+        gen_into(self, r)
+        res = run(find_turbo(), "run", "build", "--dry=json", cwd=r / ".turboturbo")
+        self.assertEqual(res.returncode, 0, res.stderr[-2000:])
+        found = {re.sub(r"^(\.\./)+", "", k) for task in json.loads(res.stdout)["tasks"] for k in task["inputs"]}
+        found = {k for k in found if k.startswith("Lib/") and k != "Lib/package.json"}
+        self.assertEqual(found, {f"Lib/{folder}{name}" for folder in ("", "src/deep/") for name in sources})
+
+
 class P5_UncachedInPlaceNoHandoff(unittest.TestCase):
     """an uncached in-place build that no task reads (OrchardCore: no lockfiles, 2.6 GB of bin/) captures nothing; with a consumer
     it still hands its outputs over, run-locally"""

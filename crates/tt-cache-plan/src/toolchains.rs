@@ -12,9 +12,9 @@ use regex::Regex;
 use rustix::system::uname;
 use serde_json::Value;
 use tokio::{process::Command, sync::Mutex, time::timeout};
-use tt_cache_run::Vars;
+use tt_cache_run::{Folder, Vars};
 
-use crate::javascript::PackageManager;
+use crate::{javascript::PackageManager, manifest::Manifest};
 
 /// What a tool says about itself, by name.
 pub type Versions = BTreeMap<String, String>;
@@ -52,17 +52,52 @@ static WORKLOAD: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^[a-z0-9-]+ \S+
 static REVISION: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"Pkg\.Revision\s*=\s*(\S+)").expect("a constant"));
 static JAVA_VERSION: LazyLock<Regex> = LazyLock::new(|| Regex::new(r#"JAVA_VERSION="([^"]+)""#).expect("a constant"));
 
+/// Several processes of pnpm at once can break its cache.
+pub static ALONE: Mutex<()> = Mutex::const_new(());
+
+/// Where a run has its package stores. These change no version.
+const STORES: [&str; 4] = ["npm_config_store_dir", "pnpm_config_store_dir", "UV_CACHE_DIR", "NUGET_PACKAGES"];
+
+/// The versions of node and the package manager, asked at the start of a run: pnpm takes longer to answer than all files take to read.
+pub struct Early {
+    vars: Vars,
+    manager: PackageManager,
+    /// By the folder that chooses them.
+    versions: BTreeMap<Option<PathBuf>, Versions>,
+}
+
+impl Early {
+    /// For the projects that an earlier `tt-cache gen` found. `None` when there are none.
+    pub async fn ask(folder: &Folder, vars: Vars) -> Option<Self> {
+        let manifest = Manifest::read(folder).ok()?;
+        let manager = manifest.js.as_ref()?.manager;
+        let folders = manifest.projects.values().filter(|project| project.lang == "js").map(|project| folder.checkout().join(&project.dir));
+        let chosen: BTreeMap<_, _> = folders.map(|folder| (chosen_in(&folder), folder)).collect();
+        let tools = Tools::of(&vars, manager, None);
+        let mut versions = BTreeMap::new();
+        for (chosen_in, folder) in chosen {
+            versions.insert(chosen_in, tools.versions_in("js", &folder).await);
+        }
+        Some(Self { vars, manager, versions })
+    }
+
+    /// Whether the tools would say the same with these variables.
+    fn is_for(&self, vars: &Vars, manager: PackageManager) -> bool {
+        let others = |vars: &Vars| vars.iter().filter(|(name, _)| !STORES.iter().any(|store| name == store)).collect::<Vec<_>>();
+        self.manager == manager && others(&self.vars) == others(vars)
+    }
+}
+
 /// The tools as the builds will find them, with the variables of this run.
 pub struct Tools<'a> {
     vars: &'a Vars,
     manager: PackageManager,
-    /// Several processes of pnpm at once can break its cache.
-    alone: Mutex<()>,
+    early: Option<Early>,
 }
 
 impl<'a> Tools<'a> {
-    pub fn of(vars: &'a Vars, manager: PackageManager) -> Self {
-        Self { vars, manager, alone: Mutex::new(()) }
+    pub fn of(vars: &'a Vars, manager: PackageManager, early: Option<Early>) -> Self {
+        Self { vars, manager, early: early.filter(|early| early.is_for(vars, manager)) }
     }
 
     pub async fn versions(&self, places: BTreeSet<Place>) -> BTreeMap<Place, Versions> {
@@ -72,7 +107,14 @@ impl<'a> Tools<'a> {
             let chosen_in = if language == "js" { chosen_in(&folder) } else { Some(folder.clone()) };
             alike.entry((language, chosen_in)).or_default().push(folder);
         }
-        let ask = async |((language, _), folders): ((String, _), Vec<PathBuf>)| (self.versions_in(&language, &folders[0]).await, language, folders);
+        let ask = async |((language, chosen_in), folders): ((String, _), Vec<PathBuf>)| {
+            let early = self.early.as_ref().filter(|_| language == "js").and_then(|early| early.versions.get(&chosen_in));
+            let versions = match early {
+                Some(versions) => versions.clone(),
+                None => self.versions_in(&language, &folders[0]).await,
+            };
+            (versions, language, folders)
+        };
         let asked: Vec<_> = stream::iter(alike).map(ask).buffer_unordered(SIDE_BY_SIDE).collect().await;
         let each = asked
             .into_iter()
@@ -87,8 +129,10 @@ impl<'a> Tools<'a> {
         let first = async |command: &[&str]| first_line(&ask(command).await);
         let versions = match language {
             "js" => {
-                let _alone = self.alone.lock().await;
-                vec![("node", first(&["node", "--version"]).await), (self.manager.name(), first(&[self.manager.name(), "--version"]).await)]
+                let _alone = ALONE.lock().await;
+                let (node, manager) = (async || first(&["node", "--version"]).await, async || first(&[self.manager.name(), "--version"]).await);
+                let (node, manager) = tokio::join!(node(), manager());
+                vec![("node", node), (self.manager.name(), manager)]
             }
             "rust" => vec![("rustc", in_one_line(&ask(&["rustc", "-vV"]).await)), ("cargo", first(&["cargo", "--version"]).await)],
             "dotnet" => vec![("dotnet-sdk", first(&["dotnet", "--version"]).await)],
@@ -204,7 +248,10 @@ fn android_sdk(vars: &Vars) -> String {
 pub mod tests {
     use std::os::unix::fs::PermissionsExt;
 
+    use serde_json::json;
+
     use super::*;
+    use crate::tests::Sample;
 
     /// Tools that say where they run, and count how often they are asked in `log`.
     pub fn fake(folder: &Path) -> Vars {
@@ -239,7 +286,7 @@ pub mod tests {
             (language.to_owned(), checkout.path().join(folder))
         };
         let places = [place("js", "web"), place("rust", "core"), place("py", "tool"), place("dotnet", "a"), place("dotnet", "b"), place("go", "x")];
-        let found = Tools::of(&vars, PackageManager::Pnpm).versions(places.clone().into()).await;
+        let found = Tools::of(&vars, PackageManager::Pnpm, None).versions(places.clone().into()).await;
         let versions = |at: usize| found[&places[at]].iter().map(|(tool, version)| format!("{tool}={version}")).collect::<Vec<_>>();
         assert_eq!(versions(0), ["node=node in web", "pnpm=pnpm in web"]);
         assert_eq!(versions(1), ["cargo=cargo in core", "rustc=rustc in core more"]);
@@ -265,11 +312,35 @@ pub mod tests {
         write("volta/package.json", r#"{"volta": {"node": "20.0.0"}}"#);
         write("broken/package.json", "{");
         let folders = ["", "a", "b", "own/x", "own/y", "volta", "broken"].map(|folder| ("js".to_owned(), checkout.path().join(folder)));
-        let found = Tools::of(&vars, PackageManager::Pnpm).versions(folders.clone().into()).await;
+        let found = Tools::of(&vars, PackageManager::Pnpm, None).versions(folders.clone().into()).await;
         let nodes = folders.map(|place| found[&place]["node"].clone());
         let root = format!("node in {}", checkout.path().file_name().unwrap().to_string_lossy());
         assert_eq!(nodes, [&*root, &*root, &*root, "node in x", "node in x", "node in volta", "node in broken"]);
         assert_eq!(fs::read_to_string(tools.path().join("log")).unwrap().matches("pnpm --version").count(), 4);
+    }
+
+    #[tokio::test]
+    async fn versions_that_were_asked_early() {
+        let sample = Sample::new(json!({ "web": { "lang": "js", "dir": "web" }, "core": { "lang": "rust", "dir": "core" } }));
+        sample.write("web/package.json", "{}");
+        let (tools, folder) = (tempfile::tempdir().unwrap(), &sample.decisions.folder);
+        let (vars, place) = (fake(tools.path()), ("js".to_owned(), sample.dir.path().join("web")));
+        assert!(Early::ask(folder, vars.clone()).await.is_none(), "without a package manager");
+        let mut manifest = folder.manifest();
+        manifest["js"] = json!({ "manager": "pnpm" });
+        sample.write(".turboturbo/manifest.json", &manifest.to_string());
+        let count = || fs::read_to_string(tools.path().join("log")).unwrap_or_default().matches("pnpm --version").count();
+        for (name, manager, asked) in [
+            ("pnpm_config_store_dir", PackageManager::Pnpm, 1),
+            ("NODE_OPTIONS", PackageManager::Pnpm, 2),
+            ("pnpm_config_store_dir", PackageManager::Bun, 1),
+        ] {
+            let early = Early::ask(folder, vars.clone()).await;
+            let (before, mut vars) = (count() - 1, vars.clone());
+            vars.set(name, "x");
+            let found = Tools::of(&vars, manager, early).versions([place.clone()].into()).await;
+            assert_eq!((found[&place]["node"].as_str(), count() - before), ("node in web", asked), "{name}");
+        }
     }
 
     #[tokio::test]
@@ -279,7 +350,7 @@ pub mod tests {
         vars.set("PATH", tools.path());
         write_tool(tools.path(), "node", "echo v1; exit 1");
         let place = ("js".to_owned(), tools.path().to_owned());
-        let found = Tools::of(&vars, PackageManager::Pnpm).versions([place.clone()].into()).await;
+        let found = Tools::of(&vars, PackageManager::Pnpm, None).versions([place.clone()].into()).await;
         assert_eq!(found[&place].values().collect::<Vec<_>>(), [ABSENT, ABSENT]);
     }
 

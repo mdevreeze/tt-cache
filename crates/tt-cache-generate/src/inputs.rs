@@ -7,7 +7,7 @@ use tt_cache_plan::{
     files::{is_below, join},
     leaves_out_unread, unread_patterns,
 };
-use tt_cache_stage::policy::Policy;
+use tt_cache_stage::{inputs::ANY_CASE, policy::Policy};
 
 use crate::{
     project::{Lang, Project},
@@ -124,30 +124,24 @@ fn few_trees(dirs: &[String], most: usize) -> BTreeSet<String> {
     trees
 }
 
-/// Turborepo looks at the case of letters, and the names of secrets do not depend on it. So each letter becomes a class.
-fn any_case(pattern: &str) -> String {
-    pattern.chars().map(|c| if c.is_alphabetic() { format!("[{}{}]", c.to_lowercase(), c.to_uppercase()) } else { c.to_string() }).collect()
-}
-
+/// Two patterns for all secrets, and not one for each: Turborepo makes its programs again for every task, and that took most of its time for the keys. `(?i)`
+/// makes the rest of a pattern match letters in any case, as the policy does.
 fn without_secrets(base: &str) -> impl Iterator<Item = String> {
-    static PATTERNS: LazyLock<Vec<String>> = LazyLock::new(|| {
+    static PATTERNS: LazyLock<[String; 2]> = LazyLock::new(|| {
         let policy = Policy::get();
-        let names = policy.names.iter().map(|pattern| secret_name(pattern, &policy.allow));
-        let ends = policy.exts.iter().map(|end| format!("*{}", any_case(end)));
-        let never = policy.never_input.iter().map(|name| any_case(name));
-        names.chain(ends).chain(never).chain(policy.dirs.iter().map(|dir| format!("{}/**", any_case(dir)))).collect()
+        let names = policy.names.iter().flat_map(|pattern| secret_names(pattern, &policy.allow));
+        let ends = policy.exts.iter().map(|end| format!("*{end}"));
+        let files: Vec<_> = names.chain(ends).chain(policy.never_input.iter().cloned()).collect();
+        [format!("{{{}}}", files.join(",")), format!("{{{}}}/**", policy.dirs.join(","))]
     });
-    PATTERNS.iter().map(move |pattern| format!("!{base}/**/{pattern}"))
+    PATTERNS.iter().map(move |pattern| format!("!{base}/**/{ANY_CASE}{pattern}"))
 }
 
 /// `.env.*` is a secret, and `.env.example` is not.
-fn secret_name(pattern: &str, allowed: &[String]) -> String {
-    let start = pattern.strip_suffix('*');
-    let words: Vec<_> = start.map_or_else(Vec::new, |start| allowed.iter().filter_map(|name| name.strip_prefix(start)).collect());
-    match start {
-        Some(start) if !words.is_empty() => format!("{{{}}}", all_but(start, &words).join(",")),
-        _ => any_case(pattern),
-    }
+fn secret_names(pattern: &str, allowed: &[String]) -> Vec<String> {
+    let Some(start) = pattern.strip_suffix('*') else { return vec![pattern.to_owned()] };
+    let words: Vec<_> = allowed.iter().filter_map(|name| name.strip_prefix(start)).collect();
+    if words.is_empty() { vec![pattern.to_owned()] } else { all_but(start, &words) }
 }
 
 /// Every name that begins with `start`, except when exactly one of `words` follows. Turborepo cannot leave out part of an alternative, so this goes letter by
@@ -157,12 +151,11 @@ fn all_but(start: &str, words: &[&str]) -> Vec<String> {
     let mut patterns = Vec::new();
     for beginning in beginnings {
         let next: BTreeSet<char> = words.iter().filter_map(|word| word.strip_prefix(beginning)?.chars().next()).collect();
-        let head = any_case(&format!("{start}{beginning}"));
+        let head = format!("{start}{beginning}");
         if next.is_empty() {
             patterns.push(format!("{head}?*"));
         } else {
-            let class: String = next.iter().flat_map(|c| if c.is_alphabetic() { vec![*c, c.to_ascii_uppercase()] } else { vec![*c] }).collect();
-            patterns.push(format!("{head}[!{class}]*"));
+            patterns.push(format!("{head}[!{}]*", next.iter().collect::<String>()));
         }
         if !beginning.is_empty() && !words.contains(&beginning) {
             patterns.push(head);
@@ -177,12 +170,11 @@ mod tests {
     use crate::tests::Sample;
 
     #[test]
-    fn secrets_in_any_case() {
-        assert_eq!(any_case(".pem"), ".[pP][eE][mM]");
-        assert_eq!(secret_name(".netrc", &[]), any_case(".netrc"));
+    fn names_of_secrets() {
+        assert_eq!(secret_names(".netrc", &[]), [".netrc"]);
+        assert_eq!(secret_names(".e.*", &["other".to_owned()]), [".e.*"]);
         // `.e.ab` stays an input. `.e.x`, `.e.a`, `.e.ax` and `.e.abc` do not
-        let patterns = all_but(".e.", &["ab"]);
-        assert_eq!(patterns, [".[eE].[!aA]*", ".[eE].[aA][!bB]*", ".[eE].[aA]", ".[eE].[aA][bB]?*"]);
+        assert_eq!(all_but(".e.", &["ab"]), [".e.[!a]*", ".e.a[!b]*", ".e.a", ".e.ab?*"]);
     }
 
     #[test]
@@ -205,13 +197,14 @@ mod tests {
         project.shared_inputs = vec!["libs/x/**".to_owned(), ".env".to_owned(), "a".to_owned()];
         let mut findings = Findings::default();
         let inputs = of(&project, &sample.repository(), &mut findings);
-        for end in
-            ["", "/**/dist/**", "/**/target/**", "/**/*.[pP][eE][mM]", "/**/.[aA][wW][sS]/**", "/**/[nN][uU][gG][eE][tT].[cC][oO][nN][fF][iI][gG]"]
-        {
-            let expected = if end.is_empty() { "$TURBO_ROOT$/../libs/x/**".to_owned() } else { format!("!$TURBO_ROOT$/../libs/x{end}") };
-            assert!(inputs.contains(&expected), "{expected}");
+        for input in ["", "!/**/dist/**", "!/**/target/**"] {
+            let (no, end) = input.strip_prefix('!').map_or(("", "/**"), |end| ("!", end));
+            assert!(inputs.contains(&format!("{no}$TURBO_ROOT$/../libs/x{end}")), "{input}");
         }
-        assert!(!inputs.contains(&"!$TURBO_ROOT$/../libs/x/**/.[eE][nN][vV].*".to_owned()), "`.env.example` is an input");
+        let secrets: Vec<_> = inputs.iter().filter_map(|input| input.strip_prefix("!$TURBO_ROOT$/../libs/x/**/(?i)")).collect();
+        assert_eq!(secrets.len(), 2);
+        assert!(secrets[0].contains(",*.pem,") && secrets[0].contains(",nuget.config,") && secrets[1].starts_with("{.aws,"));
+        assert!(!secrets[0].contains(".env.*"), "`.env.example` is an input");
         assert!(inputs.contains(&"$TURBO_ROOT$/../a".to_owned()) && !inputs.iter().any(|input| input.ends_with("../.env")));
         assert_eq!(findings.warnings.len(), 1);
     }

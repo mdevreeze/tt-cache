@@ -148,7 +148,7 @@ pub fn check_outputs(repository: &Repository, projects: &[Project], findings: &m
             for text in &task.outputs {
                 let (glob, id) = (Glob::from(text.clone()), project.id(name));
                 let is_secret = [text, &format!("{}/x", glob.root())].iter().any(|path| Policy::get().is_secret(path));
-                let owned = repository.tracked_in(glob.root()).chain(repository.tracked.get(glob.root())).find(|path| glob.matches(path));
+                let owned = repository.tracked_in(glob.root()).chain(repository.tracked().get(glob.root())).find(|path| glob.matches(path));
                 if join("", text) != *text || text.starts_with("..") {
                     findings.errors.push(format!("{id}: output {text:?} is not a clean repo-relative path"));
                 } else if is_secret {

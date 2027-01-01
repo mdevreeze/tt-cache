@@ -26,7 +26,10 @@ mod toolchains;
 mod uncached;
 mod unread;
 
-use std::path::{Path, PathBuf};
+use std::{
+    path::{Path, PathBuf},
+    sync::Mutex,
+};
 
 pub use developer::can_be_edited;
 pub use fingerprints::write as write_fingerprints;
@@ -36,7 +39,7 @@ pub use lockfile::from_registry;
 pub use manifest::{Manifest, Project};
 pub use nuget::checksum as nuget_checksum;
 pub use secrets::{has_secret, is_secret, why_not_public};
-pub use toolchains::macos;
+pub use toolchains::{ALONE as ONE_PACKAGE_MANAGER, Early, macos};
 use tt_cache_model::WritesFrom;
 use tt_cache_run::{Folder, Vars};
 pub use unread::{applies as leaves_out_unread, patterns as unread_patterns, state as unread_state};
@@ -45,22 +48,28 @@ pub use unread::{applies as leaves_out_unread, patterns as unread_patterns, stat
 pub struct Decisions {
     folder: Folder,
     vars: Vars,
-    is_quiet: bool,
+    /// What was not said, for decisions that count later in the run.
+    unsaid: Option<Mutex<Vec<String>>>,
 }
 
 impl Decisions {
     pub fn of(checkout: &Path, vars: Vars) -> Self {
-        Self { folder: Folder::of(checkout), vars, is_quiet: false }
+        Self { folder: Folder::of(checkout), vars, unsaid: None }
     }
 
-    /// For decisions that are made again later in the run, and said then.
+    /// For decisions that may not count: [`Self::unsaid`] has the messages.
     pub fn quietly(self) -> Self {
-        Self { is_quiet: true, ..self }
+        Self { unsaid: Some(Mutex::default()), ..self }
+    }
+
+    pub fn unsaid(self) -> Vec<String> {
+        self.unsaid.and_then(|unsaid| unsaid.into_inner().ok()).unwrap_or_default()
     }
 
     fn say(&self, text: &str) {
-        if !self.is_quiet {
-            eprintln!("{text}");
+        match self.unsaid.as_ref().map(Mutex::lock) {
+            Some(Ok(mut unsaid)) => unsaid.push(text.to_owned()),
+            _ => eprintln!("{text}"),
         }
     }
 

@@ -120,7 +120,7 @@ pub fn apply_overrides(repository: &Repository, projects: &mut [Project], findin
         }
         for pattern in &one.inputs {
             let glob = Glob::from(join(&project.dir, pattern));
-            let mut files = repository.tracked.iter().filter(|path| glob.matches(path)).peekable();
+            let mut files = repository.tracked().iter().filter(|path| glob.matches(path)).peekable();
             if files.peek().is_none() {
                 findings
                     .errors
@@ -188,7 +188,7 @@ pub fn public_env(repository: &Repository, findings: &mut Findings) -> Vec<Strin
         let path = join("", &one.file);
         let why = if !is_env_file(&path) {
             "is not a .env file".to_owned()
-        } else if !repository.tracked.contains(&path) || repository.path(&path).is_symlink() {
+        } else if !repository.tracked().contains(&path) || repository.path(&path).is_symlink() {
             "is not a git-tracked regular file: a local .env is never an input".to_owned()
         } else if let Some(why) = why_not_public(&repository.root, &path) {
             format!("{why}: it stays out of the cache")
@@ -201,7 +201,7 @@ pub fn public_env(repository: &Repository, findings: &mut Findings) -> Vec<Strin
     }
     let is_new = |path: &&String| !files.contains(*path) && is_env_file(path) && Policy::get().is_secret(path) && !repository.settings.excludes(path);
     let looks_public = |path: &&String| !repository.path(path).is_symlink() && why_not_public(&repository.root, path).is_none();
-    for path in repository.tracked.iter().filter(is_new).filter(looks_public) {
+    for path in repository.tracked().iter().filter(is_new).filter(looks_public) {
         findings.suggestions.push(format!(
             "{path} is tracked, and projects that may read it run uncached. If it holds no secret, add to {FILE}: [[public_env]] file = \"{path}\", reason \
              = \"...\""
