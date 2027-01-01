@@ -62,9 +62,11 @@ const STORES: [&str; 4] = ["npm_config_store_dir", "pnpm_config_store_dir", "UV_
 pub struct Early {
     vars: Vars,
     manager: PackageManager,
-    /// By the folder that chooses them.
-    versions: BTreeMap<Option<PathBuf>, Versions>,
+    answers: Answers,
 }
+
+/// By the program, and the folder that chooses its version.
+type Answers = BTreeMap<(&'static str, Option<PathBuf>), String>;
 
 impl Early {
     /// For the projects that an earlier `tt-cache gen` found. `None` when there are none.
@@ -72,13 +74,11 @@ impl Early {
         let manifest = Manifest::read(folder).ok()?;
         let manager = manifest.js.as_ref()?.manager;
         let folders = manifest.projects.values().filter(|project| project.lang == "js").map(|project| folder.checkout().join(&project.dir));
-        let chosen: BTreeMap<_, _> = folders.map(|folder| (chosen_in(&folder), folder)).collect();
+        let places = folders.map(|folder| ("js".to_owned(), folder)).collect();
         let tools = Tools::of(&vars, manager, None);
-        let mut versions = BTreeMap::new();
-        for (chosen_in, folder) in chosen {
-            versions.insert(chosen_in, tools.versions_in("js", &folder).await);
-        }
-        Some(Self { vars, manager, versions })
+        tools.versions(places).await;
+        let answers = tools.answers.into_inner();
+        Some(Self { vars, manager, answers })
     }
 
     /// Whether the tools would say the same with these variables.
@@ -92,29 +92,24 @@ impl Early {
 pub struct Tools<'a> {
     vars: &'a Vars,
     manager: PackageManager,
-    early: Option<Early>,
+    /// Of node and the package manager.
+    answers: Mutex<Answers>,
 }
 
 impl<'a> Tools<'a> {
     pub fn of(vars: &'a Vars, manager: PackageManager, early: Option<Early>) -> Self {
-        Self { vars, manager, early: early.filter(|early| early.is_for(vars, manager)) }
+        let answers = early.filter(|early| early.is_for(vars, manager)).map(|early| early.answers);
+        Self { vars, manager, answers: Mutex::new(answers.unwrap_or_default()) }
     }
 
     pub async fn versions(&self, places: BTreeSet<Place>) -> BTreeMap<Place, Versions> {
         // starting a package manager takes a while, and a workspace can have a hundred packages
         let mut alike = BTreeMap::<_, Vec<_>>::new();
         for (language, folder) in places {
-            let chosen_in = if language == "js" { chosen_in(&folder) } else { Some(folder.clone()) };
+            let chosen_in = if language == "js" { chosen_in(&folder, "node") } else { Some(folder.clone()) };
             alike.entry((language, chosen_in)).or_default().push(folder);
         }
-        let ask = async |((language, chosen_in), folders): ((String, _), Vec<PathBuf>)| {
-            let early = self.early.as_ref().filter(|_| language == "js").and_then(|early| early.versions.get(&chosen_in));
-            let versions = match early {
-                Some(versions) => versions.clone(),
-                None => self.versions_in(&language, &folders[0]).await,
-            };
-            (versions, language, folders)
-        };
+        let ask = async |((language, _), folders): ((String, _), Vec<PathBuf>)| (self.versions_in(&language, &folders[0]).await, language, folders);
         let asked: Vec<_> = stream::iter(alike).map(ask).buffer_unordered(SIDE_BY_SIDE).collect().await;
         let each = asked
             .into_iter()
@@ -129,9 +124,7 @@ impl<'a> Tools<'a> {
         let first = async |command: &[&str]| first_line(&ask(command).await);
         let versions = match language {
             "js" => {
-                let _alone = ALONE.lock().await;
-                let (node, manager) = (async || first(&["node", "--version"]).await, async || first(&[self.manager.name(), "--version"]).await);
-                let (node, manager) = tokio::join!(node(), manager());
+                let (node, manager) = tokio::join!(self.version_of("node", folder), self.version_of(self.manager.name(), folder));
                 vec![("node", node), (self.manager.name(), manager)]
             }
             "rust" => vec![("rustc", in_one_line(&ask(&["rustc", "-vV"]).await)), ("cargo", first(&["cargo", "--version"]).await)],
@@ -145,6 +138,18 @@ impl<'a> Tools<'a> {
             _ => Vec::new(),
         };
         versions.into_iter().map(|(tool, version)| (tool.to_owned(), version)).collect()
+    }
+
+    /// Of node or the package manager: asked once for all folders with the same version.
+    async fn version_of(&self, program: &'static str, folder: &Path) -> String {
+        let key = (program, chosen_in(folder, program));
+        let _alone = if program == "node" { None } else { Some(ALONE.lock().await) };
+        if let Some(version) = self.answers.lock().await.get(&key) {
+            return version.clone();
+        }
+        let version = first_line(&self.ask(&[program, "--version"], folder).await);
+        self.answers.lock().await.insert(key, version.clone());
+        version
     }
 
     /// The installed workloads decide what a build for Android or iOS makes. They belong to an SDK, not to a folder, and the question is slow.
@@ -192,13 +197,18 @@ pub async fn macos() -> Option<String> {
     Some(format!("macos {}", version.trim().split('.').next().filter(|major| !major.is_empty())?))
 }
 
-/// The nearest folder, from this one upwards, that can choose the versions of node and the package manager. Folders with the same one have the same versions.
-fn chosen_in(folder: &Path) -> Option<PathBuf> {
+/// The nearest folder, from this one upwards, that can choose the version of node or the package manager. Folders with the same one have the same version. The
+/// `engines` of many packages name only node, and that chooses no package manager.
+fn chosen_in(folder: &Path, program: &str) -> Option<PathBuf> {
+    let counts = |package: &Value, name: &str| match &package[name] {
+        Value::Object(engines) if name == "engines" && program != "node" => engines.keys().any(|engine| engine != "node"),
+        value => !value.is_null(),
+    };
     let chooses = |folder: &&Path| {
         let package = match fs::read_to_string(folder.join("package.json")) {
             // one that cannot be read may say anything
             Ok(text) => serde_json::from_str(text.trim_start_matches('\u{feff}'))
-                .map_or(true, |package: Value| CHOOSES_IN_PACKAGE.iter().any(|name| !package[name].is_null())),
+                .map_or(true, |package: Value| CHOOSES_IN_PACKAGE.iter().any(|name| counts(&package, name))),
             Err(error) => error.kind() != std::io::ErrorKind::NotFound,
         };
         package || CHOOSES.iter().any(|name| folder.join(name).exists())
@@ -311,11 +321,13 @@ pub mod tests {
         write("own/.nvmrc", "20");
         write("volta/package.json", r#"{"volta": {"node": "20.0.0"}}"#);
         write("broken/package.json", "{");
-        let folders = ["", "a", "b", "own/x", "own/y", "volta", "broken"].map(|folder| ("js".to_owned(), checkout.path().join(folder)));
+        write("engines/package.json", r#"{"engines": {"node": ">=20"}}"#);
+        let folders = ["", "a", "b", "own/x", "own/y", "volta", "broken", "engines"].map(|folder| ("js".to_owned(), checkout.path().join(folder)));
         let found = Tools::of(&vars, PackageManager::Pnpm, None).versions(folders.clone().into()).await;
-        let nodes = folders.map(|place| found[&place]["node"].clone());
+        let nodes = folders.clone().map(|place| found[&place]["node"].clone());
         let root = format!("node in {}", checkout.path().file_name().unwrap().to_string_lossy());
-        assert_eq!(nodes, [&*root, &*root, &*root, "node in x", "node in x", "node in volta", "node in broken"]);
+        assert_eq!(nodes, [&*root, &*root, &*root, "node in x", "node in x", "node in volta", "node in broken", "node in engines"]);
+        assert_eq!(found[&folders[7]]["pnpm"], root.replace("node", "pnpm"), "`engines` with node alone chooses no pnpm");
         assert_eq!(fs::read_to_string(tools.path().join("log")).unwrap().matches("pnpm --version").count(), 4);
     }
 
