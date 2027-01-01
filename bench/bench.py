@@ -33,6 +33,8 @@ S3_IMAGE = "versity/versitygw@sha256:6c597c8e9f7aa4ea25ebc1c414349949d1b385a08ea
 SCENARIOS = {"baseline": "normal build", "empty": "tt-cache, empty cache", "full": "tt-cache, full cache", "commit": "tt-cache, next commits"}
 MIN_FREE_GB = 20
 LOCK = Path("/tmp/tt-bench.lock")       # one for the machine, whatever --work says
+# The targets of docs/kpis.md that a run can check
+FASTER, SLOWEST, CHECKSUM_SECONDS, CHECKSUM_SHARE = 0.9, 1.05, 0.5, 0.02
 BUSY = 0.10                             # more than this share of the CPUs in use by something else: the time is not reliable
 # the same in every run, so that no tool behaves differently between the two sides; tt-cache writes only in what looks like trusted CI
 CI_ENV = {"CI": "true", "GITHUB_ACTIONS": "true", "GITHUB_EVENT_NAME": "push"}
@@ -54,6 +56,12 @@ def cpu_in_use(seconds=2):
         return sum(t), t[3] + t[4]                                   # all, idle + waiting for the disk
     (all0, idle0), _, (all1, idle1) = ticks(), time.sleep(seconds), ticks()
     return 1 - (idle1 - idle0) / max(all1 - all0, 1)
+
+
+def cpu_model():
+    """as the machine calls it. A virtual machine can hide the real name"""
+    names = re.findall(r"^model name\s*:\s*(.+)$", Path("/proc/cpuinfo").read_text(), re.M)
+    return names[0] if names else platform.machine()
 
 
 def wait_until_quiet(limit=120):
@@ -259,7 +267,7 @@ class Bench:
                 storage = self.new_bucket(f"{p['name']}-{self.id}-{n}")
                 if not self.measure(p, "empty", n, images[1], tt, {**storage, "TT_CACHE_WRITE": "1"}):
                     return False
-                ok &= self.measure(p, "full", n, images[1], tt, {k: v for k, v in storage.items() if not k.startswith("TT_CACHE_STORAGE_KEY_")})     # only the read key
+                ok &= self.measure(p, "full", n, images[1], tt, {"BENCH_AGAIN": "1", **{k: v for k, v in storage.items() if not k.startswith("TT_CACHE_STORAGE_KEY_")}})     # only the read key
                 for i, commit in enumerate(self.commits(p, src), 1):
                     ok &= self.measure(p, "commit", n, images[1], tt, {**storage, "TT_CACHE_WRITE": "1", "BENCH_COMMIT": f"bench-{len(p['commits']) - i}"}, commit)
             return ok
@@ -275,7 +283,8 @@ class Bench:
             self.tt_commit = output("git", "rev-parse", f"{self.args.ref}^{{commit}}", cwd=HERE.parent)
             if not self.build("ttbuild", self.logs / "image-ttbuild.log"):
                 sys.exit(f"bench: tt-cache {self.args.ref} does not build, see {self.logs}/image-ttbuild.log")
-        self.record({"scenario": "machine", "tt_cache": self.tt_commit, "cpus": os.cpu_count(), "kernel": platform.release(),
+        self.record({"scenario": "machine", "tt_cache": self.tt_commit, "cpus": os.cpu_count(), "cpu": cpu_model(),
+                     "os": platform.freedesktop_os_release().get("PRETTY_NAME"), "disk_gb": round(shutil.disk_usage(self.work).total / 1e9), "kernel": platform.release(),
                      "memory_gb": round(os.sysconf("SC_PAGE_SIZE") * os.sysconf("SC_PHYS_PAGES") / 1e9, 1),
                      "storage": self.args.storage, "page_cache_dropped": os.geteuid() == 0})
         failed = []
@@ -303,15 +312,49 @@ class Bench:
             sys.exit(f"bench: failed: {', '.join(failed)}")
 
 
+def kpis(rows):
+    """the KPIs of docs/kpis.md that this run measures, as lines of a table"""
+    def times(name, scenario, key="seconds"):
+        return [r[key] for r in rows if r.get("project") == name and r["scenario"] == scenario and r["rc"] == 0 and key in r]
+    names = dict.fromkeys(r["project"] for r in rows if "project" in r)
+    normal = {n: statistics.median(t) for n in names if (t := times(n, "baseline"))}
+    commits = {n: statistics.mean(t) for n in normal if (t := times(n, "commit"))}
+    lines = []
+    if commits:
+        share = {n: commits[n] / normal[n] for n in commits}
+        faster, slowest = sum(s < 1 for s in share.values()), max(share, key=share.get)
+        saved = statistics.mean(1 - s for s in share.values())
+        seconds = statistics.mean(normal[n] - commits[n] for n in commits)
+        lines += [f"| Average build time saved | {saved:.0%}, {seconds:.1f} s per build | |",
+                  f"| Projects that build faster | {faster} of {len(normal)} | at least {FASTER:.0%} |",
+                  f"| Slowest project, compared with a normal build | {share[slowest]:.0%} ({slowest}) | at most {SLOWEST:.0%} |"]
+    for key, what in (("checksums", "a fresh checkout"), ("checksums_again", "a repeat run")):
+        sums = {n: statistics.median(t) for n in normal if (t := times(n, "full", key))}
+        if sums:
+            good, slowest = sum(s < CHECKSUM_SECONDS and s <= CHECKSUM_SHARE * normal[n] for n, s in sums.items()), max(sums, key=sums.get)
+            lines.append(f"| Checksum time, {what} | {good} of {len(sums)} projects reach the target, the slowest takes {sums[slowest]:.2f} s ({slowest}) "
+                         f"| under {CHECKSUM_SECONDS} s, and at most {CHECKSUM_SHARE:.0%} of a normal build |")
+    table = ["| KPI | This run | Target |", "| --- | --- | --- |", *lines, ""] if lines else []
+    each = []
+    for n in normal:
+        cells = [f"{statistics.median(t):.2f} ({statistics.median(t) / normal[n]:.1%})" if (t := times(n, "full", k)) else "–" for k in ("checksums", "checksums_again")]
+        if cells != ["–", "–"]:
+            each.append(f"| {n} | {' | '.join(cells)} |")
+    return table, ["", "| Project | Checksum time, fresh checkout | Checksum time, repeat run |", "| --- | ---: | ---: |", *each] if each else []
+
+
 def report(path):
     rows = [json.loads(x) for x in path.read_text("utf-8").splitlines()]
     machine = next(r for r in rows if r["scenario"] == "machine")
+    table, checksums = kpis(rows)
+    about = [machine.get("cpu"), machine.get("os"), f"{machine['disk_gb']} GB disk" if "disk_gb" in machine else None]
     lines = [f"tt-cache `{(machine['tt_cache'] or 'not used')[:10]}`, {machine['cpus']} CPUs, {machine['memory_gb']} GB, "
+             + "".join(f"{x}, " for x in about if x)
              + ("shared cache on the same machine" if machine["storage"] == "local" else "shared cache in a real bucket")
              + ". Seconds, median of the successful builds; the percentage is the time compared with the normal build. "
              "Next commits: the mean of five real commits of the project, one after the other, and the hits of all of them. "
              "Files missing: the normal build leaves them, tt-cache does not, so that time does not count. "
-             "Noisy: something else was using the CPUs when the build started.", "",
+             "Noisy: something else was using the CPUs when the build started.", "", *table,
              "| Project | Language | " + " | ".join(SCENARIOS.values()) + " |", "| --- | --- |" + " ---: |" * len(SCENARIOS)]
     each = []
     for name in dict.fromkeys(r["project"] for r in rows if "project" in r):
@@ -340,6 +383,7 @@ def report(path):
             title = here[0]["title"].replace("|", "\\|").replace("<", "&lt;")
             time_ = f"{statistics.median(good):.1f}" + (f" ({statistics.median(good) / base:.0%})" if base else "") if good else "failed"
             each.append(f"| {name} | {c} {title} | {time_} | {here[-1].get('cached', 0)}/{here[-1].get('tasks', 0)} |")
+    lines += checksums
     if each:
         lines += ["", "| Project | Next commit | tt-cache | From cache |", "| --- | --- | ---: | ---: |", *each]
     return "\n".join(lines) + "\n"

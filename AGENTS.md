@@ -18,6 +18,7 @@ Start with [main.rs](crates/tt-cache/src/main.rs) to follow a command from the C
 | CI, and how it uses our own cache | [CI](ci/AGENTS.md) |
 | Hosted benchmark runs | [Workflow](.github/workflows/tt-bench.yml) and [results](docs/reference.md#measurements) |
 | Times on real open-source projects, normal build against tt-cache | [Benchmark](bench/README.md) |
+| What we steer by, with targets | [KPIs](docs/kpis.md) |
 | Behavior, settings and limits | [Reference](docs/reference.md) |
 | Design history and scope | [Decision log](docs/decisions.md) |
 | Original .NET experiments | [Prototype and benchmarks](spikes/dotnet-graph/README.md) |

@@ -21,12 +21,12 @@ Each round of a project has nine builds, one after the other. The first three bu
 | --- | --- |
 | normal build | the project's own commands (`fetch`, then `build`) |
 | empty cache | `tt-cache run` in the role of trusted CI, writing to an empty shared cache: what tt-cache costs |
-| full cache | the same commit again, only reading: the best case |
+| full cache | the same commit again, only reading: the best case. Then once more in the same checkout, untimed, for the checksum time of a repeat run |
 | next commits | five real commits of the project itself, each on top of the cache of the ones before, as CI on the main branch: the everyday case |
 
 The commits are picked by hand in [projects.toml](projects.toml), so that each tests something else: code in different places, and at most one dependency
 update per project. One commit in the whole set changes only documentation. The commits in between are left out: each picked commit is applied on top of the
-one before. The report has the mean of the five, and a second table with each commit. The normal build is measured once, not for each commit.
+one before. The report starts with the [KPIs](../docs/kpis.md) that a run measures, next to their targets. It has the mean of the five, a table with the checksum times, and one with each commit. The normal build is measured once, not for each commit.
 
 With a full cache tt-cache leaves out `pnpm install` ([why](../docs/reference.md#contract)), so the npm projects have their outputs then, but no `node_modules` and no files
 of install scripts. Files that `fetch` makes do not count as outputs of the normal build.

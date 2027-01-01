@@ -65,7 +65,11 @@ See [which tools are cached, and how to turn this off](tt-cache/README.md#tools-
 
 ## Measured
 
-Clean builds of 20 open-source projects, each in a fresh container on a server with 6 CPUs, as in CI. The shared cache is on the same server.
+**On average, a new commit builds in 21% less time: 26 seconds less per build.** With nothing changed it is 93% less.
+
+These are clean builds of 20 open-source projects, each in a fresh container, as in CI. The machine is an OVHcloud VPS with 6 virtual CPUs and 12 GB of memory. The shared cache is on the same
+server, so reading it is faster than from a real bucket. The average counts each project the same.
+
 "A new commit" is the average of five real commits of the project, most of which change code. The percentages compare with the build without tt-cache: under 100% is faster.
 
 | What | Without | With, a new commit | With, nothing changed |

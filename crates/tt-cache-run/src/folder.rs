@@ -16,7 +16,7 @@ pub struct Folder {
 }
 
 /// What one run leaves for its own later steps and for the summary. A later run must not see it.
-const OF_ONE_RUN: [&str; 15] = [
+const OF_ONE_RUN: [&str; 16] = [
     "refused",
     "recalled.json",
     "clean.json",
@@ -31,6 +31,7 @@ const OF_ONE_RUN: [&str; 15] = [
     "dncache",
     "dry.json",
     "js-install.sec",
+    "checksums.sec",
     NOT_INSTALLED,
 ];
 /// There while the JavaScript packages are not installed, because the cache has every task.
@@ -130,6 +131,13 @@ impl Folder {
         files.into_iter().map(|(_, file)| file).collect()
     }
 
+    /// When the first pass of this run started its first task. Turborepo reads all files for the keys before that.
+    pub fn first_task_start(&self) -> Option<SystemTime> {
+        let report = json(self.reports().first()?);
+        let start = report["tasks"].as_array()?.iter().filter_map(|task| task["execution"]["startTime"].as_u64()).min()?;
+        Some(UNIX_EPOCH + Duration::from_millis(start))
+    }
+
     /// The manifest that is stored next to the outputs of a task.
     pub fn output_manifest(&self, project: &str, task: &str) -> Value {
         json(&self.path.join("pkgs").join(project).join("out").join(task).join("MANIFEST"))
@@ -202,6 +210,22 @@ mod tests {
             fs::write(folder.path().join(".turbo/runs/b.json"), "{}").unwrap();
         }
         assert!(folder.local().join("runs/b.json").exists());
+    }
+
+    #[test]
+    fn the_first_task_of_the_first_pass() {
+        let dir = tempfile::tempdir().unwrap();
+        let folder = Folder::of(dir.path());
+        fs::create_dir_all(folder.local()).unwrap();
+        folder.clear_reports().unwrap();
+        assert_eq!(folder.first_task_start(), None);
+        let (first, second) = (r#"{"tasks": [{}, {"execution": {"startTime": 2500}}, {"execution": {"startTime": 1500}}]}"#, r#"{"tasks": []}"#);
+        for (name, age, report) in [("b.json", 10, first), ("a.json", 5, second)] {
+            let path = folder.path().join(".turbo/runs").join(name);
+            fs::write(&path, report).unwrap();
+            File::options().write(true).open(path).unwrap().set_modified(SystemTime::now() - Duration::from_secs(age)).unwrap();
+        }
+        assert_eq!(folder.first_task_start(), Some(UNIX_EPOCH + Duration::from_millis(1500)));
     }
 
     #[test]

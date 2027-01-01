@@ -9,7 +9,7 @@ use std::{
     io,
     path::{Path, PathBuf},
     process::Stdio,
-    time::{Duration, Instant},
+    time::{Duration, Instant, SystemTime},
 };
 
 use futures_util::{StreamExt, stream};
@@ -92,6 +92,7 @@ pub async fn run(home: &Path, folder: &Folder, args: &[String]) -> u8 {
         vars: Vars::inherited(),
         local_only: std::env::var("TT_CACHE_OFF").is_ok_and(|off| off == "1"),
         started: Instant::now(),
+        installing: Duration::ZERO,
         service: Service::Off,
         has_sccache: false,
         has_some_packages: false,
@@ -142,6 +143,8 @@ struct Run<'a> {
     vars: Vars,
     local_only: bool,
     started: Instant,
+    /// Spent on tools, package stores and packages so far. The rest of the time before the build is what the keys cost.
+    installing: Duration,
     service: Service,
     has_sccache: bool,
     /// Only the JavaScript packages that the tasks need are installed.
@@ -183,7 +186,9 @@ impl Run<'_> {
         OF_THE_SERVICE.iter().for_each(|name| self.vars.unset(name));
         // the generator already asks them about the projects
         self.folder.mark("tt-cache: tools of mise");
+        let start = Instant::now();
         self.vars.apply(mise::for_checkout(self.folder.checkout()).await.map_err(|why| Failed(1, why))?);
+        self.installing += start.elapsed();
         self.folder.mark("tt-cache: graph check");
         let env = self.env();
         let settings = env.path("TT_CACHE_STORAGE_FILE").unwrap_or_else(|| env.config_file("storage"));
@@ -202,7 +207,9 @@ impl Run<'_> {
     /// Turborepo, the package stores, and the JavaScript packages of the repository.
     async fn install(&mut self) -> Result<(), Failed> {
         self.folder.mark("tt-cache: turbo install check, package store restores");
+        let start = Instant::now();
         let (installed, restored) = tokio::join!(self.install_turbo(), self.restore_stores());
+        self.installing += start.elapsed();
         (self.vars, self.fingerprints) = (restored.0, Some(restored.1));
         installed?;
 
@@ -363,6 +370,7 @@ impl Run<'_> {
         // what the install scripts made is in the keys
         let _ = fs::remove_file(self.turbo.plan_file());
         let _ = fs::write(self.folder.state().join("js-install.sec"), format!("{:.2}", start.elapsed().as_secs_f64()));
+        self.installing += start.elapsed();
         Ok(())
     }
 
@@ -471,7 +479,9 @@ impl Run<'_> {
         self.folder.clear_reports().map_err(|e| Failed(1, format!("cannot clear the reports of Turborepo: {e}")))?;
         self.note_cache_mode("cache-mode-start");
         self.folder.mark("tt-cache: turbo run");
+        let (before, start) = (self.started.elapsed().saturating_sub(self.installing), SystemTime::now());
         let (mut code, mut refused) = self.pass().await?;
+        self.note_checksum_time(before, start);
         if code != 0 && self.folder.is_not_installed() {
             self.install_after_all().await?;
             (code, refused) = self.pass().await?;
@@ -609,6 +619,13 @@ impl Run<'_> {
             saves.push(dotnet);
         }
         saves.into_iter().filter_map(|mut save| save.spawn().ok()).collect()
+    }
+
+    /// How long it took until all keys were known, without the installs: `before` Turborepo started, and its own part. For the summary and the benchmark.
+    fn note_checksum_time(&self, before: Duration, start: SystemTime) {
+        if let Some(own) = self.folder.first_task_start().and_then(|first| first.duration_since(start).ok()) {
+            let _ = fs::write(self.folder.state().join("checksums.sec"), format!("{:.2}", (before + own).as_secs_f64()));
+        }
     }
 
     /// What Turborepo really uses, for the summary.
