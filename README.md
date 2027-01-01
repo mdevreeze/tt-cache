@@ -65,38 +65,38 @@ See [which tools are cached, and how to turn this off](tt-cache/README.md#tools-
 
 ## Measured
 
-**On average, a new commit builds in 21% less time: 26 seconds less per build.** With nothing changed it is 93% less.
+**On average, a new commit builds in 20% less time: 28 seconds less per build.** With nothing changed it is 93% less.
 
-These are clean builds of 20 open-source projects, each in a fresh container, as in CI. The machine is an OVHcloud VPS with 6 virtual CPUs and 12 GB of memory. The shared cache is on the same
-server, so reading it is faster than from a real bucket. The average counts each project the same.
+These are clean builds of 20 open-source projects, each in a fresh container, as in CI. The machine is an OVHcloud VPS with 6 virtual CPUs (Intel Haswell), 12 GB of memory and a 107 GB disk, on
+Fedora 44. The shared cache is on the same server, so reading it is faster than from a real bucket. The average counts each project the same.
 
 "A new commit" is the average of five real commits of the project, most of which change code. The percentages compare with the build without tt-cache: under 100% is faster.
 
 | What | Without | With, a new commit | With, nothing changed |
 | --- | ---: | ---: | ---: |
-| [TanStack Query](https://github.com/TanStack/query) (npm) | 119 s | 75 s (63%) | 7.8 s (7%) |
-| [tRPC](https://github.com/trpc/trpc) (npm) | 69 s | 41 s (60%) | 2.2 s (3%) |
-| [Tiptap](https://github.com/ueberdosis/tiptap) (npm) | 112 s | 44 s (39%) | 18.3 s (16%) |
-| [Vue Router](https://github.com/vuejs/router) (npm) | 21 s | 24 s (114%) | 0.8 s (4%) |
-| [Redux Toolkit](https://github.com/reduxjs/redux-toolkit) (npm) | 49 s | 55 s (112%) | 3.2 s (7%) |
-| [Polly](https://github.com/App-vNext/Polly) (.NET) | 221 s | 167 s (75%) | 8.4 s (4%) |
-| [Spectre.Console](https://github.com/spectreconsole/spectre.console) (.NET) | 62 s | 47 s (76%) | 1.8 s (3%) |
-| [Serilog](https://github.com/serilog/serilog) (.NET) | 117 s | 78 s (67%) | 10.5 s (9%) |
-| [FluentValidation](https://github.com/FluentValidation/FluentValidation) (.NET) | 22 s | 21 s (97%) | 1.5 s (7%) |
-| [Jellyfin](https://github.com/jellyfin/jellyfin) (.NET) | 125 s | 100 s (80%) | 28 s (23%) |
-| [just](https://github.com/casey/just) (Rust) | 38 s | 27 s (71%) | 2.3 s (6%) |
-| [ripgrep](https://github.com/BurntSushi/ripgrep) (Rust) | 17.6 s | 11.0 s (62%) | 1.3 s (7%) |
-| [bat](https://github.com/sharkdp/bat) (Rust) | 58 s | 31 s (53%) | 3.8 s (7%) |
-| [Starship](https://github.com/starship/starship) (Rust) | 107 s | 71 s (66%) | 6.8 s (6%) |
-| [Nushell](https://github.com/nushell/nushell) (Rust) | 627 s | 461 s (74%) | 61 s (10%) |
-| [Flask](https://github.com/pallets/flask) (Python, tests) | 8.6 s | 7.5 s (87%) | 0.7 s (8%) |
-| [Click](https://github.com/pallets/click) (Python, tests) | 16.7 s | 16.7 s (100%) | 1.0 s (6%) |
-| [Werkzeug](https://github.com/pallets/werkzeug) (Python, tests) | 21 s | 22 s (102%) | 0.7 s (3%) |
-| [Uvicorn](https://github.com/Kludex/uvicorn) (Python, tests) | 47 s | 47 s (100%) | 0.6 s (1%) |
-| [Jinja](https://github.com/pallets/jinja) (Python, tests) | 10.1 s | 8.9 s (88%) | 0.6 s (6%) |
+| [TanStack Query](https://github.com/TanStack/query) (npm) | 113 s | 74 s (65%) | 7.0 s (6%) |
+| [tRPC](https://github.com/trpc/trpc) (npm) | 65 s | 41 s (63%) | 2.2 s (3%) |
+| [Tiptap](https://github.com/ueberdosis/tiptap) (npm) | 109 s | 47 s (43%) | 16.7 s (15%) |
+| [Vue Router](https://github.com/vuejs/router) (npm) | 22 s | 23 s (106%) | 0.7 s (3%) |
+| [Redux Toolkit](https://github.com/reduxjs/redux-toolkit) (npm) | 50 s | 55 s (110%) | 2.9 s (6%) |
+| [Polly](https://github.com/App-vNext/Polly) (.NET) | 246 s | 172 s (70%) | 8.4 s (3%) |
+| [Spectre.Console](https://github.com/spectreconsole/spectre.console) (.NET) | 56 s | 48 s (87%) | 1.9 s (3%) |
+| [Serilog](https://github.com/serilog/serilog) (.NET) | 128 s | 83 s (65%) | 10.6 s (8%) |
+| [FluentValidation](https://github.com/FluentValidation/FluentValidation) (.NET) | 22 s | 22 s (98%) | 1.3 s (6%) |
+| [Jellyfin](https://github.com/jellyfin/jellyfin) (.NET) | 135 s | 102 s (75%) | 30 s (22%) |
+| [just](https://github.com/casey/just) (Rust) | 38 s | 29 s (75%) | 2.4 s (6%) |
+| [ripgrep](https://github.com/BurntSushi/ripgrep) (Rust) | 18.0 s | 10.9 s (61%) | 1.3 s (7%) |
+| [bat](https://github.com/sharkdp/bat) (Rust) | 61 s | 30 s (49%) | 3.9 s (6%) |
+| [Starship](https://github.com/starship/starship) (Rust) | 120 s | 73 s (61%) | 7.3 s (6%) |
+| [Nushell](https://github.com/nushell/nushell) (Rust) | 660 s | 467 s (71%) | 68 s (10%) |
+| [Flask](https://github.com/pallets/flask) (Python, tests) | 9.1 s | 7.9 s (87%) | 0.8 s (9%) |
+| [Click](https://github.com/pallets/click) (Python, tests) | 15.4 s | 17.5 s (114%) | 1.0 s (6%) |
+| [Werkzeug](https://github.com/pallets/werkzeug) (Python, tests) | 21 s | 22 s (104%) | 0.6 s (3%) |
+| [Uvicorn](https://github.com/Kludex/uvicorn) (Python, tests) | 47 s | 46 s (99%) | 0.6 s (1%) |
+| [Jinja](https://github.com/pallets/jinja) (Python, tests) | 9.5 s | 9.1 s (96%) | 0.6 s (6%) |
 
-Measured once, on December 31, 2026, with revision `3d66be4`: a difference of up to about 10% can be chance. tt-cache gains little when one large task is most of
-the work, because nearly every commit runs that task again.
+Measured once, on January 1, 2027, with revision `990082e`: a difference of up to about 10% can be chance. tt-cache gains little when one large task is most of
+the work, because nearly every commit runs that task again. Every run also spends time on checksums, to find out what is in the cache: here from 0.3 to 5.3 s.
 See [how this is measured](bench/README.md) and [other measurements](docs/reference.md#measurements).
 
 ## More
