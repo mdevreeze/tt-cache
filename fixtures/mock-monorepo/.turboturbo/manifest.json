@@ -23,6 +23,10 @@
     "rust/core/Cargo.toml": "b25e036294ae47e7",
     "turboturbo.toml": "8bf525e50aa0f07e"
   },
+  "js": {
+    "lockfile": "pnpm-lock.yaml",
+    "manager": "pnpm"
+  },
   "langs": [
     "dotnet",
     "js",
@@ -344,6 +348,6 @@
       ]
     }
   },
-  "ttVersion": "de8dc43057690c03",
+  "ttVersion": "f9ab92671314107a",
   "turbo": "2.11.13"
 }

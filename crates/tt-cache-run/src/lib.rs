@@ -3,11 +3,13 @@
 
 mod folder;
 mod process;
+mod processes;
 pub mod summary;
 mod turbo;
 mod vars;
 
-pub use folder::{Folder, json};
+pub use folder::{Folder, files, json};
 pub use process::{exit_code, within};
+pub use processes::{Processes, exists};
 pub use turbo::Turbo;
 pub use vars::{Change, Vars};

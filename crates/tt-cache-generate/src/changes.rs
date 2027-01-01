@@ -14,7 +14,8 @@ use crate::{
 };
 
 /// Their content decides.
-const READ: [&str; 15] = [
+const READ: [&str; 16] = [
+    ".yarnrc.yml",
     "Cargo.toml",
     "rust-toolchain",
     "rust-toolchain.toml",
@@ -34,7 +35,17 @@ const READ: [&str; 15] = [
 /// A solution too: a new project in it changes no other file.
 const READ_ENDS: [&str; 8] = [".csproj", ".fsproj", ".vbproj", ".props", ".targets", ".sln", ".slnx", ".slnf"];
 /// It only matters whether these are there. A key has the content.
-const LOCKFILES: [&str; 4] = ["Cargo.lock", "uv.lock", "packages.lock.json", "pnpm-lock.yaml"];
+const LOCKFILES: [&str; 9] = [
+    "Cargo.lock",
+    "uv.lock",
+    "packages.lock.json",
+    "pnpm-lock.yaml",
+    "package-lock.json",
+    "npm-shrinkwrap.json",
+    "yarn.lock",
+    "bun.lock",
+    "bun.lockb",
+];
 
 /// For each folder the endings that count.
 pub type Watched = BTreeMap<String, BTreeSet<String>>;

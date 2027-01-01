@@ -3,14 +3,15 @@
 use std::{
     collections::HashSet,
     fs,
-    path::Path,
+    path::{Path, PathBuf},
     sync::LazyLock,
     thread,
     time::{Duration, Instant},
 };
 
 use regex::Regex;
-use rustix::process::{Pid, Signal, WaitOptions, getpid, kill_process, set_child_subreaper, wait};
+use rustix::process::{Pid, Signal, WaitOptions, getpid, kill_process, wait};
+use tt_cache_run::Processes;
 
 use crate::log;
 
@@ -19,49 +20,76 @@ static IDLE: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"VBCSCompiler|MSBuild(?:\.dll)? .*/nodemode:|turbo(?:\.exe)? .*daemon").expect("a constant"));
 
 /// From now on this process is the parent of every process below it whose own parent ends. So none can hide, also not in a session of its own.
+///
+/// macOS has nothing like this. There the orphans are found by their session or group, so one that made a session of its own can hide.
 pub fn adopt_orphans() {
-    let _ = set_child_subreaper(Some(getpid()));
+    #[cfg(target_os = "linux")]
+    let _ = rustix::process::set_child_subreaper(Some(getpid()));
 }
 
-fn children(pid: i32) -> Vec<i32> {
-    let threads = fs::read_dir(format!("/proc/{pid}/task")).into_iter().flatten().flatten();
-    let lists = threads.filter_map(|thread| fs::read_to_string(thread.path().join("children")).ok());
-    lists.flat_map(|list| list.split_whitespace().filter_map(|pid| pid.parse().ok()).collect::<Vec<_>>()).collect()
+/// A file with the session of a task as its name, for as long as something of it can run. After a run that was interrupted, only this says which orphans
+/// are of the run. See [`adopt_orphans`].
+pub struct Session {
+    leader: u32,
+    file: PathBuf,
+}
+
+/// The folder of these files, in the state of the checkout.
+pub const SESSIONS: &str = "sessions";
+
+impl Session {
+    pub fn note(sessions: &Path, leader: u32) -> Self {
+        let file = sessions.join(leader.to_string());
+        if !cfg!(target_os = "linux") && fs::create_dir_all(sessions).and_then(|()| fs::write(&file, "")).is_err() {
+            log("cannot note the processes of this task: after an interrupted run some may go on");
+        }
+        Self { leader, file }
+    }
+
+    pub fn ids(&self) -> HashSet<i32> {
+        i32::try_from(self.leader).into_iter().collect()
+    }
+
+    pub fn has_ended(self) {
+        let _ = fs::remove_file(self.file);
+    }
 }
 
 /// sccache starts its server as itself without arguments. `sccache rustc ...` is a compile, and the word can be in any path.
-fn is_idle_server(command: &[&str]) -> bool {
+fn is_idle_server(command: &[impl AsRef<str>]) -> bool {
+    let command: Vec<_> = command.iter().map(AsRef::as_ref).collect();
     let is_sccache = command.first().is_some_and(|program| program.rsplit('/').next() == Some("sccache"));
     is_sccache && matches!(command[1..], [] | ["--start-server"]) || IDLE.is_match(&command.join(" "))
 }
 
-/// Processes that said themselves that they write nothing. Each is a file with its id as the name.
-fn registered(idle: &Path) -> HashSet<i32> {
-    fs::read_dir(idle).into_iter().flatten().flatten().filter_map(|file| file.file_name().to_str()?.parse().ok()).collect()
+/// The names of the files in a folder that are process ids.
+pub fn ids(folder: &Path) -> HashSet<i32> {
+    fs::read_dir(folder).into_iter().flatten().flatten().filter_map(|file| file.file_name().to_str()?.parse().ok()).collect()
 }
 
-/// The processes below this one that could still write, without the idle servers and what these started. One that has ended counts until
+/// The processes of this one that could still write, without the idle servers and what these started. On Linux one that has ended counts until
 /// [`wait_for_all`] has taken its exit code: otherwise what looks at this process can still see it.
-fn still_running(idle: &Path) -> Vec<i32> {
-    let (registered, mut found, mut look) = (registered(idle), Vec::new(), children(getpid().as_raw_nonzero().get()));
+fn still_running(idle: &Path, sessions: &HashSet<i32>) -> Vec<i32> {
+    // these said themselves that they write nothing
+    let (idle, processes, mut found) = (ids(idle), Processes::now(), Vec::new());
+    let mut look = processes.children(getpid().as_raw_nonzero().get());
+    look.extend(processes.orphans(sessions));
     while let Some(pid) = look.pop() {
-        let command = fs::read(format!("/proc/{pid}/cmdline")).unwrap_or_default();
-        let command = String::from_utf8_lossy(&command);
-        if !registered.contains(&pid) && !is_idle_server(&command.trim_end_matches('\0').split('\0').collect::<Vec<_>>()) {
+        if !idle.contains(&pid) && !is_idle_server(&Processes::command(pid)) {
             found.push(pid);
-            look.extend(children(pid));
+            look.extend(processes.children(pid));
         }
     }
     found
 }
 
 /// Waits until every process that this one started has ended, but for idle servers. After `grace` it ends them. No other part of this program
-/// may wait for a child meanwhile.
-pub fn wait_for_all(idle: &Path, grace: Duration) {
+/// may wait for a child meanwhile. `sessions` are the ids of the sessions and groups that it made, for [`Processes::orphans`].
+pub fn wait_for_all(idle: &Path, sessions: &HashSet<i32>, grace: Duration) {
     let (mut deadline, mut kills) = (Instant::now() + grace, 0);
     loop {
         while matches!(wait(WaitOptions::NOHANG), Ok(Some(_))) {}
-        let running = still_running(idle);
+        let running = still_running(idle, sessions);
         if running.is_empty() {
             return;
         }

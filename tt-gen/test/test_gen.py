@@ -1148,6 +1148,8 @@ class R6_Verify(unittest.TestCase):
         r = subprocess.run([str(BIN), "verify", "--sample", "99", "--seed", "7"], cwd=root, env=env, capture_output=True, text=True, timeout=900)
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr[-3000:])
         self.assertIn("passed (7/7 cache hits verified identical, 0 baseline miss(es)", r.stdout)
+        self.assertIn('NOT IN THE KEY: rust-rust#build opened rust/assets/banner.txt', r.stdout)
+        self.assertIn('project = "rust"\n       inputs = ["assets/banner.txt"]\n', r.stdout)
         (root / "rust/assets/banner.txt").write_text("v2 banner - nobody declared me\n")    # not an input of any key
         r = run(str(BIN), "run", "build", "--filter=@tt-cache/rust-rust", cwd=root, env=env)
         self.assertIn("HIT", r.stdout)
@@ -1157,6 +1159,14 @@ class R6_Verify(unittest.TestCase):
         self.assertIn("MISMATCH rust-rust#build", r.stdout)
         self.assertIn("rust/target/debug/mock-cli", r.stdout)
         self.assertNotIn("MISMATCH dotnet", r.stdout)
+        toml = root / "turboturbo.toml"                                          # what the message says
+        toml.write_text(toml.read_text() + '\n[[override]]\nproject = "rust"\ninputs = ["assets/banner.txt"]\n')
+        run("git", "add", "-A", cwd=root)
+        for banner in ("v2", "v3"):
+            (root / "rust/assets/banner.txt").write_text(banner)
+            r = run(str(BIN), "run", "build", "--filter=@tt-cache/rust-rust", cwd=root, env=dict(env, TT_CACHE_WATCH="1"))
+            self.assertRegex(r.stdout, "MISS rust-rust#build", banner)
+            self.assertNotIn("NOT IN THE KEY", r.stdout)
 
 
 SHARED = {"p": {"lang": "js", "dir": "p", "outputs": {"build": ["d/p.js"]}, "restores": {"build": []}},

@@ -11,7 +11,14 @@ use rustix::{
 use signal_hook::consts::{SIGHUP, SIGINT, SIGTERM};
 use tt_cache_run::exit_code;
 
-use crate::{Checkout, dir::Dir, error::Result, inplace, processes, signals::Signals};
+use crate::{
+    Checkout,
+    dir::Dir,
+    error::Result,
+    inplace,
+    processes::{self, SESSIONS},
+    signals::Signals,
+};
 
 /// The program that runs under the lock has the path of the folder in this variable.
 pub const LOCKED: &str = "TT_CACHE_LOCKED";
@@ -25,8 +32,9 @@ pub fn run(checkout: &Checkout, mut command: Command) -> Result<u8> {
         rustix::io::retry_on_intr(|| flock(&folder, FlockOperation::LockExclusive))?;
     }
     inplace::set_killed_aside(checkout)?;
-    let idle = checkout.state("idle");
-    forget_idle(&idle)?;
+    let (idle, sessions) = (checkout.state("idle"), checkout.state(SESSIONS));
+    forget_ids(&idle)?;
+    forget_ids(&sessions)?;
 
     let signals = Signals::listen(&[SIGTERM, SIGINT, SIGHUP])?;
     processes::adopt_orphans();
@@ -39,14 +47,16 @@ pub fn run(checkout: &Checkout, mut command: Command) -> Result<u8> {
     }
     signals.pass_to(group);
     let status = child.wait();
-    processes::wait_for_all(&idle, checkout.settings.grace);
+    let mut sessions = processes::ids(&sessions);
+    sessions.extend(group.map(|group| group.as_raw_nonzero().get()));
+    processes::wait_for_all(&idle, &sessions, checkout.settings.grace);
     inplace::adopt_interrupted(checkout);
     drop(terminal);
     Ok(exit_code(status?))
 }
 
 /// The process ids of an earlier run mean nothing now.
-fn forget_idle(folder: &Path) -> io::Result<()> {
+fn forget_ids(folder: &Path) -> io::Result<()> {
     if folder.is_symlink() {
         return Ok(());
     }

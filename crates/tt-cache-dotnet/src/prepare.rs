@@ -124,9 +124,6 @@ impl Build<'_> {
                 return Ok(None);
             }
         }
-        if !cfg!(target_os = "linux") {
-            return Err("Linux only".to_owned());
-        }
         let sdk = Sdk::of(self.vars, at).await.ok_or("SDK not found")?;
         let core = CoreCompile::read(sdk.core_targets())?;
         let state = self.state();

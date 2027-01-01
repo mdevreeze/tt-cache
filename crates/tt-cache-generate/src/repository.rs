@@ -8,7 +8,7 @@ use std::{
 };
 
 use tokio::time::timeout;
-use tt_cache_plan::{Decisions, files};
+use tt_cache_plan::{Decisions, JavaScript, files};
 use tt_cache_run::Vars;
 
 use crate::settings::Settings;
@@ -25,6 +25,7 @@ pub struct Repository {
     pub settings: Settings,
     /// `Release`, or what `TT_CACHE_DOTNET_CONFIGURATION` says.
     pub configuration: String,
+    pub javascript: Option<JavaScript>,
     /// The files in Git.
     pub tracked: BTreeSet<String>,
     /// These, and new files that Git does not ignore.
@@ -60,7 +61,8 @@ impl Repository {
         });
         sources.sort_unstable();
         let configuration = vars.get("TT_CACHE_DOTNET_CONFIGURATION").unwrap_or("Release").to_owned();
-        Ok(Self { home: home.to_owned(), known: git.known_files(), vars: vars.clone(), root, settings, configuration, tracked, sources })
+        let javascript = JavaScript::find(&root);
+        Ok(Self { home: home.to_owned(), javascript, known: git.known_files(), vars: vars.clone(), root, settings, configuration, tracked, sources })
     }
 
     pub fn path(&self, path: &str) -> PathBuf {

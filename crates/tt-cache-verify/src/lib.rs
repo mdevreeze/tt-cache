@@ -1,6 +1,6 @@
 //! `tt-cache verify`: do the keys cover everything that the builds read? It takes some tasks from the cache, builds them again from scratch in a copy of
 //! the checkout, and compares every output. A difference means that the cached result was made from something that no key knows: a file outside the
-//! project, a variable, or an old file in the folder of the outputs.
+//! project, a variable, or an old file in the folder of the outputs. It also names the files that the tasks opened and that no key has.
 
 mod compare;
 mod copy;
@@ -14,7 +14,7 @@ pub use options::Options;
 use sample::Task;
 use tokio::{process::Command, time::timeout};
 use tt_cache_plan::{Decisions, Manifest};
-use tt_cache_run::{Folder, Vars, json};
+use tt_cache_run::{Folder, Vars, json, summary::missed};
 
 /// For one run of all tasks.
 const LIMIT: Duration = Duration::from_secs(3600);
@@ -73,7 +73,7 @@ impl Verification<'_> {
 
         let copy = Folder::of(&copy);
         let rebuilt: Vec<_> = tasks.iter().map(|task| task.outputs(&copy)).collect();
-        let picked = tasks.len();
+        let (picked, missed) = (tasks.len(), missed(&copy));
         let pairs = tasks.iter().cloned().zip(cached).zip(rebuilt);
         let mut pairs: Vec<_> = pairs.map(|((task, cached), rebuilt)| Pair { is_hit: hits.contains(&task.id()), task, cached, rebuilt }).collect();
         // the copy can have a reason of its own
@@ -85,6 +85,7 @@ impl Verification<'_> {
 
         let verdict = compare::compare(&pairs, &self.manifest, &Noise::known());
         verdict.report.iter().for_each(|line| println!("{line}"));
+        missed.iter().for_each(|line| println!("{line}"));
         println!(
             "tt-cache verify: {} ({}/{picked} cache hits verified identical, {} baseline miss(es) compared fresh-vs-fresh only, {} mismatch(es), \
              {skipped} task(s) skipped as uncached at run time, {} known-noise file(s) not byte-compared; seed {seed})",
@@ -127,7 +128,8 @@ impl Verification<'_> {
                 root.display()
             ));
         };
-        self.build(command, tasks, &["--force"]).await.map_err(|why| format!("the from-scratch rebuild failed: {why}"))
+        // one task at a time: then it is clear which one opened a file
+        self.build(command, tasks, &["--force", "--concurrency=1"]).await.map_err(|why| format!("the from-scratch rebuild failed: {why}"))
     }
 
     /// All tasks in one run, so that what several of them need is built once.

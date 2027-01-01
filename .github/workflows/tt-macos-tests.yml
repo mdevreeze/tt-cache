@@ -1,0 +1,55 @@
+name: tt-cache macOS tests
+
+# The Rust suite and what of the mock-storage suite can behave differently on a Mac, with the tools that macOS has (bash 3.2, BSD utilities).
+# For pull requests and on main, not on every push as tt-tests.yml. It always runs: Mac runners do not use this repository's own cache.
+# A skipped test fails the job.
+on:
+  push:
+    branches: [main]
+    paths: &inputs
+      - .github/actions/test-setup/**
+      - .github/workflows/tt-macos-tests.yml
+      - bin/**
+      - crates/**
+      - fixtures/**
+      - tt-cache/**
+      - tt-dotnet/**
+      - tt-gen/**
+  pull_request:
+    paths: *inputs
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: true
+
+jobs:
+  rust:
+    name: Rust (macOS)
+    runs-on: macos-15
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6.0.3
+        with:
+          persist-credentials: false
+      - name: Tests and lints
+        run: ci/suites.sh rust
+
+  mock-storage:
+    name: Mock storage (macOS)
+    runs-on: macos-15
+    timeout-minutes: 45
+    env:
+      TT_CACHE_CI_SCOPES: service sccache mise run monorepo
+    steps:
+      - uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6.0.3
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/test-setup
+      - name: Show what the scripts run with
+        run: /usr/bin/env bash --version | head -1; sw_vers
+      - run: cargo build --release --locked --manifest-path crates/Cargo.toml
+      - run: ci/suites.sh mock-storage
