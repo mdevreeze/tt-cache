@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # Build the install package of tt-cache: tt-cache's own files plus its Rust program, and the native library and the
 # MSBuild task of the .NET compile cache, built from exactly those files. Turborepo is in it too.
-# Needs git and docker or podman.  Publishes nothing.  See README.md next to this script.
+# Needs git, and docker or podman on Linux. On a Mac with Apple silicon it builds the package for that, with the Xcode command line tools.
+# Publishes nothing.  See README.md next to this script.
 #   package.sh [--ref <commit>] [--version <name>] [--out <dir>] [--check-reproducible]
 set -euo pipefail
 
@@ -12,12 +13,15 @@ BUILD_IMAGE=quay.io/pypa/manylinux_2_28_x86_64@sha256:70ef1f19865cfe172f19bc340a
 RUST_VERSION=1.100.1
 RUSTUP_VERSION=1.29.4
 RUSTUP_SHA256=dd881cd289f588cae10e098b675fe77e2dc66cba7246a2ef2381f33a0f363c13          # rustup-init, x86_64-unknown-linux-gnu
+RUSTUP_SHA256_MACOS=217d1f3386b158fa54c14e234bf59b060abfb955d511e2603e94ace0467796f8    # rustup-init, aarch64-apple-darwin
 DOTNET_VERSION=10.0.116         # the oldest SDK that the MSBuild task of the package is for
 DOTNET_SHA512=8b338a75393d4e3d1b0fbd9030dacfe6a4c6701c923f9734b92e8716bd44ca95dcf8c0e9278a4950b4295d51d2d1ce09009e9fbfdc5cbb3236f1e2a76b8f4e12   # dotnet-sdk, linux-x64
+DOTNET_SHA512_MACOS=8f6a01049c7c03bc63c9f879493526974d0de5a40f55f2fbba00189bdeab2d8390a022a2756a744570e31056f81ae848f06e6217e7eba85c46c7a3dc255acbc4   # dotnet-sdk, osx-arm64
+MACOS_MIN=14.0                  # the oldest macOS that the library and the program are for
 GLIBC_MAX=2.28                  # the newest glibc symbol version the library and the program may refer to (the build image's own)
 PINS
 
-usage() { sed -n '2,5p' "${BASH_SOURCE[0]}" >&2; exit 2; }
+usage() { sed -n '2,6p' "${BASH_SOURCE[0]}" >&2; exit 2; }
 ref=HEAD version='' out='' twice=''
 while [ $# -gt 0 ]; do
   case $1 in
@@ -36,15 +40,18 @@ version=${version:-${commit:0:12}}
 [[ $version =~ ^[A-Za-z0-9._-]+$ ]] || usage
 epoch=$(git -C "$repo" show -s --format=%ct "$commit")
 out=${out:-$PWD/dist}
-[ "$(uname -m)" = x86_64 ] || { echo "package.sh: only x86_64 is supported (this is $(uname -m))" >&2; exit 2; }
+case $(uname -sm) in 'Linux x86_64' | 'Darwin arm64') ;; *) echo "package.sh: no package for $(uname -sm)" >&2; exit 2 ;; esac
 
-engine=${CONTAINER_ENGINE:-}
-[ -n "$engine" ] || engine=$(command -v docker || command -v podman) || { echo "package.sh: needs docker or podman" >&2; exit 2; }
-# the container runs as the caller, so everything it writes to the mounts belongs to the caller
-user=(--user "$(id -u):$(id -g)")
-case $("$engine" --version) in podman*) user+=(--userns=keep-id) ;; esac
+is_mac=''; [ "$(uname -s)" != Darwin ] || is_mac=1
+if [ -z "$is_mac" ]; then
+  engine=${CONTAINER_ENGINE:-}
+  [ -n "$engine" ] || engine=$(command -v docker || command -v podman) || { echo "package.sh: needs docker or podman" >&2; exit 2; }
+  # the container runs as the caller, so everything it writes to the mounts belongs to the caller
+  user=(--user "$(id -u):$(id -g)")
+  case $("$engine" --version) in podman*) user+=(--userns=keep-id) ;; esac
+fi
 
-work=$(mktemp -d "${TMPDIR:-/tmp}/tt-package.XXXXXX")
+work=$(cd "$(mktemp -d "${TMPDIR:-/tmp}/tt-package.XXXXXX")" && pwd -P)
 trap 'rm -rf -- "$work"' EXIT
 mkdir "$work/src"
 # committed files only: what is in the working tree does not reach the package
@@ -62,25 +69,28 @@ pin() {                         # read one literal value before its optional com
 BUILD_IMAGE=$(pin BUILD_IMAGE '^[[:alnum:]./_:-]+@sha256:[0-9a-f]{64}$')
 RUST_VERSION=$(pin RUST_VERSION '^[0-9]+\.[0-9]+\.[0-9]+$')
 RUSTUP_VERSION=$(pin RUSTUP_VERSION '^[0-9]+\.[0-9]+\.[0-9]+$')
-RUSTUP_SHA256=$(pin RUSTUP_SHA256 '^[0-9a-f]{64}$')
+RUSTUP_SHA256=$(pin "RUSTUP_SHA256${is_mac:+_MACOS}" '^[0-9a-f]{64}$')
 DOTNET_VERSION=$(pin DOTNET_VERSION '^[0-9]+\.[0-9]+\.[0-9]+$')
-DOTNET_SHA512=$(pin DOTNET_SHA512 '^[0-9a-f]{128}$')
+DOTNET_SHA512=$(pin "DOTNET_SHA512${is_mac:+_MACOS}" '^[0-9a-f]{128}$')
+MACOS_MIN=$(pin MACOS_MIN '^[0-9]+\.[0-9]+$')
 GLIBC_MAX=$(pin GLIBC_MAX '^[0-9]+\.[0-9]+$')
-
-# Older versions of the recipe did not collect notices. When present, mount the selected revision's script.
-notices=()
-if [ -f "$recipe/notices.py" ]; then
-  notices=(-v "$recipe/notices.py:/notices.py:ro")
-fi
 
 build() {                       # <output dir>
   mkdir "$1"
+  local settings=(TT_CACHE_COMMIT="$commit" TT_CACHE_VERSION="$version" SOURCE_DATE_EPOCH="$epoch" RUST_VERSION="$RUST_VERSION" RUSTUP_VERSION="$RUSTUP_VERSION"
+    RUSTUP_SHA256="$RUSTUP_SHA256" DOTNET_VERSION="$DOTNET_VERSION" DOTNET_SHA512="$DOTNET_SHA512")
+  if [ -n "$is_mac" ]; then
+    # one folder for every build: its path must make no difference, but a tool can put it somewhere
+    rm -rf "$work/build" && mkdir "$work/build"
+    env -i PATH=/usr/bin:/bin:/usr/sbin:/sbin TMPDIR="$work/build" "${settings[@]}" MACOSX_DEPLOYMENT_TARGET="$MACOS_MIN" \
+      BUILD_IMAGE="macOS $(sw_vers -productVersion), SDK $(xcrun --show-sdk-version)" \
+      SRC="$work/src" OUT="$1" WORK="$work/build" NOTICES="$recipe/notices.py" bash "$recipe/build.sh"
+    return
+  fi
   "$engine" run --rm "${user[@]}" --security-opt label=disable \
-    -v "$work/src:/src:ro" -v "$recipe/build.sh:/build.sh:ro" "${notices[@]}" -v "$1:/out" \
-    -e TT_CACHE_COMMIT="$commit" -e TT_CACHE_VERSION="$version" -e SOURCE_DATE_EPOCH="$epoch" -e BUILD_IMAGE="$BUILD_IMAGE" -e GLIBC_MAX="$GLIBC_MAX" \
-    -e RUST_VERSION="$RUST_VERSION" -e RUSTUP_VERSION="$RUSTUP_VERSION" -e RUSTUP_SHA256="$RUSTUP_SHA256" \
-    -e DOTNET_VERSION="$DOTNET_VERSION" -e DOTNET_SHA512="$DOTNET_SHA512" \
-    "$BUILD_IMAGE" bash /build.sh
+    -v "$work/src:/src:ro" -v "$recipe/build.sh:/build.sh:ro" -v "$recipe/notices.py:/notices.py:ro" -v "$1:/out" \
+    "${settings[@]/#/--env=}" --env=BUILD_IMAGE="$BUILD_IMAGE" --env=GLIBC_MAX="$GLIBC_MAX" \
+    --env=SRC=/src --env=OUT=/out --env=WORK=/tmp --env=NOTICES=/notices.py "$BUILD_IMAGE" bash /build.sh
 }
 
 build "$work/first"

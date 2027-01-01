@@ -7,7 +7,8 @@ busy=<n> (S3: the next n PUTs -> 429) | late_error=1 (S3: a multipart commit ans
 import sys, json, base64, threading, time, urllib.parse as up
 sys.dont_write_bytecode = True
 import mock_s3
-from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+import serve
+from http.server import BaseHTTPRequestHandler
 blobs, blocks, commits, ctl, lock = {}, {}, {}, {"fail_range": 0, "slow": 0.0, "slow_head": 0.0, "stall_body": 0.0, "late_error": 0, "busy": 0}, threading.Lock()
 log = open(sys.argv[2], "a", buffering=1)
 
@@ -98,7 +99,7 @@ class H(BaseHTTPRequestHandler):
         if body and self.command != "HEAD": self.wfile.write(body)
     do_GET = lambda s: s._go("GET"); do_PUT = lambda s: s._go("PUT"); do_HEAD = lambda s: s._go("HEAD")
     do_POST = lambda s: s._go("POST"); do_DELETE = lambda s: s._go("DELETE")
-class Server(ThreadingHTTPServer):
+class Server(serve.Server):
     request_queue_size = 64      # a parallel transfer opens 8 connections at once; one that does not fit waits a second
     def handle_error(self, request, client_address):
         # the tests make the server stall until the client gives up: writing to a connection that it closed is no error here

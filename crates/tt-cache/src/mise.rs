@@ -244,10 +244,13 @@ async fn machine(env: &Env) -> Machine {
     let settings = output(mise().args(["settings", "--json"])).await.ok().and_then(|text| serde_json::from_str(&text).ok());
     let system = rustix::system::uname();
     Machine {
-        system: system.sysname().to_string_lossy().to_lowercase(),
+        system: std::env::consts::OS.to_owned(),
         processor: system.machine().to_string_lossy().into_owned(),
         is_musl: fs::read_dir("/lib").is_ok_and(|lib| lib.flatten().any(|file| file.file_name().to_string_lossy().starts_with("ld-musl-"))),
-        distribution: distribution(&fs::read_to_string("/etc/os-release").unwrap_or_default()),
+        distribution: match tt_cache_plan::macos().await {
+            None => distribution(&fs::read_to_string("/etc/os-release").unwrap_or_default()),
+            macos => macos,
+        },
         home: env.path("HOME").unwrap_or_default(),
         settings: settings.unwrap_or_default(),
         vars: std::env::vars_os().filter_map(|(name, value)| Some((name.into_string().ok()?, value.into_string().ok()?))).collect(),
@@ -269,8 +272,15 @@ fn has_lockfile() -> bool {
 async fn can_start(tool: &Path) -> bool {
     let programs = fs::read_dir(tool.join("bin")).into_iter().flatten().flatten().map(|file| file.path()).filter(|file| is_program(file));
     let checks = programs.map(async |program| {
-        let output = Command::new("ldd").arg(&program).stdin(Stdio::null()).output().await;
+        let mut tool = if cfg!(target_os = "macos") { Command::new("otool") } else { Command::new("ldd") };
+        if cfg!(target_os = "macos") {
+            tool.arg("-L");
+        }
+        let output = tool.arg(&program).stdin(Stdio::null()).output().await;
         output.is_ok_and(|output| {
+            if cfg!(target_os = "macos") {
+                return output.status.success() && has_libraries(&String::from_utf8_lossy(&output.stdout), |file| file.exists());
+            }
             let text = [output.stdout, output.stderr].concat();
             let text = String::from_utf8_lossy(&text);
             !text.contains("not found")
@@ -280,10 +290,20 @@ async fn can_start(tool: &Path) -> bool {
     join_all(checks).await.into_iter().all(|can_start| can_start)
 }
 
+/// From what `otool -L` prints on macOS: a line for the program, and one for each library. The system's own libraries are in no file, and a path that
+/// starts with `@` is inside the tool.
+fn has_libraries(printed: &str, exists: impl Fn(&Path) -> bool) -> bool {
+    let libraries = printed.lines().filter_map(|line| Some(line.strip_prefix('\t')?.rsplit_once(" (compatibility")?.0));
+    let is_fine = |path: &str| ["@", "/usr/lib/", "/System/"].iter().any(|start| path.starts_with(start)) || exists(Path::new(path));
+    libraries.into_iter().all(is_fine)
+}
+
 fn is_program(file: &Path) -> bool {
+    // a program of Linux, and those of macOS for one processor and for several
+    const STARTS: [&[u8; 4]; 3] = [b"\x7fELF", b"\xcf\xfa\xed\xfe", b"\xca\xfe\xba\xbe"];
     let mut start = [0; 4];
-    let is_elf = File::open(file).and_then(|mut file| file.read_exact(&mut start)).is_ok() && start == *b"\x7fELF";
-    is_elf && fs::metadata(file).is_ok_and(|metadata| metadata.permissions().mode() & 0o111 != 0)
+    let is_program = File::open(file).and_then(|mut file| file.read_exact(&mut start)).is_ok() && STARTS.contains(&&start);
+    is_program && fs::metadata(file).is_ok_and(|metadata| metadata.permissions().mode() & 0o111 != 0)
 }
 
 /// The folder with all tools: `…/installs` for `…/installs/node/24.12.0`.
@@ -320,5 +340,13 @@ mod tests {
     fn the_distribution() {
         assert_eq!(distribution("NAME=\"Ubuntu\"\nVERSION_ID=\"24.04\"\nID=ubuntu\nID_LIKE=debian\n").as_deref(), Some("ubuntu 24.04"));
         assert_eq!(distribution("ID=arch\n"), None);
+    }
+
+    #[test]
+    fn libraries_on_macos() {
+        let printed = |path: &str| format!("/x/bin/ruby:\n\t{path} (compatibility version 1.0.0, current version 1.2.3)\n\t/usr/lib/libSystem.B.dylib (compatibility version 1.0.0, current version 1.0.0)\n");
+        let has = |path: &str| has_libraries(&printed(path), |file| file == Path::new("/opt/homebrew/lib/libyaml.dylib"));
+        assert!(has("/opt/homebrew/lib/libyaml.dylib") && has("@rpath/libruby.dylib"));
+        assert!(!has("/opt/homebrew/lib/libgone.dylib"));
     }
 }

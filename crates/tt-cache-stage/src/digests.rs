@@ -9,7 +9,6 @@ use std::{
     convert::Infallible,
 };
 
-use fiemap::{Fiemap, FiemapExtentFlags, FiemapFlags};
 use tt_cache_model::Digest;
 
 use crate::{
@@ -18,6 +17,7 @@ use crate::{
 };
 
 /// More pieces than this: reading it is not slower.
+#[cfg(target_os = "linux")]
 const MOST_EXTENTS: usize = 1024;
 
 /// The place in the file, the place on the disk, the length and the flags of each piece.
@@ -25,7 +25,9 @@ type Extents = Vec<(u64, u64, u64, u32)>;
 
 /// `sync` first writes back what is only in memory. A change through a memory map then moves the changed part to a new place, so a changed file never
 /// counts as its unchanged clone.
+#[cfg(target_os = "linux")]
 fn extents(file: &std::fs::File, sync: bool) -> Option<Extents> {
+    use fiemap::{Fiemap, FiemapExtentFlags, FiemapFlags};
     let inexact = FiemapExtentFlags::UNKNOWN
         | FiemapExtentFlags::DELALLOC
         | FiemapExtentFlags::DATA_ENCRYPTED
@@ -44,6 +46,12 @@ fn extents(file: &std::fs::File, sync: bool) -> Option<Extents> {
             return Some(extents);
         }
     }
+    None
+}
+
+/// Other systems do not say this for a file with several pieces.
+#[cfg(not(target_os = "linux"))]
+fn extents(_: &std::fs::File, _: bool) -> Option<Extents> {
     None
 }
 
@@ -107,7 +115,8 @@ mod tests {
         fs::write(path("a.dll"), &data).unwrap();
         rustix::fs::sync();
         for name in ["b.dll", "c.dll"] {
-            assert!(Command::new("cp").arg("--reflink=auto").args([path("a.dll"), path(name)]).status().unwrap().success());
+            let clone = if cfg!(target_os = "linux") { "--reflink=auto" } else { "-c" };
+            assert!(Command::new("cp").arg(clone).args([path("a.dll"), path(name)]).status().unwrap().success());
         }
         fs::write(path("small.txt"), "x").unwrap();
         fs::write(path("empty"), "").unwrap();

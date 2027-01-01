@@ -12,6 +12,19 @@ Michael asked for KPIs, and added the time for checksums and the average build t
 - **The benchmark report starts with the KPIs that it measures.** It also names the CPU, the system and the disk, because a time says little without the machine.
 - **The average counts each project the same.** As a share of all seconds it would depend most on Nushell, which takes a third of the time of all normal builds.
 
+## 2026-12-31 · tt-cache runs on macOS
+
+Michael asked for it: developers work on Macs, and until now tt-cache only ran in CI and on Linux.
+
+- **Apple silicon and macOS 14 or later.** An Intel Mac would need another package and another runner.
+- **No results shared between Linux and macOS.** The key holds the platform, and on macOS its major version. Outputs can differ, and nothing tells tt-cache which do not.
+- **Processes come from the `sysinfo` crate**, not from `ps`: that is a setuid program, which the sandboxes of agents block, and it joins arguments with spaces.
+- **Orphans are found by session and group.** macOS has nothing like Linux's child subreaper. A process that makes a session of its own can hide; the
+  [known limits](reference.md#known-limits) say so.
+- **Scripts keep to bash 3.2 and BSD tools**, which every Mac has. So nobody has to install GNU tools.
+- **Tests run on GitHub's Mac runners**, for pull requests and on `main`: the Rust suite, the service, sccache, mise, `tt-cache run`, the mock monorepo and the package. The long .NET
+  suite runs on Linux only; the package's smoke test covers .NET on a Mac.
+
 ## 2026-12-31 · tt-cache names the files that it missed
 
 Michael asked for it, after mise's use of strace as an example. A task could read a file that no key has, and nobody knew before a hit gave an old result. In TanStack Query it found

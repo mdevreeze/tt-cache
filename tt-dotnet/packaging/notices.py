@@ -8,7 +8,7 @@ toolchain that built them, so the same commit gives the same bytes.  It copies w
                                     license and notice files, copyright lines of source file headers
   THIRD-PARTY-LICENSES/rust-std/    the toolchain's notices for the Rust standard library, which is linked in too
 
-It fails, instead of writing an incomplete file, on a crate without a license file or with a license expression nobody has
+It fails, instead of writing an incomplete file, on a new crate without a license file or with a license expression nobody has
 looked at yet."""
 import json
 import re
@@ -59,7 +59,25 @@ Jade Philipoom <jadep@mit.edu> <jade.philipoom@gmail.com>
 Massachusetts Institute of Technology
 Zoe Paraskevopoulou <zoe.paraskevopoulou@gmail.com>
 """
-RUNTIME = """\
+# these name their license in Cargo.toml and in their README, but their published source does not hold its text, nor a copyright line
+NO_LICENSE_FILE = {"objc2-core-foundation", "objc2-io-kit"}
+MIT = """\
+Permission is hereby granted, free of charge, to any person obtaining a copy of this software and associated documentation files
+(the "Software"), to deal in the Software without restriction, including without limitation the rights to use, copy, modify, merge,
+publish, distribute, sublicense, and/or sell copies of the Software, and to permit persons to whom the Software is furnished to do so,
+subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF
+MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE
+FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION
+WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
+"""
+ON_MAC = sys.platform == "darwin"
+LIBRARY = "libtt_dncache_native.dylib" if ON_MAC else "libtt_dncache_native.so"
+# on macOS nothing of a C runtime is linked in: it is a library of the system
+RUNTIME = "" if ON_MAC else """\
 The C toolchain adds small parts of its own runtime to both.  Those of GCC (libgcc, crtbegin, crtend) are under the GNU GPL version 3
 with the GCC Runtime Library Exception 3.1, which lets a compiled program that contains them be distributed under terms of
 one's choice.  Those of the GNU C Library (crt1, crti, crtn, libc_nonshared) are under the GNU LGPL with an unlimited permission
@@ -107,7 +125,8 @@ def crate(p: dict) -> tuple[str, str]:
     home = Path(p["manifest_path"]).parent
     files = sorted((f for f in home.rglob("*") if f.is_file()), key=lambda f: f.relative_to(home).as_posix())
     notices = [f for f in files if NOTICE.match(f.name) and f.suffix.lower() not in NOT_NOTICE]
-    if not any(f.parent == home and f.name.lower() != "authors" for f in notices):
+    has_text = any(f.parent == home and f.name.lower() != "authors" for f in notices)
+    if not has_text and p["name"] not in NO_LICENSE_FILE:
         die(f"{label}: no license file")
     copyrights = set()
     for f in files:
@@ -116,6 +135,8 @@ def crate(p: dict) -> tuple[str, str]:
                               if (m := HEADER.match(line)))
     section = [f'{"=" * 100}\n{label}\nLicense: {expression}\nSource: https://crates.io/crates/{p["name"]}/{p["version"]}\n']
     section += [f'\n---- {f.relative_to(home).as_posix()} ----\n\n{text(f)}' for f in notices]
+    if not has_text:
+        section.append(f'\n---- the MIT license, whose text the crate does not hold. {p["repository"]} ----\n\n{MIT}')
     if any(FIAT in part for part in section):
         section.append(f"\n---- AUTHORS of fiat-crypto, which the crate does not hold ----\n\n{FIAT_AUTHORS}")
     if copyrights:
@@ -141,7 +162,7 @@ def main():
         shutil.copyfile(f, std / f.name)
     rust = run("rustc", "--version").split()[1]
 
-    head = f"""Third-party notices of libtt_dncache_native.so and libexec/tt-cache
+    head = f"""Third-party notices of {LIBRARY} and libexec/tt-cache
 
 tt-cache itself is under the license in LICENSE.  Both files also contain third-party code: one or both hold
 each crate below.  The texts are copies of what each crate's published source holds.  Where a license offers a choice, tt-cache

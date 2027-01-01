@@ -29,7 +29,14 @@ concurrency:
 
 jobs:
   package:
-    runs-on: ubuntu-24.04
+    name: Package (${{ matrix.platform }})
+    strategy: &platforms
+      fail-fast: false
+      matrix:
+        include:
+          - { platform: x86_64-linux, runner: ubuntu-24.04 }
+          - { platform: aarch64-macos, runner: macos-15 }
+    runs-on: ${{ matrix.runner }}
     timeout-minutes: 45
     env:
       VERSION: v0.1.${{ github.run_number }}
@@ -39,19 +46,26 @@ jobs:
           persist-credentials: false
       - name: Build twice and compare
         run: tt-dotnet/packaging/package.sh --version "$VERSION" --out "$RUNNER_TEMP/dist" --check-reproducible
-      - name: Smoke on a clean AlmaLinux 8 consumer without Rust
+      - name: Get a .NET that has SDK 10 only, for the smoke
+        if: runner.os == 'macOS'
+        run: |
+          mkdir "$RUNNER_TEMP/dotnet"
+          curl -fsSL --retry 3 https://builds.dotnet.microsoft.com/dotnet/Sdk/10.0.405/dotnet-sdk-10.0.405-osx-arm64.tar.gz | tar -xz -C "$RUNNER_TEMP/dotnet"
+          echo "$RUNNER_TEMP/dotnet" >> "$GITHUB_PATH"
+      - name: Smoke without Rust, on Linux in a clean AlmaLinux 8
         run: tt-dotnet/packaging/smoke.sh "$RUNNER_TEMP"/dist/*.tar.gz
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
-          name: tt-cache-x86_64-linux
+          name: tt-cache-${{ matrix.platform }}
           path: ${{ runner.temp }}/dist/
           if-no-files-found: error
           retention-days: 30
 
   action:
-    name: The GitHub Action
+    name: The GitHub Action (${{ matrix.platform }})
     needs: package
-    runs-on: ubuntu-24.04
+    strategy: *platforms
+    runs-on: ${{ matrix.runner }}
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6.0.3
@@ -59,7 +73,7 @@ jobs:
           persist-credentials: false
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
         with:
-          name: tt-cache-x86_64-linux
+          name: tt-cache-${{ matrix.platform }}
           path: ${{ runner.temp }}/dist
       - name: A small Rust repository
         run: |
@@ -78,6 +92,10 @@ jobs:
           [tools.node."platforms.linux-x64"]
           checksum = "sha256:6159227e0af7d7c3c6bb2fa900452b04a6cb8841a702a79acc613209d70b04d0"
           url = "https://nodejs.org/dist/v24.12.0/node-v24.12.0-linux-x64.tar.gz"
+
+          [tools.node."platforms.macos-arm64"]
+          checksum = "sha256:319f221adc5e44ff0ed57e8a441b2284f02b8dc6fc87b8eb92a6a93643fd8080"
+          url = "https://nodejs.org/dist/v24.12.0/node-v24.12.0-darwin-arm64.tar.gz"
           EOF
           git add -A && git -c user.name=t -c user.email=t@example.invalid commit -qm x
           # an action runs in the workspace. Our own checkout moves out of the way
@@ -105,14 +123,16 @@ jobs:
     steps:
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
         with:
-          name: tt-cache-x86_64-linux
+          pattern: tt-cache-*
+          merge-multiple: true
           path: dist
       - run: gh release create "$VERSION" dist/* --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --title "tt-cache $VERSION" --generate-notes --prerelease
 
   mise:
-    name: Install the release with mise
+    name: Install the release with mise (${{ matrix.platform }})
     needs: release
-    runs-on: ubuntu-24.04
+    strategy: *platforms
+    runs-on: ${{ matrix.runner }}
     timeout-minutes: 10
     env:
       VERSION: v0.1.${{ github.run_number }}

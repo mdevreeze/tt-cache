@@ -144,7 +144,8 @@ mod tests {
             fs::write(other.path().join(format!("T/{i}")), "").unwrap();
         }
         symlink(other.path(), checkout.path().join("Gen")).unwrap();
-        let check = || tracked_file(&BTreeSet::new(), checkout.path(), checkout.path());
+        let root = checkout.path().canonicalize().unwrap();
+        let check = || tracked_file(&BTreeSet::new(), &root, &root);
         assert_eq!(check(), Ok(None));
         fs::write(other.path().join("T/more"), "").unwrap();
         assert!(check().unwrap_err().contains("more than 20000 entries"));

@@ -14,6 +14,11 @@
 real=${TT_CACHE_SCCACHE_BIN:-}
 [ -n "$real" ] || { echo "tt-cache: sccache wrapper called without TT_CACHE_SCCACHE_BIN" >&2; exit 127; }
 case ${1:-} in rustc|*/rustc) ;; *) exec "$real" "$@" ;; esac
+# macOS has bash 3.2 and the BSD tools
+case $OSTYPE in
+  darwin*) so=dylib; state() { stat -f '%z %m %i' -- "$1"; } ;;
+  *) so=so; state() { stat -c '%s %Y %i' -- "$1"; } ;;
+esac
 
 WHY='' # the crate's own sources and what its build script generated, NUL-separated: without the build script itself, which runs elsewhere
 sources() {
@@ -21,9 +26,19 @@ sources() {
     -o -type f \( -name '*.rs' -o -name '*.inc' -o -name '*.in' \) ! -path "$CARGO_MANIFEST_DIR/build.rs" -print0
 }
 
+variables() { # the names from a NUL-separated environment -> VERBATIM
+  local kv name
+  while IFS= read -r -d '' kv; do
+    name=${kv%%=*}
+    [ "$name" != OUT_DIR ] || continue
+    case $name in *[,[:space:]]*|'') return 1 ;; esac       # the list cannot hold it
+    VERBATIM+=$name,
+  done
+}
+
 dirs=() externs=() bad=() MACRO='' OUT='' NAME='' EXTRA=''
 shareable() {
-  local root=${TT_CACHE_CHECKOUT:-} home=${CARGO_HOME:-${HOME:-}/.cargo} a prev='' r='' h='' kv name dir f
+  local root=${TT_CACHE_CHECKOUT:-} home=${CARGO_HOME:-${HOME:-}/.cargo} a prev='' r='' h='' dir f
   for a in "$@"; do
     case $prev in
       -L) dirs+=("${a#*=}") ;;
@@ -42,41 +57,37 @@ shareable() {
     esac
     prev=$a
   done
-  [ "${#root}" -gt 1 ] && [ "${#home}" -gt 1 ] && [ -r /proc/self/environ ] || { WHY='no checkout folder, cargo home or /proc'; return 1; }
+  [ "${#root}" -gt 1 ] && [ "${#home}" -gt 1 ] || { WHY='no checkout folder or cargo home'; return 1; }
   case $root$home in *[:=,]*) WHY='a character in a folder name'; return 1 ;; esac
   case $root/ in "$home"/*) WHY='checkout inside the cargo home'; return 1 ;; esac             # the remap of the cargo home would win over the checkout's
   [ -z "$MACRO" ] && [ "$r$h" = 11 ] || { WHY='the folders are not remapped'; return 1; }
 
   VERBATIM=
-  while IFS= read -r -d '' kv; do
-    name=${kv%%=*}
-    [ "$name" != OUT_DIR ] || continue
-    case $name in *[,[:space:]]*|'') WHY='a variable name'; return 1 ;; esac       # the list cannot hold it
-    VERBATIM+=$name,
-  done </proc/self/environ
+  if [ -r /proc/self/environ ]; then variables </proc/self/environ; else variables < <(env -0); fi || { WHY='a variable name'; return 1; }
+  [ -n "$VERBATIM" ] || { WHY='the environment is not readable'; return 1; }
   [ -d "${CARGO_MANIFEST_DIR:-}" ] || { WHY='no sources to look at'; return 1; }
   if [ -n "${OUT_DIR:-}" ]; then
     # all uses, less those in an include: anything left keeps the variable in the key
-    if sources | xargs -0 -r grep -lZF OUT_DIR -- | xargs -0 -r cat \
+    if sources | xargs -0 grep --null -lF OUT_DIR -- | xargs -0 cat \
         | tr -s ' \t\r\n' ' ' | sed -E 's/include(_str|_bytes)? ?! ?[({[] ?concat ?! ?[({[] ?env ?! ?[({[] ?"OUT_DIR" ?[])}]//g' | grep -qF OUT_DIR; then
       VERBATIM+=OUT_DIR,
     fi
   fi
 
   # the macro libraries next to the dependencies: a crate gets macros through its dependencies too, and only direct ones are on the command line
-  for dir in "${dirs[@]}"; do for f in "$dir"/*.so; do [ ! -f "$f" ] || judged "$f" || bad+=("$f"); done; done
-  for f in "${externs[@]}"; do case $f in *.so) judged "$f" || bad+=("$f") ;; esac; done
+  for dir in "${dirs[@]}"; do for f in "$dir"/*."$so"; do [ ! -f "$f" ] || judged "$f" || bad+=("$f"); done; done
+  for f in "${externs[@]}"; do case $f in *."$so") judged "$f" || bad+=("$f") ;; esac; done
   WHY='a procedural macro that can see real paths'
   if reaches; then return 1; fi
   # cargo sets this for the packages named on its command line, so the same crate has two keys: as a task's own and as a dependency.
   # rustc does not read it, and no macro here can; a crate that names it keeps it
-  if [ -n "${CARGO_PRIMARY_PACKAGE+x}" ] && ! sources | xargs -0 -r cat | grep -qF CARGO_PRIMARY_PACKAGE; then unset CARGO_PRIMARY_PACKAGE; fi
+  if [ -n "${CARGO_PRIMARY_PACKAGE+x}" ] && ! sources | xargs -0 cat | grep -qF CARGO_PRIMARY_PACKAGE; then unset CARGO_PRIMARY_PACKAGE; fi
 }
 
 # The verdict on a macro library is made when it is compiled (never from the cache: sccache does not store linked output) and kept
 # next to it, for this very file.  No verdict = not trusted.
 verdict() { printf '%s/.tt-macros/%s' "$(dirname -- "$1")" "${1##*/}"; }
-judged() { local v; v=$(cat -- "$(verdict "$1")" 2>/dev/null) && [ -n "$v" ] && [ "$v" = "$(stat -c '%s %Y %i' -- "$1" 2>/dev/null)" ]; }
+judged() { local v; v=$(cat -- "$(verdict "$1")" 2>/dev/null) && [ -n "$v" ] && [ "$v" = "$(state "$1" 2>/dev/null)" ]; }
 
 # Does a crate with these `externs` get to one of the `bad` libraries?  Directly, or because the metadata of a direct dependency, which
 # lists the dependencies of its dependencies too, has the hash that cargo puts into the library's name.
@@ -105,7 +116,7 @@ clean_macro() {
   local dir f
   local -a bad=()
   [ -d "${CARGO_MANIFEST_DIR:-}" ] || return 1
-  f=$(sources | xargs -0 -r cat | grep -cE "$OWN")
+  f=$(sources | xargs -0 cat | grep -cE "$OWN")
   [ "$f" = 0 ] || return 1
   for dir in "${dirs[@]}"; do
     for f in "$dir"/*.rlib; do
@@ -118,13 +129,13 @@ clean_macro() {
   ! reaches
 }
 
-lc=${LC_ALL-unset}; LC_ALL=C                               # bytes, for the searches; not what the compiler gets
+lc=${LC_ALL-unset}; export LC_ALL=C                               # bytes, for the searches; not what the compiler gets
 share=0; shareable "$@" && share=1
 if [ "$MACRO" = 1 ] && [ -n "$OUT$NAME" ] && clean_macro 2>/dev/null; then
-  so=$OUT/lib$NAME$EXTRA.so
+  library=$OUT/lib$NAME$EXTRA.$so
   if [ "$lc" = unset ]; then unset LC_ALL; else LC_ALL=$lc; fi
   "$real" "$@"; rc=$?
-  if [ $rc = 0 ] && [ -f "$so" ]; then mkdir -p "$OUT/.tt-macros" && stat -c '%s %Y %i' -- "$so" >"$(verdict "$so")"; fi 2>/dev/null
+  if [ $rc = 0 ] && [ -f "$library" ]; then mkdir -p "$OUT/.tt-macros" && state "$library" >"$(verdict "$library")"; fi 2>/dev/null
   exit $rc
 fi
 if [ "$lc" = unset ]; then unset LC_ALL; else LC_ALL=$lc; fi

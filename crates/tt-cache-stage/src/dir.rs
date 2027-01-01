@@ -11,7 +11,7 @@ use std::{
 };
 
 use rustix::{
-    fs::{self, AtFlags, FileType, Mode, OFlags, Stat},
+    fs::{self, AtFlags, FileType, Mode, OFlags, RawMode, Stat},
     io::Errno,
 };
 use serde::{Deserialize, Serialize};
@@ -76,7 +76,7 @@ impl Meta {
         let id = Identity {
             dev: stat.st_dev as u64,
             ino: stat.st_ino as u64,
-            mode: stat.st_mode & 0o7777,
+            mode: stat.st_mode as u32 & 0o7777,
             size: stat.st_size as u64,
             mtime_ns: nanoseconds(stat.st_mtime as i64, stat.st_mtime_nsec as i64),
             ctime_ns: nanoseconds(stat.st_ctime as i64, stat.st_ctime_nsec as i64),
@@ -99,6 +99,12 @@ impl Meta {
     pub fn is_program(&self) -> bool {
         self.id.mode & 0o111 != 0
     }
+}
+
+/// The type of a mode differs between systems.
+#[allow(clippy::unnecessary_cast, clippy::cast_possible_truncation)]
+fn permissions(mode: u32) -> Mode {
+    Mode::from_raw_mode((mode & 0o7777) as RawMode)
 }
 
 /// The folder and the name of a path. The folder of a name alone is `""`.
@@ -125,7 +131,7 @@ impl Dir {
         if let Some(child) = self.child(name)? {
             return Ok(child);
         }
-        match fs::mkdirat(&self.0, name, Mode::from_raw_mode(mode)) {
+        match fs::mkdirat(&self.0, name, permissions(mode)) {
             Ok(()) | Err(Errno::EXIST) => {}
             Err(error) => stop!(Fatal, "cannot create {name}: {}", io::Error::from(error)),
         }
@@ -217,7 +223,7 @@ impl Dir {
         let flags = OFlags::WRONLY | OFlags::CREATE | OFlags::EXCL | OFlags::NOFOLLOW | OFlags::CLOEXEC;
         let mut file = File::from(fs::openat(&self.0, name, flags, Mode::from_raw_mode(0o600))?);
         let written = hash::copy(data, &mut file).and_then(|written| {
-            fs::fchmod(&file, Mode::from_raw_mode(mode))?;
+            fs::fchmod(&file, permissions(mode))?;
             Ok(written)
         });
         if written.is_err() {

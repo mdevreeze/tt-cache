@@ -340,7 +340,7 @@ mod watch {
 
 #[cfg(test)]
 mod tests {
-    use std::{fs, process::Command};
+    use std::process::Command;
 
     use serde_json::{Value, json};
 
@@ -461,7 +461,7 @@ mod tests {
         let files: BTreeSet<_> = (0..3000).map(|at| format!("many/{}/{at}", at % 50)).collect();
         files.iter().for_each(|file| sample.write(file, ""));
         let watch = watch::Watch::start(sample.checkout.root(), files.clone()).unwrap();
-        let read = || files.iter().for_each(|file| drop(fs::read(sample.path(file)).unwrap()));
+        let read = || files.iter().for_each(|file| drop(std::fs::read(sample.path(file)).unwrap()));
         let ((), opened, incomplete) = watch.during(read);
         assert!(opened == files && incomplete.is_none());
     }

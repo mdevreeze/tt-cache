@@ -15,7 +15,13 @@ use rustix::{
 };
 use tt_cache_run::exit_code;
 
-use crate::{Checkout, error::Result, processes, redact::Redactor, signals::Signals};
+use crate::{
+    Checkout,
+    error::Result,
+    processes::{self, SESSIONS, Session},
+    redact::Redactor,
+    signals::Signals,
+};
 
 /// A longer line is cut.
 const LONGEST_LINE: usize = 1 << 20;
@@ -30,6 +36,7 @@ pub fn run(checkout: &Checkout, folder: &Path, steps: &[String], env: &BTreeMap<
     let mut shell = checkout.command(&checkout.settings.program, folder);
     shell.env_clear().envs(env).args(["stage", "session", "sh", "-c"]).arg(steps.join(" && "));
     let mut child = shell.stdin(Stdio::null()).stdout(to.try_clone()?).stderr(to).spawn()?;
+    let session = Session::note(&checkout.state(SESSIONS), child.id());
     // it holds the other end of the pipe
     drop(shell);
     let done = AtomicBool::new(false);
@@ -37,7 +44,8 @@ pub fn run(checkout: &Checkout, folder: &Path, steps: &[String], env: &BTreeMap<
         scope.spawn(|| copy_without_secrets(output, &done));
         signals.pass_to(i32::try_from(child.id()).ok().and_then(Pid::from_raw));
         let status = child.wait();
-        processes::wait_for_all(&checkout.state("idle"), checkout.settings.grace);
+        processes::wait_for_all(&checkout.state("idle"), &session.ids(), checkout.settings.grace);
+        session.has_ended();
         signals.pass_to(None);
         done.store(true, Ordering::Relaxed);
         Ok(exit_code(status?))
