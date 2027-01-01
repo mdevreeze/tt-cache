@@ -31,8 +31,7 @@ const MISSED: &str = "missed.json";
 
 /// Files whose meaning is in the keys in another way: the versions of the tools, or the part of a lockfile that a project uses. Or that only say what Git and
 /// others leave out.
-const KNOWN: [&str; 14] = [
-    "pnpm-lock.yaml",
+const KNOWN: [&str; 13] = [
     "rust-toolchain",
     "rust-toolchain.toml",
     "global.json",
@@ -49,9 +48,11 @@ const KNOWN: [&str; 14] = [
 ];
 
 /// The package manager opens these of every project in a workspace, whatever it runs. Those that a task depends on are in its key.
-fn is_of_the_package_manager(lang: &str, name: &str) -> bool {
+fn is_of_the_package_manager(lang: &str, path: &str) -> bool {
+    let name = path.rsplit('/').next().unwrap_or_default();
     match lang {
-        "js" => matches!(name, "package.json" | ".npmrc"),
+        // the last ones are Yarn itself, and what it makes from its lockfile
+        "js" => matches!(name, "package.json" | ".npmrc") || path.starts_with(".yarn/releases/") || path.starts_with(".pnp."),
         "py" => name == "pyproject.toml",
         "rust" => name == "Cargo.toml",
         _ => false,
@@ -105,6 +106,7 @@ fn files(checkout: &Checkout, project: &Project, task: &Task) -> Result<BTreeSet
     let own = &manifest["projects"][&task.project];
     // the keys have the content of the first, and whether the second are there
     let mut known: BTreeSet<_> = [&manifest["publicEnv"], &manifest["secretFiles"], &own["nuget"]].into_iter().flat_map(paths).collect();
+    known.extend(manifest["js"]["lockfile"].as_str().map(str::to_owned));
     known.extend(project.secret_sources(&task.name).iter().cloned());
     let unread: Vec<_> = paths(&own["unread"]).into_iter().map(Glob::from).collect();
     let keys = Keys::of(checkout);
@@ -112,7 +114,7 @@ fn files(checkout: &Checkout, project: &Project, task: &Task) -> Result<BTreeSet
     let is_missing = |path: &String| {
         let name = path.rsplit('/').next().unwrap_or_default();
         !KNOWN.contains(&name)
-            && !is_of_the_package_manager(&project.lang, name)
+            && !is_of_the_package_manager(&project.lang, path)
             && !path.starts_with(".turboturbo/")
             && !known.contains(path)
             && !covers(path)
@@ -182,11 +184,13 @@ fn missed(checkout: &Checkout, records: &BTreeMap<Task, Record>) -> Result<Vec<M
 mod watch {
     use std::{
         collections::{BTreeSet, HashMap},
+        fs,
         io::{self, PipeReader},
         mem::MaybeUninit,
         os::fd::OwnedFd,
         path::Path,
         thread,
+        time::{Duration, Instant},
     };
 
     use rustix::{
@@ -194,6 +198,47 @@ mod watch {
         fs::inotify::{self, CreateFlags, ReadFlags, WatchFlags},
         io::Errno,
     };
+
+    /// For its own summary, Turborepo runs `git diff` next to the first tasks. That opens every file that is not as in the last commit.
+    fn after_git_of_turborepo() -> io::Result<()> {
+        let end = Instant::now() + Duration::from_secs(10);
+        let mut times_without = 0;
+        // twice, because it can start a second one after the first
+        while times_without < 2 {
+            if Instant::now() > end {
+                return Err(io::Error::new(io::ErrorKind::TimedOut, "the Git that Turborepo started does not end"));
+            }
+            times_without = if runs_git(&processes()) { 0 } else { times_without + 1 };
+            thread::sleep(Duration::from_millis(5));
+        }
+        Ok(())
+    }
+
+    /// The name and the parent of every process.
+    fn processes() -> HashMap<u32, (String, u32)> {
+        let stat = |entry: fs::DirEntry| {
+            let pid = entry.file_name().to_str()?.parse().ok()?;
+            let stat = fs::read_to_string(entry.path().join("stat")).ok()?;
+            // the name is in brackets, and can have brackets and spaces
+            let (name, rest) = stat.split_once('(')?.1.rsplit_once(')')?;
+            let mut rest = rest.split_ascii_whitespace();
+            let (state, parent) = (rest.next()?, rest.next()?.parse().ok()?);
+            (state != "Z").then(|| (pid, (name.to_owned(), parent)))
+        };
+        fs::read_dir("/proc").into_iter().flatten().flatten().filter_map(stat).collect()
+    }
+
+    /// Whether the Turborepo that started this process also has a Git.
+    pub(super) fn runs_git(processes: &HashMap<u32, (String, u32)>) -> bool {
+        let mut pid = std::process::id();
+        while let Some((name, parent)) = processes.get(&pid) {
+            if name.starts_with("turbo") {
+                return processes.values().any(|(name, parent)| name == "git" && *parent == pid);
+            }
+            pid = *parent;
+        }
+        false
+    }
 
     pub struct Watch {
         files: BTreeSet<String>,
@@ -206,6 +251,7 @@ mod watch {
     impl Watch {
         /// Watches the folders of these files.
         pub fn start(root: &Path, files: BTreeSet<String>) -> io::Result<Self> {
+            after_git_of_turborepo()?;
             let events = inotify::init(CreateFlags::NONBLOCK | CreateFlags::CLOEXEC)?;
             let (mut folders, mut incomplete) = (HashMap::new(), None);
             let names: BTreeSet<_> = files.iter().map(|file| file.rsplit_once('/').map_or("", |(folder, _)| folder)).collect();
@@ -331,7 +377,10 @@ mod tests {
         sample.write(".turboturbo/turbo.json", &json!({ "tasks": tasks }).to_string());
         sample.write(".turboturbo/state/named/a.json", r#"{"a/README.md": "checksum"}"#);
         let projects = json!({ "a": { "unread": ["shared/y"] } });
-        sample.write(".turboturbo/manifest.json", &json!({ "projects": projects, "publicEnv": ["public.env"] }).to_string());
+        sample.write(
+            ".turboturbo/manifest.json",
+            &json!({ "projects": projects, "publicEnv": ["public.env"], "js": { "lockfile": "yarn.lock" } }).to_string(),
+        );
         for name in ["a", "b"] {
             sample.project(name, &json!({ "lang": "js", "dir": name }));
         }
@@ -354,7 +403,11 @@ mod tests {
     #[cfg(target_os = "linux")]
     fn what_no_key_has() {
         let sample = sample();
-        run(&sample, "a#build", "cat a/x a/README.md a/dist/x .nvmrc public.env shared/y b/package.json; ls -lR; test -e top; echo 2 > top");
+        run(
+            &sample,
+            "a#build",
+            "cat a/x a/README.md a/dist/x .nvmrc public.env shared/y b/package.json yarn.lock .yarn/releases/yarn.cjs; ls -lR; test -e top; echo 2 > top",
+        );
         assert_eq!(found(&sample), json!([]));
         run(&sample, "a#build", "cat b/x b/Cargo.toml a/NOTES.md < shared/deep/x; cat top");
         assert_eq!(found(&sample), json!([{ "tasks": ["a#build"], "files": ["a/NOTES.md", "b/Cargo.toml", "b/x", "shared/deep/x", "top"] }]));
@@ -386,6 +439,19 @@ mod tests {
         assert_eq!(both(record(0, 9, false, &["b/x", "top"]), record(10, 20, false, &["top"])), ["a#build: b/x top", "b#build: top"]);
         assert_eq!(both(record(0, 15, false, &["b/x", "top"]), record(10, 20, false, &["top"])), ["a#build|b#build: top"], "`b` may read b/x");
         assert!(both(record(0, 15, false, &["top"]), record(10, 20, true, &["top"])).is_empty(), "an uncached task may read all");
+    }
+
+    #[test]
+    #[cfg(target_os = "linux")]
+    fn only_git_of_turborepo_counts() {
+        let me = std::process::id();
+        let runs_git = |turborepo: &str, parent_of_git: u32| {
+            let processes = [(me, ("tt-cache", 3)), (3, ("sh", 2)), (2, (turborepo, 1)), (1, ("git", 0)), (4, ("git", parent_of_git))];
+            watch::runs_git(&processes.map(|(pid, (name, parent))| (pid, (name.to_owned(), parent))).into())
+        };
+        assert!(runs_git("turbo-2.11.13", 2));
+        assert!(!runs_git("turbo-2.11.13", 1) && !runs_git("turbo-2.11.13", me), "of others, or of the task");
+        assert!(!runs_git("bash", 2), "no Turborepo");
     }
 
     #[test]

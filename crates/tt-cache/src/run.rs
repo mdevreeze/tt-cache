@@ -21,7 +21,7 @@ use tokio::{
 };
 use tt_cache_generate::Generator;
 use tt_cache_model::{ObjectName, TurboHash, WritesFrom};
-use tt_cache_plan::{Decisions, can_be_edited};
+use tt_cache_plan::{Decisions, JavaScript, Manifest, PackageManager, can_be_edited};
 use tt_cache_run::{Folder, Turbo, Vars};
 use tt_cache_stage::{Checkout, Error};
 use tt_cache_storage::Storage;
@@ -206,19 +206,35 @@ impl Run<'_> {
         (self.vars, self.fingerprints) = (restored.0, Some(restored.1));
         installed?;
 
-        if !self.folder.checkout().join("pnpm-lock.yaml").is_file() {
+        let Some(js) = self.javascript()? else {
             return Ok(());
-        }
+        };
         self.folder.mark("tt-cache: is the js install needed");
-        let packages = self.needed_packages().await?;
+        let packages = self.needed_packages(&js).await?;
         if matches!(packages, Packages::Nothing) {
-            eprintln!("tt-cache: the cache has every task: pnpm install left out (TT_CACHE_INSTALL=always installs anyway)");
+            eprintln!("tt-cache: the cache has every task: {} install left out (TT_CACHE_INSTALL=always installs anyway)", js.manager);
             // nothing is built, so there is nothing to write
             self.vars.set("TT_CACHE_WRITE", "0");
             return self.folder.set_not_installed(true).map_err(|e| Failed(1, format!("cannot write the state of the run: {e}")));
         }
         self.folder.mark("tt-cache: js install");
-        self.install_packages(&packages).await
+        self.install_packages(&js, &packages).await
+    }
+
+    /// What installs the JavaScript packages. `None` when there is no lockfile.
+    fn javascript(&self) -> Result<Option<JavaScript>, Failed> {
+        let manifest = Manifest::read(self.folder).map_err(|why| Failed(2, why))?;
+        let Some(js) = manifest.js.filter(|js| js.lockfile.is_some()) else {
+            return Ok(None);
+        };
+        // the package.json of a repository in another language can be for its tools alone
+        let is_needed = manifest.projects.values().any(|project| project.lang == "js" && !project.tasks.is_empty());
+        let mut folders = std::env::split_paths(self.vars.get("PATH").unwrap_or_default());
+        if !is_needed && !folders.any(|folder| folder.join(js.manager.name()).is_file()) {
+            eprintln!("tt-cache: {} is not there: JavaScript packages not installed (no project of this repository is in JavaScript)", js.manager);
+            return Ok(None);
+        }
+        Ok(Some(js))
     }
 
     async fn install_turbo(&self) -> Result<(), Failed> {
@@ -243,12 +259,16 @@ impl Run<'_> {
     }
 
     /// In CI, a run installs only what it needs: nothing when all of its tasks are in the shared cache, else the packages of the projects that it builds.
-    async fn needed_packages(&mut self) -> Result<Packages, Failed> {
+    async fn needed_packages(&mut self, js: &JavaScript) -> Result<Packages, Failed> {
         if !Decisions::of(self.folder.checkout(), self.vars.clone()).may_spare_install() {
             return Ok(Packages::All);
         }
         if self.has_every_task().await? {
             return Ok(Packages::Nothing);
+        }
+        // a build sees all packages, so its result would depend on which ones are there
+        if !js.manager.is_strict() {
+            return Ok(Packages::All);
         }
         // what a run puts in an empty store is saved for all runs with this lockfile
         if self.vars.get("pnpm_config_store_dir").is_some_and(|store| !has_files(Path::new(store))) {
@@ -279,7 +299,7 @@ impl Run<'_> {
         let found = match self.plan(move |decisions| Ok(decisions.hashes_that_spare_install(&plan))).await.and_then(|hashes| hashes) {
             Ok(hashes) => timeout(SPARE_LIMIT, has_all(&storage, &hashes)).await == Ok(true),
             Err(why) => {
-                eprintln!("tt-cache: pnpm install is needed: {why}");
+                eprintln!("tt-cache: the JavaScript packages are needed: {why}");
                 false
             }
         };
@@ -290,42 +310,59 @@ impl Run<'_> {
     async fn install_after_all(&mut self) -> Result<(), Failed> {
         eprintln!("tt-cache: not every task came from the cache: installing the JavaScript packages now");
         self.folder.set_not_installed(false).map_err(|e| Failed(1, format!("cannot write the state of the run: {e}")))?;
-        self.install_packages(&Packages::All).await?;
+        if let Some(js) = self.javascript()? {
+            self.install_packages(&js, &Packages::All).await?;
+        }
         self.decide().await
     }
 
     /// Never changes the lockfile.
-    async fn install_packages(&mut self, packages: &Packages) -> Result<(), Failed> {
+    async fn install_packages(&mut self, js: &JavaScript, packages: &Packages) -> Result<(), Failed> {
         self.has_some_packages = matches!(packages, Packages::Of(_));
         let start = Instant::now();
-        let log = self.folder.state().join("pnpm-install.log");
+        let log = self.folder.state().join("js-install.log");
         let note = async |step: fn(&Checkout) -> Result<(), Error>| {
             if self.staging(move |checkout| step(checkout).map(|()| 0)).await != 0 {
-                eprintln!("tt-cache: cannot tell what pnpm install built");
+                eprintln!("tt-cache: cannot tell what the install of the JavaScript packages built");
             }
         };
+        let is_npm = js.manager == PackageManager::Npm;
+        if is_npm && self.plan(|decisions| Ok(decisions.has_npm_packages())).await.map_err(|why| Failed(2, why))? {
+            return Ok(());
+        }
         note(tt_cache_stage::before_install).await;
         self.plan(Decisions::before_install).await.map_err(|why| Failed(2, why))?;
-        let mut pnpm = self.vars.command("pnpm", self.folder.checkout());
-        pnpm.args(["install", "--frozen-lockfile"]);
+        self.plan(Decisions::forget_npm_packages).await.map_err(|why| Failed(2, why))?;
+        let mut install = self.vars.command(js.manager.name(), self.folder.checkout());
+        install.args(js.install(self.folder.checkout()));
         if let Packages::Of(folders) = packages {
             eprintln!("tt-cache: pnpm installs what {} package(s) of the workspace need (TT_CACHE_INSTALL=always installs all)", folders.len());
             // the dots: with the packages of the workspace that it needs
-            pnpm.args(folders.iter().map(|folder| if folder.is_empty() { "--filter={.}".to_owned() } else { format!("--filter={{{folder}}}...") }));
+            install.args(folders.iter().map(
+                |folder| {
+                    if folder.is_empty() { "--filter={.}".to_owned() } else { format!("--filter={{{folder}}}...") }
+                },
+            ));
         }
         let status = match File::create(&log).and_then(|output| Ok((output.try_clone()?, output))) {
-            Ok((out, err)) => pnpm.stdout(out).stderr(err).status().await,
+            Ok((out, err)) => install.stdout(out).stderr(err).status().await,
             Err(error) => Err(error),
         };
+        if let Err(error) = &status {
+            eprintln!("tt-cache: cannot start {}: {error}", js.manager);
+        }
         if !status.is_ok_and(|status| status.success()) {
             show(&log);
-            return Err(Failed(1, "pnpm install failed".to_owned()));
+            return Err(Failed(1, format!("{} install failed", js.manager)));
         }
         note(tt_cache_stage::after_install).await;
         self.plan(Decisions::after_install).await.map_err(|why| Failed(2, why))?;
+        if is_npm {
+            self.plan(Decisions::remember_npm_packages).await.map_err(|why| Failed(2, why))?;
+        }
         // what the install scripts made is in the keys
         let _ = fs::remove_file(self.turbo.plan_file());
-        let _ = fs::write(self.folder.state().join("pnpm-install.sec"), format!("{:.2}", start.elapsed().as_secs_f64()));
+        let _ = fs::write(self.folder.state().join("js-install.sec"), format!("{:.2}", start.elapsed().as_secs_f64()));
         Ok(())
     }
 

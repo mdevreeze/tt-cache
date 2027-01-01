@@ -25,12 +25,12 @@ What tt-cache promises, the settings that need explaining, and what it does not 
   `pnpm-lock.yaml`, does not wait for that one, and any change in its sources still rebuilds it. Python tests run from the sources, without a wheel.
 - **Only a clean checkout writes to the shared cache.** Files that the repository's own install scripts make are allowed: their content is in the key of the
   project that they are in, or of every project. So is the folder of Git's hooks, which is in no key.
-- **In CI, `pnpm install` installs only what the run needs.** Nothing when the shared cache has every task of the run, because nothing is built then. Otherwise,
-  when only JavaScript projects are built, the packages of these projects, of the projects that they use, and of the root. The log says so. Set
+- **In CI, a run installs only the JavaScript packages that it needs.** Nothing when the shared cache has every task of the run, because nothing is built then. Otherwise,
+  with pnpm and when only JavaScript projects are built, the packages of these projects, of the projects that they use, and of the root. The log says so. Set
   `TT_CACHE_INSTALL=always` to install everything: in a job whose later steps need other packages or what install scripts make, or when a build uses a
   package that no project of the run declares. A run that fills an empty store for [`tt-cache store`](../tt-cache/README.md) installs everything by itself.
 - **What an install script makes is in the keys.** So the install is never skipped when a package that the tasks need, or the root, has an install script
-  of its own (other than one for Git hooks). An install script of any other package does not count. A run outside CI always installs everything.
+  of its own (other than one for Git hooks). An install script of any other package does not count. A run outside CI always installs everything, except as below for npm.
 - **In CI, the work folder of a task stays** in `.turboturbo/local/` until the machine is gone or the task runs again: deleting a Python environment took 0.2 s of every run.
 - **One run at a time per checkout.** `gen`, `run` and `verify` wait for each other.
 
@@ -190,8 +190,8 @@ It is only a message: the result is stored, and the run or `verify` does not fai
 
 - **Only tasks that run are seen**, not those from the cache. `verify` runs a sample of the tasks with outputs, so no tests.
 - **Only opened files in Git count.** Not seen: whether a file exists, the list of a folder, variables, the network, and files outside the repository.
-- **Opened is not always used.** A tool can open a file to look whether it matters. Files that pin tools, `pnpm-lock.yaml` and `.gitignore` are never named: the keys have the versions, or they decide
-  only what Git leaves out. Neither are the `package.json`, `.npmrc`, `pyproject.toml` and `Cargo.toml` of other projects in the same language: pnpm, uv and Cargo open all of
+- **Opened is not always used.** A tool can open a file to look whether it matters. Files that pin tools, the lockfile of the JavaScript packages and `.gitignore` are never named: the keys have the versions, or they decide
+  only what Git leaves out. Neither are the `package.json`, `.npmrc`, `pyproject.toml` and `Cargo.toml` of other projects in the same language: package managers open all of
   them. A test that reads one itself is not found.
 - **Linux does not say which process opened a file.** So a file is not named when a task that ran at the same time has it in its key, or is not cached. When several could have opened it, all
   are named. `TT_CACHE_WATCH=1 tt-cache run <tasks> --force --concurrency=1` runs one at a time and misses none of these.
@@ -214,6 +214,22 @@ that folder.
 - A task output that contains the folder's path is refused in another folder and built there. A path that is escaped, or put together
   at run time, is not found.
 - A `NODE_PATH` in your environment makes the JavaScript tasks miss.
+
+## npm, Yarn and Bun
+
+tt-cache uses the package manager that `packageManager` or `devEngines.packageManager` in the root `package.json` names, else the one whose lockfile is there. It never changes the
+lockfile: `npm ci`, `yarn install --immutable` (`--frozen-lockfile` in Yarn 1) or `bun install --frozen-lockfile`. What differs from pnpm:
+
+- **A change of the lockfile runs every JavaScript task again.** These package managers can put all packages in one folder, where each project also finds what others declare.
+  TypeScript, for example, reads every `@types` package there. With pnpm only the projects that use a changed package run again.
+- **An install is whole or left out**, for the same reason.
+- **A workspace package that a project uses without declaring it is not in the key** of that project, and is not built first. pnpm does not let a project find one. Declare it.
+- **A build waits for each workspace package that it names**, also when it uses a released version of it.
+- **npm outside CI:** `npm ci` removes and installs everything, so a run leaves it out while the lockfile, each `package.json`, `.npmrc` and `node_modules` are as the last run left them.
+  With an install script in the repository, such as `patch-package`, every run installs.
+- **Files in `patches/` are in every key**, because these lockfiles do not say what is in a patch.
+- **Variables in `.yarnrc.yml`** without a default, such as `${NPM_TOKEN}`, are empty in a task. The install gets the real ones.
+- The [package stores](../tt-cache/README.md) are only for pnpm.
 
 ## Diagnostics
 
@@ -245,7 +261,7 @@ An edit to a public API recompiles every dependent project. On OrchardCore the c
 
 - A build that is killed together with everything around it (`kill -9` of the whole run, a crash of the machine) leaves its half-written output.
   The next run cannot tell it from your files and refuses until you delete it. After Ctrl-C or a failed build this does not happen.
-- JavaScript projects need pnpm and a `pnpm-lock.yaml`. Those of npm, Yarn or Bun do not run.
+- JavaScript projects are found when `package.json` and the lockfile are in the root of the repository. See [npm, Yarn and Bun](#npm-yarn-and-bun).
 - The files in `.turboturbo/`, such as `manifest.json` and `turbo.json`, are not in Prettier's style. Put `.turboturbo/` in `.prettierignore`.
 - A symlink in the outputs keeps the task out of the cache. A task that reads a copy of those outputs gets the linked file, but no linked folder.
 - A .NET project that builds in place and refers to a project that asks for a `packages.lock.json` but has none fails. Commit the lockfile.

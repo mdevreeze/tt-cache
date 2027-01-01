@@ -14,10 +14,12 @@ mod fingerprints;
 mod git;
 mod includes;
 mod installed;
+mod javascript;
 mod lockfile;
 mod manifest;
 mod nuget;
 mod refusals;
+mod repeat;
 mod secrets;
 mod spare;
 mod toolchains;
@@ -29,6 +31,7 @@ use std::path::{Path, PathBuf};
 pub use developer::can_be_edited;
 pub use fingerprints::write as write_fingerprints;
 pub use includes::SOURCES;
+pub use javascript::{JavaScript, MADE_BY_YARN, PackageManager};
 pub use lockfile::from_registry;
 pub use manifest::{Manifest, Project};
 pub use nuget::checksum as nuget_checksum;
@@ -87,6 +90,19 @@ impl Decisions {
     /// The folders whose JavaScript packages the run needs when it does build. `None` is all of them.
     pub fn folders_to_install(&self, plan: &Path) -> Option<Vec<String>> {
         spare::needed(self, plan)
+    }
+
+    /// Whether an install with npm would make the packages that are there.
+    pub fn has_npm_packages(&self) -> bool {
+        repeat::is_current(self)
+    }
+
+    pub fn forget_npm_packages(&self) -> Result<(), String> {
+        repeat::forget(self)
+    }
+
+    pub fn remember_npm_packages(&self) -> Result<(), String> {
+        repeat::remember(self)
     }
 
     /// Whether this run may write: not when the checkout has files that Git does not know.

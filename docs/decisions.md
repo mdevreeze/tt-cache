@@ -14,7 +14,20 @@ one at once: the build of every package reads `scripts/getTsdownConfig.js`. This
 - **A message, not a refusal.** Tools open files that do not matter, and then every such build would run uncached.
 - **`inputs` in `turboturbo.toml`** is new: until now a file outside the project could not be declared at all. Its files go into the state that already has the documentation that code
   names, so they also work for files that the patterns leave out.
-- **The manifests of other projects are left out**, because pnpm, uv and Cargo open all of them for every task.
+- **The manifests of other projects are left out**, because package managers open all of them for every task.
+
+## 2026-12-31 · npm, Yarn and Bun
+
+Michael asked for them, because only projects with pnpm ran. The generator now finds the package manager once, and writes it into the manifest for all later steps.
+
+- **The whole lockfile is in the key of every JavaScript project**, not the part that the project declares, as with pnpm. In the one `node_modules` that npm, Yarn and Bun can make, a project
+  also reads what others declare: TypeScript takes in every `@types` package there without being asked. A part would give wrong hits. The price is that an update of any package builds
+  all of them again.
+- **No install of only some packages**, for the same reason: the result of a build would depend on what the run left out. An install that is not needed at all is still left out.
+- **`npm ci` only when something changed.** It removes `node_modules` first, which on a developer's machine would happen in every run. An install script can read files that nobody
+  knows, so a repository with one installs every time.
+- **What `package.json` names counts before the lockfiles.** With several lockfiles and no name, the order is pnpm, Bun, Yarn, npm, and a warning says so.
+- **No package stores for them.** Restoring those of pnpm and uv was slower than a fresh install on GitHub's runners.
 
 ## 2026-12-31 · An edit during a run does not get into the cache
 

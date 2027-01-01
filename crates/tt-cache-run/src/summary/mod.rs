@@ -55,11 +55,12 @@ pub fn summary(folder: &Folder, options: &Options) -> Option<String> {
     }
     out.extend(dotnet::lines(&state.join("dncache")));
     out.extend(stores::lines(&state.join("timings"), &json(&options.bench_file)));
-    if let Ok(seconds) = fs::read_to_string(state.join("pnpm-install.sec")) {
-        out.push(format!("  pnpm install (workspace) {seconds}s"));
+    let manager = manifest["js"]["manager"].as_str().unwrap_or("js");
+    if let Ok(seconds) = fs::read_to_string(state.join("js-install.sec")) {
+        out.push(format!("  {manager} install (workspace) {seconds}s"));
     }
     if folder.is_not_installed() {
-        out.push("  pnpm install left out: the cache has every task (TT_CACHE_INSTALL=always installs anyway)".to_owned());
+        out.push(format!("  {manager} install left out: the cache has every task (TT_CACHE_INSTALL=always installs anyway)"));
     }
     // the exceptions of `turboturbo.toml`: the builds read these, and no key has them
     let excluded: Vec<_> = manifest["secretFiles"].as_array().into_iter().flatten().filter_map(|file| file.as_str()).collect();
@@ -201,14 +202,14 @@ mod tests {
             ),
             ("pkgs/web/out/build/MANIFEST", json!({"ms": 4200})),
             ("local/node_modules/state/uncached.json", json!({"@tt-cache/lib#lint": "holds a key"})),
-            ("local/node_modules/state/pnpm-install.sec", json!("1.25")),
+            ("local/node_modules/state/js-install.sec", json!("1.25")),
             (
                 "manifest.json",
                 json!({"projects": {
                     "lib": {"lang": "dotnet", "tasks": ["test"], "uncached": {"test": "reads the network"}},
                     "web": {"lang": "js", "tasks": ["build"]},
                     "all": {"lang": "js", "tasks": ["build"]},
-                }, "secretFiles": ["a.pem", "b/c.key"]}),
+                }, "js": {"manager": "pnpm"}, "secretFiles": ["a.pem", "b/c.key"]}),
             ),
         ])
         .unwrap();
