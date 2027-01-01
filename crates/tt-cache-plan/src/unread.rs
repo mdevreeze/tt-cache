@@ -1,7 +1,7 @@
 //! Documentation, and the settings of a code host or an editor, change often, and most builds and tests never read them. But code can:
 //! `include_str!("../README.md")`, or a test that opens a workflow. So the generator leaves these files out of the inputs, and in every run the checksums of
 //! those that the code of a project can name go to `state/named/<project>.json`, which is an input. For a build of Rust code that is
-//! `<project>.build.json`: it can read less than the tests.
+//! `<project>.build.json`: it can read less than the tests. The files that the user declared as `inputs` are in both.
 
 mod code;
 mod rust;
@@ -17,6 +17,7 @@ use crate::{
     Decisions,
     files::{is_below, join, keep_only, walk, write_json},
     manifest::{Manifest, Project},
+    secrets::is_secret,
 };
 use code::{Code, Name};
 
@@ -58,12 +59,16 @@ pub fn state(lang: &str, task: &str) -> &'static str {
 pub fn find(decisions: &Decisions, manifest: &Manifest) -> Result<(), String> {
     let folder = decisions.folder.path().join("state");
     let (mut names, mut codes) = (BTreeSet::new(), BTreeMap::new());
+    let has_inputs = manifest.projects.values().any(|project| !project.inputs.is_empty());
+    let known = if has_inputs { decisions.known_files() } else { BTreeSet::new() };
     for (name, project) in &manifest.projects {
-        let candidates = candidates(decisions, project);
+        let (candidates, declared) = (candidates(decisions, project), declared(decisions, &known, project));
         let mut write = |task: &str, code: &[&Code]| {
             let file = state(&project.lang, task).replace('*', name);
             names.insert(file.trim_start_matches("named/").to_owned());
-            write_json(folder.join(file), &named(decisions, &candidates, code))
+            let mut files = named(decisions, &candidates, code);
+            files.extend(declared.clone());
+            write_json(folder.join(file), &files)
         };
         // what a project uses runs in its tasks too
         let all = [name].into_iter().chain(&project.closure).filter(|_| !candidates.is_empty());
@@ -89,10 +94,20 @@ fn named(decisions: &Decisions, candidates: &BTreeMap<String, Vec<Name>>, code: 
     let links = code.iter().flat_map(|code| &code.links).filter(|(link, _)| !candidates.contains_key(link));
     let targets: BTreeSet<_> = links.map(|(_, target)| target).collect();
     let is_linked = |path: &str| targets.iter().any(|target| *target == path || is_below(path, target));
-    let digest = |path: &String| fs::File::open(decisions.root().join(path)).ok().and_then(|mut file| hash::of(&mut file).ok());
-    let state = |path: &String| digest(path).map_or_else(|| "unreadable".to_owned(), |digest| digest.to_string());
     let is_named = |(path, names): &(&String, &Vec<Name>)| names.iter().any(|name| used.contains(name)) || is_linked(path);
-    candidates.iter().filter(is_named).map(|(path, _)| (path.clone(), state(path))).collect()
+    candidates.iter().filter(is_named).map(|(path, _)| (path.clone(), checksum(decisions, path))).collect()
+}
+
+fn checksum(decisions: &Decisions, path: &str) -> String {
+    let digest = fs::File::open(decisions.root().join(path)).ok().and_then(|mut file| hash::of(&mut file).ok());
+    digest.map_or_else(|| "unreadable".to_owned(), |digest| digest.to_string())
+}
+
+/// The `inputs` of the user, with their checksums.
+fn declared(decisions: &Decisions, known: &BTreeSet<String>, project: &Project) -> BTreeMap<String, String> {
+    let globs: Vec<_> = project.inputs.iter().map(|pattern| Glob::from(pattern.clone())).collect();
+    let is_input = |path: &&String| globs.iter().any(|glob| glob.matches(path)) && !is_secret(decisions.root(), path);
+    known.iter().filter(is_input).map(|path| (path.clone(), checksum(decisions, path))).collect()
 }
 
 /// By path, with the names that code could use. They are in small letters.
@@ -223,6 +238,17 @@ mod tests {
         let build = json(&sample.dir.path().join(".turboturbo/state/named/all.build.json"));
         assert_eq!(build.as_object().unwrap().keys().collect::<Vec<_>>(), ["CHANGELOG.md"]);
         assert_eq!((super::state("rust", "build"), super::state("js", "build")), ("named/*.build.json", "named/*.json"));
+    }
+
+    #[test]
+    fn what_the_user_declared() {
+        let sample = sample(json!({ "lang": "rust", "dir": "a", "inputs": ["shared/**", "a/README.md", ".github/.env"], "unread": ["a/README.md"] }));
+        ["shared/x/y", "other", "shared/dist/x"].iter().for_each(|path| sample.write(path, "1"));
+        let first = state(&sample);
+        assert_eq!(names(&sample), ["a/README.md", "shared/x/y"], "no secrets, and nothing that Git ignores");
+        assert_eq!(json(&sample.dir.path().join(".turboturbo/state/named/all.build.json")), first);
+        sample.write("shared/x/y", "2");
+        assert_ne!(state(&sample), first);
     }
 
     #[test]

@@ -7,6 +7,8 @@ What tt-cache promises, the settings that need explaining, and what it does not 
 
 - **Keys come from declared inputs**: project files, lockfiles, toolchains, listed environment variables and the `[[link]]` entries in
   `turboturbo.toml`. tt-cache does not prove what a build reads. `tt-cache verify` samples tasks, rebuilds them without a cache and compares.
+- **tt-cache names the files that it missed.** In CI and in `tt-cache verify` on Linux, it sees which files of the repository a task opens, and the summary lists those that
+  are not in its key, see [Files that no key has](#files-that-no-key-has).
 - **An edit during a run does not get into the cache.** Outside CI, a result is stored only if its inputs are still what they were when the run started. Otherwise the log
   names the file, the task runs a second time without the cache, and the next run stores it.
 - **tt-cache does not take over files it did not create.** `created.json` in its local files (below) lists its own outputs. Anything else in the output
@@ -32,7 +34,7 @@ What tt-cache promises, the settings that need explaining, and what it does not 
 - **In CI, the work folder of a task stays** in `.turboturbo/local/` until the machine is gone or the task runs again: deleting a Python environment took 0.2 s of every run.
 - **One run at a time per checkout.** `gen`, `run` and `verify` wait for each other.
 
-Reads that no key covers, unless you declare them:
+Reads that no key covers, unless you declare them. tt-cache [names](#files-that-no-key-has) the files among them after the task ran in CI:
 
 - `include_str!`, `include_bytes!` and `#[path]` of files outside the crate
 - hard-coded paths in tests, build scripts, MSBuild targets, analyzers and generators
@@ -81,7 +83,14 @@ outputs = [".next/**", "public/sw.js"]
 [[override]]                 # files that no task of a project reads, relative to its folder
 project = "."
 unread = ["*.md", ".github/**", "docs/**"]
+
+[[override]]                 # files that its tasks read and that tt-cache missed, relative to its folder
+project = "crates/app"
+inputs = ["../../assets/banner.txt", "../../schemas/**"]
 ```
+
+`inputs` goes into the key of every task of the project, and so of what depends on it. It takes files in Git, anywhere in the repository, also those that tt-cache leaves out by itself.
+A pattern without a file, or with a secret file, is an error.
 
 The content of a `public_env` file goes into every project's key, and an archive in the outputs may hold a copy of it. tt-cache refuses the entry if the file looks like it holds a credential, but
 that check can miss one: read the file first.
@@ -161,8 +170,33 @@ Every run looks for code that can read them, in the project and in the projects 
 They always count for `lint`, and for `build` in Python, which packs the sources with their documentation. A task also runs again when a task that it needs does.
 
 `.turboturbo/state/named/<project>.json` has the files that count (`<project>.build.json` for a build of Rust code). If one of them is never read, or for other files, use
-`unread` (above). Then a wrong pattern gives a wrong hit: nothing checks it. tt-cache does not see a read by a script in another language, or a list of the folder under a
+`unread` (above). Then a wrong pattern gives a wrong hit: nothing checks it. The search does not see a read by a script in another language, or a list of the folder under a
 path that is put together in a variable.
+
+## Files that no key has
+
+A task can open a file that tt-cache does not know about, such as one that `include_str!` takes from outside the crate. If only that file changes, the cache gives the old result. The
+summary of a run in CI, and `tt-cache verify`, name such files, with the lines for `turboturbo.toml`:
+
+```text
+  NOT IN THE KEY: rust-app#build opened assets/banner.txt
+       A change in such a file can give an old result from the cache. Declare it in turboturbo.toml, with `unread` instead of `inputs` if it does not matter:
+       [[override]]
+       project = "crates/app"
+       inputs = ["../../assets/banner.txt"]
+```
+
+It is only a message: the result is stored, and the run or `verify` does not fail for it.
+
+- **Only tasks that run are seen**, not those from the cache. `verify` runs a sample of the tasks with outputs, so no tests.
+- **Only opened files in Git count.** Not seen: whether a file exists, the list of a folder, variables, the network, and files outside the repository.
+- **Opened is not always used.** A tool can open a file to look whether it matters. Files that pin tools, the lockfile of the JavaScript packages and `.gitignore` are never named: the keys have the versions, or they decide
+  only what Git leaves out. Neither are the `package.json`, `.npmrc`, `pyproject.toml` and `Cargo.toml` of other projects in the same language: package managers open all of
+  them. A test that reads one itself is not found.
+- **Linux does not say which process opened a file.** So a file is not named when a task that ran at the same time has it in its key, or is not cached. When several could have opened it, all
+  are named. `TT_CACHE_WATCH=1 tt-cache run <tasks> --force --concurrency=1` runs one at a time and misses none of these.
+- **Outside CI it is off**, because editors open files too. `TT_CACHE_WATCH=1` turns it on for a run, `TT_CACHE_WATCH=0` turns it off in CI.
+- **Linux only.** Elsewhere nothing is watched.
 
 ## Rust workspaces
 
@@ -201,6 +235,7 @@ lockfile: `npm ci`, `yarn install --immutable` (`--frozen-lockfile` in Yarn 1) o
 
 | Setting | Shows |
 | --- | --- |
+| `TT_CACHE_WATCH=1` | files that a task opened and that no key has, also outside CI |
 | `TT_CACHE_PROFILE=1` | the time of each phase, in the summary |
 | `TT_CACHE_DNCACHE_DEBUG=<dir>` | what went into each .NET compile key |
 | `TT_CACHE_SCCACHE_LOG=<file>` | why each Rust crate is shared or not |

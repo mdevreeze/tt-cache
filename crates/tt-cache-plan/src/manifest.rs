@@ -37,6 +37,8 @@ pub struct Project {
     pub excludes: Vec<String>,
     /// Patterns of files that no task reads, as the user declared.
     pub unread: Vec<String>,
+    /// Patterns of files anywhere in the checkout that its tasks read, as the user declared.
+    pub inputs: Vec<String>,
     /// Patterns that a project file names.
     pub declared: Vec<String>,
     /// A project file names something that the generator could not resolve.

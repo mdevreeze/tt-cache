@@ -7,7 +7,7 @@ use tt_cache_plan::{
     files::{is_below, join},
     has_secret, is_secret, why_not_public,
 };
-use tt_cache_stage::policy::Policy;
+use tt_cache_stage::{Glob, policy::Policy};
 
 use crate::{
     project::{Key, Lang, Link, Mode, Project, shown},
@@ -117,6 +117,19 @@ pub fn apply_overrides(repository: &Repository, projects: &mut [Project], findin
         if !one.unread.is_empty() {
             project.unread = one.unread.iter().map(|glob| join(&project.dir, glob)).collect();
             findings.notes.push(format!("OVERRIDE: {} never reads {} {}", project.slug, project.unread.join(", "), one.reason).trim_end().to_owned());
+        }
+        for pattern in &one.inputs {
+            let glob = Glob::from(join(&project.dir, pattern));
+            let mut files = repository.tracked.iter().filter(|path| glob.matches(path)).peekable();
+            if files.peek().is_none() {
+                findings
+                    .errors
+                    .push(format!("{FILE} override: inputs has {pattern:?}, which is no file in Git (paths start at the folder of the project)"));
+            } else if let Some(secret) = files.find(|path| is_secret(&repository.root, path)) {
+                findings.errors.push(format!("{FILE} override: inputs has {pattern:?}, but no key may have a secret: {secret}"));
+            } else {
+                project.inputs.push(glob.text);
+            }
         }
         if one.secrets.is_some() {
             exclude_secrets(repository, project, &one.reason, findings);
@@ -276,6 +289,22 @@ mod tests {
         }
         assert!(errors(&of("local/.env"), &[]).1.contains("not a git-tracked"));
         assert!(errors(&of("server.key"), &[]).1.contains("not a .env file"));
+    }
+
+    #[test]
+    fn inputs_of_the_user() {
+        let of = |inputs: &str| {
+            let settings = format!("[[override]]\nproject = \"p\"\ninputs = {inputs}");
+            let sample = Sample::new(&[("turboturbo.toml", settings.as_str()), ("shared/a", ""), ("p/x", ""), ("server.key", "")]);
+            let (mut projects, mut findings) = ([Project::new(Lang::Rust, "p", "p", "p", "p")], Findings::default());
+            apply_overrides(&sample.repository(), &mut projects, &mut findings);
+            (projects[0].inputs.clone(), findings.errors.join("\n"))
+        };
+        assert_eq!(of(r#"["../shared/**", "x"]"#), (vec!["shared/**".to_owned(), "p/x".to_owned()], String::new()));
+        for (inputs, why) in [(r#"["a"]"#, "no file in Git"), (r#"["../*.key"]"#, "may have a secret: server.key")] {
+            let (inputs, errors) = of(inputs);
+            assert!(inputs.is_empty() && errors.contains(why), "{errors}");
+        }
     }
 
     #[test]

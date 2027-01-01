@@ -176,6 +176,10 @@ impl Run<'_> {
         self.vars.set("TT_CACHE_TIMINGS_DIR", self.folder.timings());
         // in the key of the Rust tasks. sccache cannot cache incremental builds anyway
         self.vars.set("CARGO_INCREMENTAL", "0");
+        // elsewhere an editor or a language server opens files too
+        if cfg!(target_os = "linux") && self.vars.get(tt_cache_stage::WATCH).is_none() && !can_be_edited(&self.vars) {
+            self.vars.set(tt_cache_stage::WATCH, "1");
+        }
         OF_THE_SERVICE.iter().for_each(|name| self.vars.unset(name));
         // the generator already asks them about the projects
         self.folder.mark("tt-cache: tools of mise");
@@ -566,6 +570,7 @@ impl Run<'_> {
         let wall = self.started.elapsed().as_secs_f64();
         self.leave_failed_storage();
         self.note_cache_mode("cache-mode");
+        self.staging(|checkout| tt_cache_stage::find_missed(checkout).map(|()| 0)).await;
         self.folder.mark("tt-cache: summary");
         let env = self.env();
         summary::print(&env, self.folder, Some(wall));
