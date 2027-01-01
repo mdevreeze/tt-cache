@@ -10,7 +10,21 @@ Michael asked for KPIs, and added the time for checksums and the average build t
   how long it hashes, but it has read all files before its first task: with 5.4 GB of new files, the first task started after 3 to 4 seconds, also when it came from the cache.
 - **Every run shows it**, in the summary, and the benchmark measures it in a fresh checkout and in a repeat run.
 - **The benchmark report starts with the KPIs that it measures.** It also names the CPU, the system and the disk, because a time says little without the machine.
-- **The average counts each project the same.** As a share of all seconds it would be mostly Nushell, which takes a third of the time of all normal builds.
+- **The average counts each project the same.** As a share of all seconds it would depend most on Nushell, which takes a third of the time of all normal builds.
+
+## 2026-12-31 · tt-cache names the files that it missed
+
+Michael asked for it, after mise's use of strace as an example. A task could read a file that no key has, and nobody knew before a hit gave an old result. In TanStack Query it found
+one at once: the build of every package reads `scripts/getTsdownConfig.js`. This is the first part of [issue 28](https://github.com/mdevreeze/tt-cache/issues/28). The keys themselves do not follow from what a task opened.
+
+- **inotify, not strace or a preloaded library.** The kernel says which files in a folder were opened. It needs no other program and no rights, sees static programs such as esbuild, and
+  costs little: the tests of click took 7.05 s without and 7.18 s with it, on average of four runs. strace made the tests of Redux Toolkit almost three times as slow.
+- **What that costs:** Linux does not say which process it was. So a run in CI does not name what a task at the same time may have read, `tt-cache verify` runs one task at a time, and
+  outside CI, where editors open files too, it is off.
+- **A message, not a refusal.** Tools open files that do not matter, and then every such build would run uncached.
+- **`inputs` in `turboturbo.toml`** is new: until now a file outside the project could not be declared at all. Its files go into the state that already has the documentation that code
+  names, so they also work for files that the patterns leave out.
+- **The manifests of other projects are left out**, because package managers open all of them for every task.
 
 ## 2026-12-31 · npm, Yarn and Bun
 

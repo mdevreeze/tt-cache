@@ -21,7 +21,7 @@ use crate::{
     error::{Error, Result, stop},
     inplace::{self, Files},
     ledger::{Ledger, lock},
-    log,
+    log, opened,
     outputs::Produced,
     place::place,
     processes,
@@ -154,7 +154,7 @@ impl Run<'_> {
 
     fn steps(&self, env: &Env) -> Result<u8> {
         let steps = self.project.steps.get(&self.task.name).map_or(&[][..], Vec::as_slice);
-        steps::run(self.checkout, &self.folder(), steps, env, &self.signals)
+        opened::note(self.checkout, &self.project, self.task, || steps::run(self.checkout, &self.folder(), steps, env, &self.signals))
     }
 
     fn env(&self) -> Result<Env> {
