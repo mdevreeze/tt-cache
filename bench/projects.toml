@@ -1,8 +1,9 @@
 # The projects that bench.py builds. `fetch` and `build` are the normal build; tt-cache runs the same work as `tt_task`.
 # `outputs` says which ignored files of the normal build tt-cache has to deliver too.
-# `base` and `commits` are pinned, so that numbers from different days compare. The first builds are of `base`; then come the five `commits`, oldest first, each
-# applied on top of the one before. Every commit has to test something else: code in different places, and at most one dependency update per project. One commit in
-# the whole file changes no code (flask, documentation), to show that such a commit comes from the cache. Per project, any key of its language can be replaced.
+# `base` and `commits` are pinned, so that numbers from different days compare. The first builds are of `base`; then come the three `commits`, oldest first, each
+# applied on top of the one before. Every commit has to test something else: code in different places, and at most one dependency update per project.
+# `normal_each` also times the normal build of each commit, where that takes under a minute: in a short build, chance and the commit itself change the result most.
+# Per project, any key of its language can be replaced.
 
 [language.js]
 setup = "pnpm --version"                       # downloads the pnpm that the project pins
@@ -42,8 +43,6 @@ commits = [
   "9784d86d3301a372838909273f09194719c036a0",  # chore(angular): bump Angular to 22.3.0 for patched vite (#12688)
   "c7a77c62393d1287326cf2302443094d02805453",  # perf: Coalesce cache snapshot reads (#12757)
   "95d6c5ed5ab0ba2971ab92848be6669d148cdd3e",  # fix(query-devtools): apply query details actions and data explorer edits to the current 'client' after it changes (#12803)
-  "8ad8640617b67ecc0b7a4786683dbc9bf31c2d94",  # fix({react,preact,solid}-query-devtools): fall back to the default 'buttonPosition' and 'position' when the props are removed (#12829)
-  "3dfcf36b669dd86f6591a2947a60f137cc885d56",  # fix(lit-query/mutationOptions): add overloads for options with and without 'mutationKey' (#12839)
 ]
 fetch = "pnpm install --frozen-lockfile"
 build = "pnpm -r --filter './packages/*' run build"      # as the project's own build: without the examples and integrations
@@ -58,8 +57,6 @@ commits = [
   "ab2e3f000e4cdcb46d621364e292228cc6f9bd65",  # fix(tanstack-react-query): let reset() win in useSubscription callbacks (#8301)
   "e537c60fc62a95ca4b25b7eb292348da2a852b93",  # fix(react-query): run the procedure lazily in RSC prefetch (#8298)
   "82d2ece53155d63040d4ae6dbbfc76ad1b492165",  # fix(client): abort HTTP requests while waiting for headers (#8297)
-  "da385fe73753c9222750d6974192b5c5e760fd21",  # fix(server): handle missing data.httpStatus in node-http exception handler (#8308)
-  "d5ce2dada232bfa3b7f5dd39b3fa7cf75b174b0b",  # chore(deps): update typescript to 7.1.2 (#8323)
 ]
 build = "pnpm -r --filter './packages/*' run build"
 tt_args = "--filter='./pkgs/js-trpc-*'"
@@ -73,8 +70,6 @@ commits = [
   "5821bf7e759ea1d9896749ff260595eb0cc48970",  # fix(react): stop copying every node view portal when one is added or removed (#8712)
   "cb99d786b6ad4c763196aebff8ead5be620092ad",  # fix(markdown): restore the callable editor parser (#9017)
   "641fcc68c2e038ed946e3976f1ba2e74cb3a6868",  # Merge pull request #9021 from ueberdosis/fix/table-fit-to-contents-unmounted
-  "2cd3e154354827f373bf398208b894425b6512a3",  # Merge pull request #9039 from ueberdosis/codex/tiptap-refactor-remove-unused-cli-deps
-  "98d7fb56b09aacb222bc6671634c7a260c8f4e6b",  # Merge pull request #8986 from doniwyk/fix/static-renderer-image-alt-line-breaks
 ]
 build = "pnpm -r --filter './packages/*' run build"
 tt_args = "--filter='./pkgs/js-tiptap-*' --filter='!./pkgs/*codemod*'"
@@ -88,9 +83,8 @@ commits = [
   "3914c6e57e0c05e72380285e25fae1520bc2b54f",  # chore: some ups
   "91bd3c820973a0f7e67ceae536bc2e444b83c189",  # fix(experimental): add missing base to history (#3041)
   "db7a2d1c6caf3a48b261b8caf9f54cfd2ed5e53e",  # fix(experimental): nested scroll restoration with manual (#3052)
-  "a15926043a286ea001243802a5333c44badc3da7",  # fix(types): allow class, style and key on the Vapor RouterView (#3067)
-  "a2f1abcc93f690e701b92548a4d385145c9b5367",  # fix(data-loaders): run loaders on aliases of loaded pages (#3078)
 ]
+normal_each = true
 tt_args = "--filter='./pkgs/js-vue-router*'"
 
 [[project]]
@@ -102,9 +96,8 @@ commits = [
   "16d1ee826d9d1ce1b65a35a905d9667dffe42b99",  # Fix stale tags after RTK Query rehydration and speed up tag updates (#5715)
   "07d29c76374abfc30c887df54160bd9c50220933",  # Simplify content-type handling in fetchBaseQuery (#5725)
   "1c0e72b8e69950c5b4fe5a954cbf12cf37b37d45",  # fix(query): preserve error tags when undoing an empty cache update (#5719)
-  "269ad2201fedb9b16564354614a84a8f0a36fc1f",  # fix(query): surface errors thrown by an endpoint's `forceRefetch` (#5661)
-  "1ccbfa59e76dff8ed752e8aea8159da11f8e6742",  # Bump Immer to latest 11.2.x (#5727)
 ]
+normal_each = true
 build = "pnpm -r --filter './packages/*' run build"
 tt_args = "--filter='./pkgs/js-reduxjs-*' --filter='./pkgs/js-rtk-*'"
 
@@ -117,8 +110,6 @@ commits = [
   "31d7ac300743b10163d00ef72fccea88f3acabad",  # Simplify hash defines (#3295)
   "de7818b9a070f3d4ef13b74a1c5fc29dfe43dc40",  # Bump the dotnet group with 4 updates (#3301)
   "ed9c6944689c8b585d200cd7cb958845c342bcb0",  # Improve synchronous async callback execution (#3313)
-  "e85e8919f6c63ab02aa343039a0e0ff153173dac",  # Ignore stale options change notifications in EnableReloads (#3362)
-  "f12ab7bf765122f3e4be0e85c57f251b6cc64ee4",  # Fix race between CircuitBreakerManualControl commands (#3361)
 ]
 fetch = "dotnet restore Polly.slnx"
 build = "dotnet build Polly.slnx -c Release --no-restore"
@@ -135,9 +126,8 @@ commits = [
   "c2722da98319b643e39c727e8bf70b52123ec32a",  # Do not pass a negative width to the child of Padder (#2276)
   "a5797601516ab9138c353ee383797590b490b579",  # Measure trees by their content (#2274)
   "d23be34672b7f77da1672eed84b7c88af6422254",  # Fix Task.Spinner() leaving a trail with wide or variable-width frames (#2262)
-  "3642d1a3bde6e28df099dee6b935b97dedef0c65",  # Add CancelResult to TextPrompt (#2253)
-  "1162eb15de3a16e765d2f4b98ffb21172dc6478d",  # chore: Update dependency xunit.runner.visualstudio to 4.0.2 (#2266)
 ]
+normal_each = true
 fetch = "dotnet restore src/Spectre.Console.slnx"
 build = "dotnet build src/Spectre.Console.slnx -c Release --no-restore"
 adopt = "dotnet restore src/Spectre.Console.slnx -p:Configuration=Release -p:RestorePackagesWithLockFile=true && /opt/bench/lock-dotnet.sh"
@@ -153,8 +143,6 @@ commits = [
   "092aefacd5c861d5abc295a7a19679a14821e0b3",  # Merge pull request #2354 from nblumhardt-ro/import-enrichers-environment
   "aa058b25f2f1f350e890e98a3972ca3f46d8daac",  # Merge pull request #2349 from Solution-lab/status-code-selector
   "e8f74e479b16274f8d6865c0b861dbdd6f215419",  # Count dropped events and record batch size in BatchingSink (Closes #2253) (#2254)
-  "837f1ebab8f96b1e0f8e3ba640a7bf90ae3fe9d3",  # Fix nits that agents fixate on (#2360)
-  "bd6460085c07fabf76d233a18691084c493888ce",  # fix(expressions): format DateOnly and TimeOnly like CompactJsonFormatter (#2353)
 ]
 fetch = "dotnet restore Serilog.sln"
 build = "dotnet build Serilog.sln -c Release --no-restore"
@@ -171,9 +159,8 @@ commits = [
   "ea299fe59719950018fa240dab86da414190d7f4",  # Bump Zomp.SyncMethodGenerator to 1.6.17 and add sync/async parity tests
   "fa9787a0d4fd0c0b99f9682292d76d5ad97ba6cb",  # fix: reject inverted range when comparer returns negative other than -1
   "ef4933f197829f8b6689e83ac82159400cd88901",  # Fix PropertyChain.IsChildChainOf for sibling chains that share a name prefix
-  "aab9419556ad021ebe0659ac8ef6efc7027913fe",  # fix(CollectionPropertyRule): initialize context for CanExecute
-  "82348e50e1d4a74ae9b93d29b4a10a7118c81286",  # Reject non-ASCII digits in CreditCard validator
 ]
+normal_each = true
 fetch = "dotnet restore FluentValidation.sln"
 build = "dotnet build FluentValidation.sln -c Release --no-restore"
 adopt = "dotnet restore FluentValidation.sln -p:Configuration=Release -p:RestorePackagesWithLockFile=true && /opt/bench/lock-dotnet.sh"
@@ -189,8 +176,6 @@ commits = [
   "768251fe72681d6081790f21264662c46ef669d1",  # Merge pull request #18990 from jellyfin/renovate/swashbuckle-aspnetcore-monorepo
   "2a8e7712ce3f477925069dff271676d0228485b1",  # Merge pull request #18986 from Zhanfg/fix/screensaver-parental-rating-18894
   "bd3543f85929bed07a56cd7020c9f1a1608ebda6",  # Backport pull request #18708 from jellyfin/release-12.z
-  "59f9204b97a17bd77375e411ae707b0aeaf0b7cb",  # Merge pull request #18741 from kris-anderson/fix-extra-image-fk-error
-  "4e1b30ab59c9dea34fdfb906526bf509eab2505e",  # Merge pull request #18528 from LePips/fix-master-hls-parsing
 ]
 fetch = "dotnet restore Jellyfin.slnx"
 build = "dotnet build Jellyfin.slnx -c Release --no-restore"
@@ -207,9 +192,8 @@ commits = [
   "b9521d1827692ee0ccb71fd0c0ec256b30a78193",  # Remove dev dependency on `dotenvy` (#3808)
   "a1d8e8490427309c487f080192fe9018d1babe4c",  # Improve dotenv variable substitution error messages (#3810)
   "4aadabce262a9e35618a86e8863d23996c62ebef",  # Allow defaults with `${FOO:-default}` in `.env` files (#3811)
-  "fe998bc218a4c68334e1f55d2a2b303520132f3c",  # Add glob imports (#3812)
-  "e77fb01486da3ca761107e214710680cd275cf42",  # Include `script_interpreter` in JSON dump (#3815)
 ]
+normal_each = true
 
 [[project]]
 name = "ripgrep"
@@ -220,9 +204,8 @@ commits = [
   "b7ff405419b89bdac46ddaa1a5237287e4356266",  # chore: add Toit language support (#3265)
   "5302ffaeb2d8b582603f5c88bf352d4c631cf684",  # feat: add `--max-bytes` flag to limit bytes per file (#3035)
   "c4fc789beded6b4ad1232e5b0a66c99ee06dd282",  # chore: update dependencies
-  "3e85c6c148fdce38a99ceeb9d2780dc7b03b4a4f",  # fix: clear trailing backgrounds after colored matches (#3630)
-  "496a9db8afade4e21334133af92fabff15f7cf4e",  # fix: switch to global for better inlining size (#3680)
 ]
+normal_each = true
 config = 'exclude = ["fuzz"]'      # not in the workspace, and its lockfile is old
 
 [[project]]
@@ -234,8 +217,6 @@ commits = [
   "723bf118273af293b9668203b3745ae060dc0c7b",  # Merge pull request #4216 from sarthaksaini041/bump-serde-json
   "48b2e06d93e5710c8cdd17be7dfa4659cc8c6b65",  # Merge pull request #4218 from waw666waw666/fix/colon-sgr-reset
   "af7e2817b2f0be12caecf92f906b771c8308a42c",  # Merge pull request #4219 from dandavison/markdown-backtracking
-  "51f0085f39eb9898a4ff6b1a1ed05749cff7761f",  # Merge pull request #4223 from NieZhuZhu/fix/2374-grub-defaults
-  "696d60bf7920ee35a99b5dff685abbbbcfa24e86",  # Merge pull request #4238 from ynaamane/fix-utf16-first-line-syntax
 ]
 config = """
 [[public_env]]
@@ -255,8 +236,6 @@ commits = [
   "566f3465e2ba20206882e61453370f8fb0f81a95",  # fix(hostname): treat $ssh_symbol as content in conditional groups (#7982)
   "0bd58c793166997c94e0271f8dfc634930895280",  # fix(windows): clear HANDLE_FLAG_INHERIT on starship stdio handles (#7973)
   "adeae9bdfd7a6b570f5b6b186a2c96717fa4f50f",  # fix(status): treat $symbol as content in conditional groups (#7960)
-  "31433e43ff2afd5a3cacf62944c9cf9a31f61f76",  # fix(package): read Gradle version from build files with CRLF line endings (#7959)
-  "77632c8c29ca78aa7b3da19a26e0aaac2a110982",  # build(deps): update rust crate quick-xml to 0.43.0 (#8009)
 ]
 
 [[project]]
@@ -268,8 +247,6 @@ commits = [
   "fc42973b4db98acccda00a2b72b6d1ad016b09f0",  # Bump fff-search to 0.12.1 and drop the notify rc pin (#19951)
   "fbc809ff612a72992168630c9a170ea9941655cd",  # Check the types of optional and rest parameters and of for variables (#20224)
   "9b478148417e7328110804e86de164277641bd27",  # perf(explore): avoid quadratic column lookups in value_to_row (#20236)
-  "a718609e4d6866d6505e1175abfbde36d05ed5c2",  # perf(cli): deduplicate parse warnings with HashSet (#20235)
-  "d78bff30fbadeeedc94fe75e273813e85cebec0c",  # perf(difference, intersect): drop redundant seen HashSet (#20228)
 ]
 config = 'exclude = ["crates/nu-parser/fuzz", "crates/nu-path/fuzz"]'      # not in the workspace, and without a lockfile
 
@@ -282,9 +259,8 @@ commits = [
   "d8eaaba824655046958d1a97f11780de460c3271",  # add `app.query` route decorator (#6133)
   "728c5e440af704a786384159184f695cf04ecbe7",  # drop support for Python 3.10 (#6168)
   "329c32b916938d33fec41f40eb7ed854bf0b3e2b",  # fix dev
-  "f2ef7a553e800989f5e7c4ed4487dfd011c6dd40",  # werkzeug 3.2 compat
-  "d04a0c15a83c78186cf31dc5d226b3110321b9e5",  # fix example typo
 ]
+normal_each = true
 tt_args = "--filter='./pkgs/py-flask'"
 config = "[[public_env]]\nfile = \"tests/test_apps/.env\"\nreason = \"settings of a test app\"\n"
 
@@ -297,9 +273,8 @@ commits = [
   "e38188e9e205005d5af5f9e59df51904c984586a",  # Drop support for Python 3.10 (#3920)
   "08b803cf32ceb2ae6a772c62d5da42757a897d44",  # Python 3.11 cleanups (#3921)
   "4f776f287abe8ccccad8085ecfd8e1dbf33466f0",  # Parser rewrite 2 (#3924)
-  "656c391b60c93f2cb052967f7e9c66a8d678900d",  # Remove deprecations 9.0 (#3929)
-  "600d7720ea0f32a8e51ae09a75836234e101158c",  # Remove the unused private stream helpers (#3941)
 ]
+normal_each = true
 tt_args = "--filter='./pkgs/py-click'"
 apt = "less"
 
@@ -312,9 +287,8 @@ commits = [
   "242a7380abcc325c7f0bc8f44eaf51377d6b5d8f",  # deprecate `Map.bind_to_environ` (#3336)
   "ec95ee993a7975460c2e6468ebeccdd7c67386ba",  # deprecate passing WSGI environment to `parse_cookie` (#3337)
   "5f11cd39b40ac03296ab7db446bfb0a737d77590",  # move `TestResponse.text` to `Response` (#3341)
-  "16ba8750921c8464a92b91b3d29f420e89320e36",  # `FileStorage.save` uses `open` as a context manager (#3348)
-  "48d43973bb934b4dd918a071f88c59deea84fdf0",  # fix header_property caching
 ]
+normal_each = true
 tt_args = "--filter='./pkgs/py-werkzeug'"
 
 [[project]]
@@ -326,9 +300,8 @@ commits = [
   "f2f65902f0b8780bb9e404fb1998a47bc47c64c8",  # Add `--limit-connection-max-age` with an inline deadline per connection (#3275)
   "e1315645035c36af2a8d682ac9f8494aff57cfac",  # Prefer `zttp` over `httptools` and `h11` in `--http auto` (#3285)
   "68d85a7a9ca890f3f1aaf692c7960f9f5ef04d98",  # Drop support for ASGI 2 (#3287)
-  "934dad03dca4b59c1ece83eb4b23693b497be5d7",  # Drop automatic app factory detection (#3289)
-  "2a9369d442e16d565f51f70d3520dfd7cfcbc87b",  # Flush zttp HTTP/1.1 response body and end_message in one write (#3294)
 ]
+normal_each = true
 tt_args = "--filter='./pkgs/py-uvicorn'"
 
 [[project]]
@@ -340,7 +313,6 @@ commits = [
   "49c48a0b313eca05a5547b2a0c821c0c5c5166fe",  # drop end of life python versions (#2096)
   "dfe82ade3dc7d112d7d166ca0d7ae7f794fe19e6",  # bump minimum versions of dependencies (#2097)
   "9e49736ae075fcffb85f731a3fe2c006cf1edca4",  # deprecate `__version__` (#2098)
-  "9c11dd65ff93e141560f0e1c7a7c590eef4ee1cc",  # fix typo
-  "10304827e46780c7a1bd08f2fa6b304dbe47d6b8",  # update identifier pattern for Python 3.10 (#2099)
 ]
+normal_each = true
 tt_args = "--filter='./pkgs/py-jinja2'"

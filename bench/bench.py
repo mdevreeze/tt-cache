@@ -30,7 +30,7 @@ from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
 S3_IMAGE = "versity/versitygw@sha256:6c597c8e9f7aa4ea25ebc1c414349949d1b385a08eac84705e1ec2a876bb8158"
-SCENARIOS = {"baseline": "normal build", "empty": "tt-cache, empty cache", "full": "tt-cache, full cache", "commit": "tt-cache, next commits"}
+SCENARIOS = {"baseline": "normal build", "empty": "tt-cache, empty cache", "full": "tt-cache, full cache", "commit-normal": "normal build, next commits", "commit": "tt-cache, next commits"}
 MIN_FREE_GB = 20
 LOCK = Path("/tmp/tt-bench.lock")       # one for the machine, whatever --work says
 # The targets of docs/kpis.md that a run can check
@@ -75,7 +75,7 @@ def load_projects():
     conf = tomllib.loads((HERE / "projects.toml").read_text("utf-8"))
     projects = []
     for p in conf["project"]:
-        projects.append({"apt": "", "adopt": "true", "tt_args": "", "config": "", **conf["language"][p["language"]], **p})
+        projects.append({"normal_each": False, "apt": "", "adopt": "true", "tt_args": "", "config": "", **conf["language"][p["language"]], **p})
     names = [p["name"] for p in projects]
     if len(set(names)) != len(names):
         sys.exit("bench: two projects have the same name")
@@ -224,7 +224,7 @@ class Bench:
             hits += f", {res['missing']} of {res['outputs']} OUTPUT FILES MISSING, such as {res['missing_examples'][0]}"
         if busy > BUSY:
             hits += f", NOISY: something else used {busy:.0%} of the CPUs"
-        what = f"  {commit[0]} {commit[1]}"[:58] if commit else SCENARIOS[scenario]
+        what = f"  {'normal' if scenario == 'commit-normal' else 'tt-cache'} {commit[0]} {commit[1]}"[:58] if commit else SCENARIOS[scenario]
         print(f"  {what:<60}{res['seconds']:>8.1f} s{hits}{'' if res['rc'] == 0 else f'   FAILED ({res['rc']}), see {log}'}", flush=True)
         return res["rc"] == 0
 
@@ -269,7 +269,10 @@ class Bench:
                     return False
                 ok &= self.measure(p, "full", n, images[1], tt, {"BENCH_AGAIN": "1", **{k: v for k, v in storage.items() if not k.startswith("TT_CACHE_STORAGE_KEY_")}})     # only the read key
                 for i, commit in enumerate(self.commits(p, src), 1):
-                    ok &= self.measure(p, "commit", n, images[1], tt, {**storage, "TT_CACHE_WRITE": "1", "BENCH_COMMIT": f"bench-{len(p['commits']) - i}"}, commit)
+                    left = len(p["commits"]) - i
+                    if p["normal_each"]:
+                        ok &= self.measure(p, "commit-normal", n, images[0], native, {"BENCH_COMMIT": f"bench-pin~{left}"}, commit)
+                    ok &= self.measure(p, "commit", n, images[1], tt, {**storage, "TT_CACHE_WRITE": "1", "BENCH_COMMIT": f"bench-{left}"}, commit)
             return ok
         finally:
             if images and not self.args.keep_images:
@@ -312,19 +315,32 @@ class Bench:
             sys.exit(f"bench: failed: {', '.join(failed)}")
 
 
+def next_commits(rows, name):
+    """the mean time of tt-cache on the next commits, and that of the normal builds to compare it with: of the same commits, or else of `base`"""
+    def times(scenario):
+        return {(r.get("commit"), r["repeat"]): r["seconds"] for r in rows if r.get("project") == name and r["scenario"] == scenario and r["rc"] == 0}
+    ours, same, base = times("commit"), times("commit-normal"), times("baseline")
+    if any(r.get("project") == name and r["scenario"] == "commit-normal" for r in rows):
+        ours = {k: t for k, t in ours.items() if k in same}            # a commit counts when both builds worked
+        normal = [same[k] for k in ours]
+    else:
+        normal = [statistics.median(base.values())] if base else []
+    return (statistics.mean(ours.values()), statistics.mean(normal)) if ours and normal else None
+
+
 def kpis(rows):
     """the KPIs of docs/kpis.md that this run measures, as lines of a table"""
     def times(name, scenario, key="seconds"):
         return [r[key] for r in rows if r.get("project") == name and r["scenario"] == scenario and r["rc"] == 0 and key in r]
     names = dict.fromkeys(r["project"] for r in rows if "project" in r)
     normal = {n: statistics.median(t) for n in names if (t := times(n, "baseline"))}
-    commits = {n: statistics.mean(t) for n in normal if (t := times(n, "commit"))}
+    commits = {n: t for n in normal if (t := next_commits(rows, n))}
     lines = []
     if commits:
-        share = {n: commits[n] / normal[n] for n in commits}
+        share = {n: ours / same for n, (ours, same) in commits.items()}
         faster, slowest = sum(s < 1 for s in share.values()), max(share, key=share.get)
         saved = statistics.mean(1 - s for s in share.values())
-        seconds = statistics.mean(normal[n] - commits[n] for n in commits)
+        seconds = statistics.mean(same - ours for ours, same in commits.values())
         lines += [f"| Average build time saved | {saved:.0%}, {seconds:.1f} s per build | at least {SAVED:.0%} |",
                   f"| Projects that build faster | {faster} of {len(normal)} | at least {FASTER:.0%} |",
                   f"| Slowest project, compared with a normal build | {share[slowest]:.0%} ({slowest}) | at most {SLOWEST:.0%} |"]
@@ -352,7 +368,8 @@ def report(path):
              + "".join(f"{x}, " for x in about if x)
              + ("shared cache on the same machine" if machine["storage"] == "local" else "shared cache in a real bucket")
              + ". Seconds, median of the successful builds; the percentage is the time compared with the normal build. "
-             "Next commits: the mean of five real commits of the project, one after the other, and the hits of all of them. "
+             "Next commits: the mean of the real commits in the last table, one after the other, and the hits of all of them. It is compared with the normal build of the "
+             "same commits where that was timed, and else with the one of the commit before them. Another report only compares when it has the same commits. "
              "Files missing: the normal build leaves them, tt-cache does not, so that time does not count. "
              "Noisy: something else was using the CPUs when the build started.", "", *table,
              "| Project | Language | " + " | ".join(SCENARIOS.values()) + " |", "| --- | --- |" + " ---: |" * len(SCENARIOS)]
@@ -366,9 +383,10 @@ def report(path):
             if not good:
                 cells.append("failed" if here else "–")
                 continue
-            sec = statistics.mean(good) if s == "commit" else statistics.median(good)
+            sec = statistics.mean(good) if s.startswith("commit") else statistics.median(good)
             base = sec if s == "baseline" else base
-            cell = f"{sec:.1f}" if s == "baseline" else f"{sec:.1f} ({sec / base:.0%})"
+            share = None if s in ("baseline", "commit-normal") else sec / base if s != "commit" else both[0] / both[1] if (both := next_commits(rows, name)) else None
+            cell = f"{sec:.1f}" + (f" ({share:.0%})" if share else "")
             hit = here[-1]
             if s == "commit":                      # a commit without numbers failed
                 hit = {k: sum(r.get(k, 0) for r in here) for k in ("cached", "tasks")}
@@ -379,13 +397,16 @@ def report(path):
         lines.append(f"| {name} | {mine[0]['language']} | " + " | ".join(cells) + " |")
         for c in dict.fromkeys(r["commit"] for r in mine if r["scenario"] == "commit"):
             here = [r for r in mine if r.get("commit") == c]
-            good = [r["seconds"] for r in here if r["rc"] == 0]
+            ours, same = ([r for r in here if r["scenario"] == s] for s in ("commit", "commit-normal"))
+            good, normal = ([r["seconds"] for r in x if r["rc"] == 0] for x in (ours, same))
             title = here[0]["title"].replace("|", "\\|").replace("<", "&lt;")
-            time_ = f"{statistics.median(good):.1f}" + (f" ({statistics.median(good) / base:.0%})" if base else "") if good else "failed"
-            each.append(f"| {name} | {c} {title} | {time_} | {here[-1].get('cached', 0)}/{here[-1].get('tasks', 0)} |")
+            to = statistics.median(normal) if normal else None if same else base          # a normal build that failed is nothing to compare with
+            time_ = f"{statistics.median(good):.1f}" + (f" ({statistics.median(good) / to:.0%})" if to else "") if good else "failed"
+            normal_ = f"{to:.1f}" if normal else "failed" if same else "–"
+            each.append(f"| {name} | {c} {title} | {normal_} | {time_} | {ours[-1].get('cached', 0)}/{ours[-1].get('tasks', 0)} |")
     lines += checksums
     if each:
-        lines += ["", "| Project | Next commit | tt-cache | From cache |", "| --- | --- | ---: | ---: |", *each]
+        lines += ["", "| Project | Next commit | Normal build | tt-cache | From cache |", "| --- | --- | ---: | ---: | ---: |", *each]
     return "\n".join(lines) + "\n"
 
 

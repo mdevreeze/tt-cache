@@ -14,11 +14,13 @@ What tt-cache is steered by. **Projects that build faster** is the main one, bec
 | Setup time: from nothing to a first cache hit in a new repository | not measured | under 10 minutes | nothing yet |
 
 The numbers are from the full run of January 1 and 2, 2027 on the VPS, with revision `30e512c`. Every report of the [benchmark](../bench/README.md) starts with the KPIs that it measures,
-next to their targets. Update this table after a full run. One round has chance in it: a difference of up to about 10% for one project says little.
+next to their targets. **That run had five commits per project, and compared them all with one normal build.** The benchmark has changed since, so its next numbers do not compare with these. The
+first three of those commits, which it still has, gave 15 of 20 projects, 21% and 30 s, and 110% (Werkzeug). Update this table after a full run. One round has chance in it: a difference of up to about 10% for one project says little.
 
 ## How they are calculated
 
-- **Real commits** are the five "next commits" of each project in the benchmark. A project's time is their mean, compared with its normal build.
+- **Real commits** are the three "next commits" of each project in the benchmark. A project's time is their mean. It is compared with the normal builds of the same commits in the 11 projects that
+  build in under a minute, and with the one normal build of the commit before them in the others.
 - **Average build time saved** is the mean over the projects of the share that each one saves, so a large project does not count for more than a small one. The seconds are the mean
   over the projects too, and there the large ones do count for more.
 - **Projects that build faster** take less time than the normal build, however little. A project whose commits all failed is not faster.
