@@ -2,6 +2,18 @@
 
 One entry per decision, newest first. Each entry says what was decided, why, and what it changes. Superseded entries stay, marked as such.
 
+## 2027-01-02 · pnpm checks a lockfile once in CI
+
+Since version 11, pnpm asks the registry about every package of the lockfile: how old it is, and whether its checksum and address are right. A full install does that while it downloads.
+An install of some packages, which a run in CI does, waits for it first. Every new machine paid that again. pnpm notes in its cache folder which lockfile passed, so CI now keeps that note.
+
+- **The check stays on.** To turn it off (`trustLockfile`) would save the same time, and would let a changed lockfile bring in a package that nobody checked.
+- **The name of the note has the exact lockfile**, `pnpm-workspace.yaml`, `.npmrc` and the version of pnpm. A changed lockfile finds no note, so all of it is checked. The note also
+  has pnpm's own checksum of the lockfile and the rules, and pnpm compares these again. So stricter rules in the environment also give a full check.
+- **Only trusted CI saves it**, after the checks that decide whether a run may write. It is less than 2 KB, and has no path or time of the machine.
+- **A machine that has a note about the lockfile keeps its own**, and a developer's run does not use the shared one.
+- **A cache folder that is set elsewhere** than `XDG_CACHE_HOME`, with pnpm's `cacheDir`, gets no note. Then pnpm checks everything, as before.
+
 ## 2027-01-01 · Faster checksums, from JavaScript on
 
 Michael asked for it, because every run pays that time. TanStack Query was the slowest. In a test workspace of that size, with 156 projects, the checksums took 2.4 s, and now 1.0 s. A

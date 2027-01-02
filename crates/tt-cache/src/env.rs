@@ -88,4 +88,10 @@ impl Env {
     pub fn config_file(&self, name: &str) -> PathBuf {
         self.path("HOME").unwrap_or_default().join(".config/turboturbo").join(name)
     }
+
+    /// Where the programs of this user keep their caches.
+    pub fn caches(&self) -> PathBuf {
+        let usual = if cfg!(target_os = "macos") { "Library/Caches" } else { ".cache" };
+        self.path("XDG_CACHE_HOME").unwrap_or_else(|| self.path("HOME").unwrap_or_default().join(usual))
+    }
 }

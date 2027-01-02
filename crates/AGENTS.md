@@ -30,6 +30,7 @@ compile cache, the generator of the task graph, the package stores of pnpm, uv a
   folder out of date. Regenerate the fixture after it ([tt-gen](../tt-gen/AGENTS.md)).
 - Every door has its own token. A build process never gets one that can upload.
 - A change in `tt-cache-dotnet` is a change of every key of the .NET compile cache.
+- pnpm's note about a checked lockfile (`checked_lockfile.rs` in tt-cache) is only for the exact lockfile. Never turn off the check of pnpm itself.
 - A new tool gets a door of its own in `tt-cache-service` and a constructor in `ObjectName`.
 - The native library of the .NET cache stays in [tt-dotnet/native](../tt-dotnet/native/): its sources are in every .NET cache key.
 
