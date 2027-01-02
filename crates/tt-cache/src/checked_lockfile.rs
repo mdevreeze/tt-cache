@@ -169,7 +169,7 @@ mod tests {
 
         // where pnpm has noted something else
         let (second, other) = (Sample::new("one"), line("/pnpm-engine/pnpm-lock.yaml", 99));
-        second.check(&[other.clone()]);
+        second.check(std::slice::from_ref(&other));
         assert_eq!(second.note().fetch(&storage, &stop).await, Ok(true));
         let got = fs::read_to_string(second.file()).unwrap();
         assert_eq!(got, other + &text);
