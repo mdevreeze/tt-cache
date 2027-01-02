@@ -11,6 +11,8 @@ An install of some packages, which a run in CI does, waits for it first. Every n
 - **The name of the note has the exact lockfile**, `pnpm-workspace.yaml`, `.npmrc` and the version of pnpm. A changed lockfile finds no note, so all of it is checked. The note also
   has pnpm's own checksum of the lockfile and the rules, and pnpm compares these again. So stricter rules in the environment also give a full check.
 - **Only trusted CI saves it**, after the checks that decide whether a run may write. It is less than 2 KB, and has no path or time of the machine.
+- **Tried with pnpm 11.7, 11.23, 12.4, 12.15, 12.29 and 12.31**: each takes the note for the same lockfile, and checks everything again after one letter of a checksum changed.
+  An older pnpm 11 keeps no note, so it checks everything, as before.
 - **A machine that has a note about the lockfile keeps its own**, and a developer's run does not use the shared one.
 - **A cache folder that is set elsewhere** than `XDG_CACHE_HOME`, with pnpm's `cacheDir`, gets no note. Then pnpm checks everything, as before.
 

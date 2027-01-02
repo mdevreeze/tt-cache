@@ -797,7 +797,7 @@ check "  its own output" test "$(cat "$w/js9/a/dist/a.js")" = 1
 touch "$w/edit"; job js10 js10 TT_CACHE_WRITE=1 "$KEY=$RW"; rm "$w/edit"
 check "in CI, a build that changes its own source: built once and stored" bash -c 'test "$2" = 0 -a "$3" -gt 0 && ! grep -q "re-running refused" <<<"$1"' _ "$out" "$rc" "$(turbo_puts)"
 # pnpm's check of the lockfile, which every new machine would do again. Each run here is one: it has no caches of its own. pnpm logs as JSON, which says how it checked
-git clone -q "$w/js" "$w/lock"; echo '{"name": "root", "private": true, "packageManager": "pnpm@12.29.0"}' > "$w/lock/package.json"
+git clone -q "$w/js" "$w/lock"; echo '{"name": "root", "private": true, "packageManager": "pnpm@12.4.1"}' > "$w/lock/package.json"
 uses() { echo '{"name": "a", "version": "1.0.0", "main": "dist/a.js", "scripts": {"build": "node build.js"}, "dependencies": {"is-number": "'"$1"'"}}' > "$w/lock/a/package.json"; (cd "$w/lock" && XDG_CACHE_HOME=$w/lock.cache pnpm install --lockfile-only --no-frozen-lockfile >/dev/null 2>&1); out=$(tt lock gen 2>&1); commit "$w/lock"; }
 # <checkout> [VAR=value...]: with a source of its own, so that there is something to build
 machine() { local dir=$1; shift; git clone -q "$w/lock" "$w/$dir"; echo "// $dir" >> "$w/$dir/a/build.js"; [ -z "${change:-}" ] || edit "$change" "$w/$dir/pnpm-lock.yaml"; commit "$w/$dir"; job "$dir" "$dir" XDG_CACHE_HOME="$w/$dir.cache" pnpm_config_reporter=ndjson pnpm_config_fetch_retries=0 "$@"; }

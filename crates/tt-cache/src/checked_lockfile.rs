@@ -83,14 +83,15 @@ impl Note {
             let mut note: Value = serde_json::from_str(line).ok()?;
             let lockfile = note.get_mut("lockfile")?.as_object_mut()?;
             let path = Path::new(lockfile.get("path")?.as_str()?);
-            // pnpm also has lockfiles of its own. A note from the cache has no path
-            let is_this = (path == Path::new("") || path.ends_with(LOCKFILE)) && lockfile.get("size")?.as_u64() == Some(self.lockfile_size);
+            // pnpm also has a lockfile of its own, for its version
+            let is_this = path.ends_with(LOCKFILE) && lockfile.get("size")?.as_u64() == Some(self.lockfile_size);
             if !is_this {
                 return None;
             }
             for (name, value) in lockfile.iter_mut() {
                 match name.as_str() {
-                    "path" => *value = "".into(),
+                    // pnpm 12.4 passes over a note without an absolute path
+                    "path" => *value = "/pnpm-lock.yaml".into(),
                     "mtimeNs" | "ctimeNs" | "inode" => *value = "0".into(),
                     _ => {}
                 }
@@ -174,14 +175,14 @@ mod tests {
         let got = fs::read_to_string(second.file()).unwrap();
         assert_eq!(got, other + &text);
         let got: Value = serde_json::from_str(&text).unwrap();
-        assert_eq!(got["lockfile"], json!({ "hash": "abc=", "path": "", "size": 3, "mtimeNs": "0", "ctimeNs": "0", "inode": "0" }));
+        assert_eq!(got["lockfile"], json!({ "hash": "abc=", "path": "/pnpm-lock.yaml", "size": 3, "mtimeNs": "0", "ctimeNs": "0", "inode": "0" }));
         assert_eq!(got["policy"]["minimumReleaseAge"], 1440);
     }
 
     #[tokio::test]
     async fn a_change_gets_no_note() {
         let (storage, stop, first) = (Storage::in_memory(), CancellationToken::new(), Sample::new("one"));
-        first.note().store(&storage, &writer(), &line("", 3), &stop).await.unwrap();
+        first.note().store(&storage, &writer(), &line("/pnpm-lock.yaml", 3), &stop).await.unwrap();
         for (name, text) in [(LOCKFILE, "two"), ("pnpm-workspace.yaml", "minimumReleaseAge: 9"), (".npmrc", "registry=https://example.invalid")] {
             let changed = Sample::new("one");
             changed.write(name, text);
@@ -196,7 +197,7 @@ mod tests {
     #[tokio::test]
     async fn an_unusable_note_is_not_put_in_place() {
         let (stop, sample) = (CancellationToken::new(), Sample::new("one"));
-        for text in ["not json\n".to_owned(), line("", 4), " ".repeat(LARGEST as usize + 1)] {
+        for text in ["not json\n".to_owned(), line("/pnpm-lock.yaml", 4), " ".repeat(LARGEST as usize + 1)] {
             let storage = Storage::in_memory();
             sample.note().store(&storage, &writer(), &text, &stop).await.unwrap();
             assert_eq!(sample.note().fetch(&storage, &stop).await, Err(StorageError::Damaged));
