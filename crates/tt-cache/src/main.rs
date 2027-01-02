@@ -3,6 +3,7 @@
 //! A cache that cannot be used is a warning, never a failed build: the commands for one cache succeed unless they were called the wrong way.
 
 mod access;
+mod checked_lockfile;
 mod compile_cache;
 mod dotnet;
 mod env;

@@ -15,18 +15,25 @@ Results, the output of every build and `report.md` are in `~/.local/share/tt-ben
 
 ## What is measured
 
-Each round of a project has nine builds, one after the other. The first three build the project at its pinned `base` commit:
+Each round of a project has six builds, one after the other, and nine in a project with short builds. The first three build the project at its pinned `base` commit:
 
 | Build | What it does |
 | --- | --- |
 | normal build | the project's own commands (`fetch`, then `build`) |
 | empty cache | `tt-cache run` in the role of trusted CI, writing to an empty shared cache: what tt-cache costs |
 | full cache | the same commit again, only reading: the best case. Then once more in the same checkout, untimed, for the checksum time of a repeat run |
-| next commits | five real commits of the project itself, each on top of the cache of the ones before, as CI on the main branch: the everyday case |
+| next commits | three real commits of the project itself, each on top of the cache of the ones before, as CI on the main branch: the everyday case |
+| normal build of the next commits | only for the 11 projects whose normal build takes under a minute (`normal_each`), right before the one of tt-cache |
 
 The commits are picked by hand in [projects.toml](projects.toml), so that each tests something else: code in different places, and at most one dependency
-update per project. One commit in the whole set changes only documentation. The commits in between are left out: each picked commit is applied on top of the
-one before. The report starts with the [KPIs](../docs/kpis.md) that a run measures, next to their targets. It has the mean of the five, a table with the checksum times, and one with each commit. The normal build is measured once, not for each commit.
+update per project. The commits in between are left out: each picked commit is applied on top of the
+one before. The report starts with the [KPIs](../docs/kpis.md) that a run measures, next to their targets. It has the mean of the three, a table with the checksum times, and one with each commit.
+
+In a short build, a second of chance or a commit that makes the tests slower changes the percentage most. So there each commit is compared with its own normal build. In the other nine
+projects that would take about 80 minutes more, and the normal build of `base` counts for all commits: their percentages are rougher.
+
+**Reports from before January 2, 2027 have five commits**, and compare them all with `base`. Their means and KPIs do not compare with newer ones. The three commits are the first three of those
+five, on the same cache, so the seconds of each commit do.
 
 With a full cache tt-cache leaves out `pnpm install` ([why](../docs/reference.md#contract)), so the npm projects have their outputs then, but no `node_modules` and no files
 of install scripts. Files that `fetch` makes do not count as outputs of the normal build.
@@ -54,7 +61,7 @@ The builds run code of other people's projects. They run as a normal user in a c
 
 ## Projects
 
-[projects.toml](projects.toml) lists them. To add one, copy an entry of the same language, pin a `base` and five `commits`, and run `check`, then `run --repeat 1`. A project needs a
+[projects.toml](projects.toml) lists them. To add one, copy an entry of the same language, pin a `base` and three `commits`, set `normal_each` when its normal build takes under a minute, and run `check`, then `run --repeat 1`. A project needs a
 lockfile that tt-cache reads: `pnpm-lock.yaml`, `Cargo.lock` or `uv.lock`; a .NET project needs a solution.
 What tt-cache asks of a project that takes it up goes in `config` (its `turboturbo.toml`) and `adopt` (a command). The .NET projects get their missing
 `packages.lock.json` files that way, on the tt-cache side only. Compare the same work on both sides: `tt_args` leaves out what the normal build leaves out, such as examples.

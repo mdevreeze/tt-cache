@@ -67,6 +67,11 @@ impl ObjectName {
         Self(format!("mise/{key}.tar.zst"))
     }
 
+    /// pnpm's note that it checked a lockfile. `key` is the checksum of the lockfile and of what else the check depends on.
+    pub fn checked_lockfile(key: &Digest) -> Self {
+        Self(format!("lockfiles/{key}.jsonl"))
+    }
+
     /// The outputs of one C# compile. `key` is the checksum of its inputs.
     pub fn dotnet(key: &Digest) -> Self {
         Self(format!("dotnet/{key}.zip"))

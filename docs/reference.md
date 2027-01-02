@@ -29,6 +29,9 @@ What tt-cache promises, the settings that need explaining, and what it does not 
   with pnpm and when only JavaScript projects are built, the packages of these projects, of the projects that they use, and of the root. The log says so. Set
   `TT_CACHE_INSTALL=always` to install everything: in a job whose later steps need other packages or what install scripts make, or when a build uses a
   package that no project of the run declares. A run that fills an empty store for [`tt-cache store`](../tt-cache/README.md) installs everything by itself.
+- **In CI, pnpm checks a lockfile once, and not on every machine.** Since version 11, pnpm asks the registry about every package of the lockfile, and an install of some packages
+  waits for that. It notes which lockfile passed, and under which rules. Trusted CI puts that note in the shared cache, and a later run with the same `pnpm-lock.yaml`,
+  `pnpm-workspace.yaml`, `.npmrc` and version of pnpm gets it. The check stays on: a changed lockfile gets all of it, and so does a run with stricter rules.
 - **What an install script makes is in the keys.** So the install is never skipped when a package that the tasks need, or the root, has an install script
   of its own (other than one for Git hooks). An install script of any other package does not count. A run outside CI always installs everything, except as below for npm.
 - **In CI, the work folder of a task stays** in `.turboturbo/local/` until the machine is gone or the task runs again: deleting a Python environment took 0.2 s of every run.

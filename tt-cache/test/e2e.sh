@@ -791,6 +791,25 @@ rm "$w/edit"; echo 1 > "$w/js9/a/in.txt"; job js9 js9b TF_BUILD= CI=; check "  t
 check "  its own output" test "$(cat "$w/js9/a/dist/a.js")" = 1
 touch "$w/edit"; job js10 js10 TT_CACHE_WRITE=1 "$KEY=$RW"; rm "$w/edit"
 check "in CI, a build that changes its own source: built once and stored" bash -c 'test "$2" = 0 -a "$3" -gt 0 && ! grep -q "re-running refused" <<<"$1"' _ "$out" "$rc" "$(turbo_puts)"
+# pnpm's check of the lockfile, which every new machine would do again. Each run here is one: it has no caches of its own.
+git clone -q "$w/js" "$w/lock"; echo '{"name": "root", "private": true, "packageManager": "pnpm@12.4.1"}' > "$w/lock/package.json"
+uses() { echo '{"name": "a", "version": "1.0.0", "main": "dist/a.js", "scripts": {"build": "node build.js"}, "dependencies": {"is-number": "'"$1"'"}}' > "$w/lock/a/package.json"; (cd "$w/lock" && XDG_CACHE_HOME=$w/lock.cache pnpm install --lockfile-only --no-frozen-lockfile >/dev/null 2>&1); out=$(tt lock gen 2>&1); commit "$w/lock"; }
+# <checkout> [VAR=value...]: with a source of its own, so that there is something to build
+machine() { local dir=$1; shift; git clone -q "$w/lock" "$w/$dir"; echo "// $dir" >> "$w/$dir/a/build.js"; [ -z "${change:-}" ] || edit "$change" "$w/$dir/pnpm-lock.yaml"; commit "$w/$dir"; job "$dir" "$dir" XDG_CACHE_HOME="$w/$dir.cache" pnpm_config_fetch_retries=0 "$@"; }
+says() { grep -q "$2" "$w/$1/.turboturbo/local/node_modules/state/js-install.log"; }
+checked() { says "$1" "Verifying lockfile against"; }
+from_note() { says "$1" "supply-chain policies (verified .* ago)" && ! checked "$1" && grep -q "pnpm checked this lockfile in an earlier run" <<<"$out"; }
+note_puts() { grep -c '^PUT[^ ]* /cache/lockfiles/' "$MOCK_LOG"; }
+uses 7.0.0
+machine lock1; check "a lockfile that pnpm never checked, in a run that may not write: the full check" test "$rc" = 0; check "  done" checked lock1; check "  its note is not stored" test "$(puts)" = 0; [ "$rc" = 0 ] || echo "$out" | tail -40
+machine lock2 TT_CACHE_WRITE=1 "$KEY=$RW" SYSTEM_PULLREQUEST_ISFORK=True; check "  nor by a fork" test "$rc" = 0 -a "$(puts)" = 0
+machine lock3 TT_CACHE_WRITE=1 "$KEY=$RW"; check "trusted CI: the full check, and its note is stored" test "$rc" = 0 -a "$(note_puts)" -gt 0; check "  done" checked lock3
+# a new machine has one line: what pnpm noted when it installed the version of `packageManager`
+mkdir -p "$w/lock4.cache/pnpm"; sed 's/"hash":"[^"]*"/"hash":"00"/; s/"size":[0-9]*/"size":1/' "$w/lock3.cache/pnpm/lockfile-verified.jsonl" | tail -1 > "$w/lock4.cache/pnpm/lockfile-verified.jsonl"
+machine lock4; check "another machine: pnpm finds the note and does not check again" from_note lock4; check "  built, nothing stored" test "$rc" = 0 -a "$(puts)" = 0; [ "$rc" = 0 ] || echo "$out" | tail -40
+machine lock5 pnpm_config_minimum_release_age=5000000; check "stricter rules on that machine: the full check, which fails" test "$rc" != 0; check "  done" checked lock5
+change='/is-number@7.0.0/,/integrity/s/sha512-./sha512-X/' machine lock6; check "one letter of a checksum in the lockfile changed: the full check, which fails" test "$rc" != 0; check "  done" checked lock6
+uses 6.0.0; machine lock7 TT_CACHE_WRITE=1 "$KEY=$RW"; check "a new lockfile: the full check, and a note of its own" test "$rc" = 0 -a "$(note_puts)" -gt 0; check "  done" checked lock7
 # the other package managers, with a package in the root that has everything in its key: also what an install of Yarn leaves there
 local m n=20
 for m in npm yarn bun; do

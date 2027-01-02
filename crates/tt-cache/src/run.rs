@@ -19,14 +19,16 @@ use tokio::{
     task::JoinHandle,
     time::timeout,
 };
+use tokio_util::sync::CancellationToken;
 use tt_cache_generate::Generator;
 use tt_cache_model::{ObjectName, TurboHash, WritesFrom};
 use tt_cache_plan::{Decisions, Early, JavaScript, Manifest, PackageManager, can_be_edited};
 use tt_cache_run::{Folder, Turbo, Vars};
 use tt_cache_stage::{Checkout, Error};
-use tt_cache_storage::Storage;
+use tt_cache_storage::{Storage, StorageError, Writer};
 
 use crate::{
+    checked_lockfile::Note,
     env::Env,
     job::{Job, now},
     mise, remote, sccache,
@@ -52,6 +54,8 @@ const INVALID: u8 = 3;
 const SPARE_LIMIT: Duration = Duration::from_secs(8);
 /// For a plan of all tasks, when nothing else limits it.
 const PLAN_LIMIT: Duration = Duration::from_secs(120);
+/// For pnpm's note about the lockfile, which saves a few seconds at most.
+const NOTE_LIMIT: Duration = Duration::from_secs(3);
 
 type Fingerprints = JoinHandle<Result<Vec<String>, String>>;
 
@@ -96,6 +100,7 @@ pub async fn run(home: &Path, folder: &Folder, args: &[String]) -> u8 {
         service: Service::Off,
         has_sccache: false,
         has_some_packages: false,
+        checked_lockfile: None,
         early: None,
         fingerprints: None,
         decided: None,
@@ -151,6 +156,8 @@ struct Run<'a> {
     has_sccache: bool,
     /// Only the JavaScript packages that the tasks need are installed.
     has_some_packages: bool,
+    /// What pnpm noted about the lockfile, when the shared cache does not have it.
+    checked_lockfile: Option<(Note, String)>,
     /// Finds the versions of the tools while other things go on. Its result is what changed, for the user.
     fingerprints: Option<Fingerprints>,
     /// Asks the slowest tools, from the start of the run.
@@ -352,6 +359,7 @@ impl Run<'_> {
     async fn install_packages(&mut self, js: &JavaScript, packages: &Packages) -> Result<(), Failed> {
         self.has_some_packages = matches!(packages, Packages::Of(_));
         let start = Instant::now();
+        let missing_note = if js.manager == PackageManager::Pnpm { self.fetch_checked_lockfile().await? } else { None };
         let log = self.folder.state().join("js-install.log");
         let note = async |step: fn(&Checkout) -> Result<(), Error>| {
             if self.staging(move |checkout| step(checkout).map(|()| 0)).await != 0 {
@@ -387,6 +395,7 @@ impl Run<'_> {
             show(&log);
             return Err(Failed(1, format!("{} install failed", js.manager)));
         }
+        let checked_lockfile = missing_note.and_then(|note| note.read().map(|text| (note, text)));
         note(tt_cache_stage::after_install).await;
         self.plan(Decisions::after_install).await.map_err(|why| Failed(2, why))?;
         if is_npm {
@@ -396,7 +405,46 @@ impl Run<'_> {
         let _ = fs::remove_file(self.turbo.plan_file());
         let _ = fs::write(self.folder.state().join("js-install.sec"), format!("{:.2}", start.elapsed().as_secs_f64()));
         self.installing += start.elapsed();
+        self.checked_lockfile = checked_lockfile;
         Ok(())
+    }
+
+    /// In CI, gets pnpm's note that it checked this lockfile. Returns the note when the cache does not have it.
+    async fn fetch_checked_lockfile(&mut self) -> Result<Option<Note>, Failed> {
+        if self.local_only || can_be_edited(&self.vars) {
+            return Ok(None);
+        }
+        // these have the version of pnpm
+        self.fingerprints_are_ready().await?;
+        self.folder.mark("tt-cache: js install");
+        let versions = tt_cache_run::files(&self.folder.path().join("state/fp"), ".json");
+        let pnpm = versions.iter().find_map(|file| tt_cache_run::json(file)["tools"]["pnpm"].as_str().map(str::to_owned));
+        let env = self.env();
+        let salt = env.get("TT_CACHE_SALT").unwrap_or_default();
+        let Some(note) = pnpm.and_then(|pnpm| Note::missing(self.folder.checkout(), &env.caches(), &pnpm, salt)) else { return Ok(None) };
+        match with_storage(&env, async |storage, _, stop| note.fetch(&storage, &stop).await).await {
+            Some(Ok(false)) => return Ok(Some(note)),
+            Some(Ok(true)) => eprintln!("tt-cache: pnpm checked this lockfile in an earlier run"),
+            Some(Err(why)) => eprintln!("tt-cache: pnpm's note of an earlier check of the lockfile is not used: {why}"),
+            None => {}
+        }
+        Ok(None)
+    }
+
+    /// After [`Self::decide`]. Only trusted CI has a writer.
+    async fn save_checked_lockfile(&self) {
+        let Some((note, text)) = &self.checked_lockfile else { return };
+        if self.local_only || WritesFrom::parse(self.vars.get("TT_CACHE_WRITE")).is_none() {
+            return;
+        }
+        let saved = with_storage(&self.env(), async |storage, writer, stop| match writer {
+            Some(writer) => note.store(&storage, &writer, text, &stop).await.map(|_| ()),
+            None => Ok(()),
+        })
+        .await;
+        if let Some(Err(why)) = saved {
+            eprintln!("tt-cache: pnpm's note that it checked the lockfile was not uploaded: {why}");
+        }
     }
 
     /// After the installs, because an install script can leave files that no task may read or that make the checkout unclean.
@@ -595,9 +643,12 @@ impl Run<'_> {
         if !saves.is_empty() {
             eprintln!("tt-cache: waiting (<= {}s) for the background saves ...", env.number("TT_CACHE_BACKGROUND_SAVE_BUDGET", 30));
         }
-        for mut save in saves {
-            let _ = save.wait().await;
-        }
+        let saves = async {
+            for mut save in saves {
+                let _ = save.wait().await;
+            }
+        };
+        tokio::join!(saves, self.save_checked_lockfile());
         code
     }
 
@@ -652,6 +703,20 @@ impl Run<'_> {
             service::stop(&self.env().with("TT_CACHE_SIDECAR_LOG", self.folder.state().join("turbo-server-errors.log").display()));
         }
     }
+}
+
+/// For a small request. `None` without a shared cache, or when there was no answer in time.
+async fn with_storage<T>(
+    env: &Env,
+    work: impl AsyncFnOnce(Storage, Option<Writer>, CancellationToken) -> Result<T, StorageError>,
+) -> Option<Result<T, StorageError>> {
+    let job = Job::open(env)?;
+    let (storage, writer) = remote::open(env, &job).ok()?;
+    let done = timeout(NOTE_LIMIT, work(storage, writer.ok(), CancellationToken::new())).await.ok()?;
+    if done.as_ref().is_err_and(StorageError::is_outage) {
+        job.mark_storage_down();
+    }
+    Some(done)
 }
 
 /// Stops at the first one that is not there.

@@ -2,6 +2,30 @@
 
 One entry per decision, newest first. Each entry says what was decided, why, and what it changes. Superseded entries stay, marked as such.
 
+## 2027-01-02 · The benchmark times a normal build of every commit in short projects, and replays three commits
+
+Michael chose it. One normal build stood for all commits of a project. But a commit can make the tests of its project slower, and two builds of the same commit differ by a second or more:
+in a build of 20 s, that decides whether tt-cache looks faster or slower.
+
+- **Each commit has its own normal build** in the 11 projects that build in under a minute. They also have the ones that gain least. That takes about 16 minutes. The other nine would take about 80 minutes more.
+- **Three commits and not five**, to make up for it: a full run gets about half an hour shorter. They are the first three of the five, so they were not picked by their results, and the
+  seconds of each one still compare with older runs. The only commit that changed just documentation (Flask) is gone with the others.
+- **The means and the KPIs do not compare with older runs.** With the first three commits only, the run of `30e512c` has 15 projects of 20 that build faster, and not 17.
+
+## 2027-01-02 · pnpm checks a lockfile once in CI
+
+Since version 11, pnpm asks the registry about every package of the lockfile: how old it is, and whether its checksum and address are right. A full install does that while it downloads.
+An install of some packages, which a run in CI does, waits for it first. Every new machine paid that again. pnpm notes in its cache folder which lockfile passed, so CI now keeps that note.
+
+- **The check stays on.** To turn it off (`trustLockfile`) would save the same time, and would let a changed lockfile bring in a package that nobody checked.
+- **The name of the note has the exact lockfile**, `pnpm-workspace.yaml`, `.npmrc` and the version of pnpm. A changed lockfile finds no note, so all of it is checked. The note also
+  has pnpm's own checksum of the lockfile and the rules, and pnpm compares these again. So stricter rules in the environment also give a full check.
+- **Only trusted CI saves it**, after the checks that decide whether a run may write. It is less than 2 KB, and has no path or time of the machine.
+- **Tried with pnpm 11.7, 11.23, 12.4, 12.15, 12.29 and 12.31**: each takes the note for the same lockfile, and checks everything again after one letter of a checksum changed.
+  An older pnpm 11 keeps no note, so it checks everything, as before.
+- **A machine that has a note about the lockfile keeps its own**, and a developer's run does not use the shared one.
+- **A cache folder that is set elsewhere** than `XDG_CACHE_HOME`, with pnpm's `cacheDir`, gets no note. Then pnpm checks everything, as before.
+
 ## 2027-01-02 · Checksums in parallel, and one start of Turborepo less
 
 Michael asked for the cause of the slowest checksum, Tiptap's with 2.5 to 2.9 s on the VPS, and to do the checksums in parallel. On the machine where this was measured, Tiptap took 1.5 to 1.9 s,
