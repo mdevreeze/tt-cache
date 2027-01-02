@@ -702,6 +702,7 @@ out=$(install ci); check "the folder of CI: also the tool that has its path in i
 # 4. a computer without a library
 newjob m4; mv "$lib" "$lib.gone"; : > "$M/cargo.log"
 out=$(install bare); check "a missing library: mise builds the tool" bash -c 'grep -q "linked@1.0.0: this computer misses a library" <<<"$1"' _ "$out"; check "  and nothing is left of the cached one" test "$(compiled linked)" = 1; mv "$lib.gone" "$lib"
+[ "$(compiled linked)" = 1 ] || { cat "$M/cargo.log"; echo "$out" | tail -30; }   # failed once on macOS, and nothing said why
 # 5. storage that is down, wrong bytes, and a mise that fails
 newjob m5; : > "$M/cargo.log"; out=$(at http://127.0.0.1:9 install down); check "no storage: mise installs everything" test $? = 0 -a "$(compiled .)" = 4
 newjob m6; v=$(curl -s "http://127.0.0.1:$PORT/__stat" | tr -d '[]" ' | tr , '\n' | grep '^mise/'); echo junk > "$M/junk"; for v in $v; do plant "$v" "$M/junk" -H "$([ "$BACKEND" = s3 ] && echo x-amz || echo x-ms)-meta-sha256: $(printf '0%.0s' $(seq 64))"; done
