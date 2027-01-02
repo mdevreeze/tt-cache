@@ -29,9 +29,10 @@ struct Report<'a> {
     writes: bool,
 }
 
-pub fn check(decisions: &Decisions) -> Result<bool, String> {
+/// `list` is from [`list`].
+pub fn check(decisions: &Decisions, list: Option<Vec<String>>) -> Result<bool, String> {
     let manifest = Manifest::read(&decisions.folder)?;
-    let mut others = other_files(decisions, &manifest);
+    let mut others = list.map(|list| without_expected(decisions, &manifest, list));
     let installed = installed::unchanged(decisions, others.as_deref().unwrap_or_default());
     installed::write_inputs(decisions, &manifest, &installed)?;
     if let Some(files) = &mut others {
@@ -106,7 +107,11 @@ impl Patterns {
 
 /// The files that Git does not track, also ignored ones, apart from the expected. `None` when Git cannot tell.
 pub fn other_files(decisions: &Decisions, manifest: &Manifest) -> Option<Vec<String>> {
-    let expected = expected(decisions, manifest);
+    Some(without_expected(decisions, manifest, list(decisions)?))
+}
+
+/// The files that Git does not track, also ignored ones, without the packages and the files of tt-cache. `None` when Git cannot tell.
+pub fn list(decisions: &Decisions) -> Option<Vec<String>> {
     let not_ours = [".", ":(exclude).turboturbo", ":(exclude,glob)**/node_modules/**", ":(exclude,glob)**/.turbo/**"];
     let args = ["status", "--porcelain=v1", "-z", "--ignored=traditional", "--untracked-files=all", "--"];
     let list = decisions.git(&[&args[..], &not_ours].concat())?;
@@ -114,8 +119,12 @@ pub fn other_files(decisions: &Decisions, manifest: &Manifest) -> Option<Vec<Str
     let above = decisions.git(&["rev-parse", "--show-prefix"])?;
     let above = above.trim_end_matches('\n');
     let paths = list.split('\0').filter_map(|entry| entry.strip_prefix("?? ").or(entry.strip_prefix("!! ")));
-    let mut files: Vec<_> =
-        paths.map(|path| path.strip_prefix(above).unwrap_or(path)).filter(|path| !expected.matches(path)).map(str::to_owned).collect();
+    Some(paths.map(|path| path.strip_prefix(above).unwrap_or(path).to_owned()).collect())
+}
+
+fn without_expected(decisions: &Decisions, manifest: &Manifest, mut files: Vec<String>) -> Vec<String> {
+    let expected = expected(decisions, manifest);
+    files.retain(|path| !expected.matches(path));
     // a package manager takes half a second to say where its store is, and most checkouts have nothing left that can be in one
     if manifest.projects.values().any(|project| project.lang == "js")
         && let Some(js) = manifest.js.as_ref().filter(|js| files.iter().any(|path| can_be_in_store(js.manager, path)))
@@ -124,7 +133,7 @@ pub fn other_files(decisions: &Decisions, manifest: &Manifest) -> Option<Vec<Str
         files.retain(|path| !is_below(path, &store));
     }
     files.sort_unstable();
-    Some(files)
+    files
 }
 
 /// The folder of Git's hooks, when it is in the checkout: husky and others write it in every install. No build reads it.

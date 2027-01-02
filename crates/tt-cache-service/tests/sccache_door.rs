@@ -6,7 +6,7 @@ use reqwest::{Client, Method};
 use tempfile::TempDir;
 use tokio::net::TcpListener;
 use tt_cache_model::{Secret, WritesFrom};
-use tt_cache_service::{Settings, Shared, serve};
+use tt_cache_service::{Patience, Settings, Shared, serve};
 use tt_cache_storage::{CiRun, Credential, Sas, Storage, Writer};
 
 struct Door {
@@ -18,7 +18,15 @@ impl Door {
     async fn open(writer: Option<Writer>) -> Self {
         let spool = TempDir::new().unwrap();
         let (turbo_token, dotnet_token, sccache_token) = (Secret::new("turbo"), Secret::new("dotnet"), Secret::new("sccache"));
-        let settings = Settings { turbo_token, dotnet_token, sccache_token, writer, spool_dir: spool.path().to_owned(), max_upload: 1 << 20 };
+        let settings = Settings {
+            turbo_token,
+            dotnet_token,
+            sccache_token,
+            writer,
+            spool_dir: spool.path().to_owned(),
+            max_upload: 1 << 20,
+            patience: Patience::default(),
+        };
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let url = format!("http://{}/sccache", listener.local_addr().unwrap());
         tokio::spawn(serve(listener, Arc::new(Shared::new(settings, Storage::in_memory(), |_| {})), std::future::pending()));

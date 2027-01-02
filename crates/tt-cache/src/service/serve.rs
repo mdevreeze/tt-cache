@@ -17,10 +17,10 @@ use tokio::{
 };
 use tt_cache_model::Secret;
 use tt_cache_run::exists;
-use tt_cache_service::{Event, Settings, Shared};
+use tt_cache_service::{Event, Patience, Settings, Shared};
 use tt_cache_storage::{Limits, Storage};
 
-use super::{READY, SAY, process::Service, sizes::TimeLimits};
+use super::{READY, SAY, process::Service};
 use crate::{
     access::{Access, decide},
     env::Env,
@@ -29,6 +29,8 @@ use crate::{
 
 /// Turborepo stores its artifacts under this team, which is the folder in the storage.
 const TEAM: &str = "turbo";
+/// The storage can take this long to confirm an upload.
+const UPLOAD_ANSWER: Duration = Duration::from_secs(12);
 
 pub async fn serve() {
     let mut settings = String::new();
@@ -81,13 +83,15 @@ async fn prepare(env: &Env) -> Result<Ready, String> {
     // what a writer uploads was compiled in this run, never in an earlier and perhaps dirty build on this computer
     let entries = spool.path().join("dotnet");
     fs::create_dir(&entries).map_err(|e| format!("no folder for .NET entries: {}", e.kind()))?;
+    let (patience, max_upload) = (patience(env), env.number("TT_CACHE_REMOTE_BODY_LIMIT", 2 << 30));
     let settings = Settings {
         turbo_token: Secret::new(turbo_token.clone()),
         dotnet_token: Secret::new(dotnet_token),
         sccache_token: Secret::new(sccache_token.clone()),
         writer,
         spool_dir: spool.path().to_owned(),
-        max_upload: env.number("TT_CACHE_REMOTE_BODY_LIMIT", 2 << 30),
+        max_upload,
+        patience,
     };
     let log = Log::create(&Service::of(std::process::id()).log(&job)).map_err(|e| format!("no log: {}", e.kind()))?;
     let shared = Arc::new(Shared::new(settings, storage, move |event| {
@@ -98,15 +102,17 @@ async fn prepare(env: &Env) -> Result<Ready, String> {
     }));
 
     let (cache, may) = if writer.is_some() { ("remote:rw,local:rw", "read-write") } else { ("remote:r,local:rw", "read-only") };
-    let limits = TimeLimits::new(env);
+    // Turborepo has one time limit for all downloads of a run and one for all uploads, so they fit the largest. This service gives up earlier
+    let download = env.number("TT_CACHE_REMOTE_CACHE_TIMEOUT", patience.most.as_secs() + 5);
+    let upload = env.number("TT_CACHE_REMOTE_CACHE_UPLOAD_TIMEOUT", (UPLOAD_ANSWER + patience.for_bytes(max_upload)).as_secs());
     println!("{SAY}up on 127.0.0.1:{port} ({may})");
     let ready = |name: &str, value: &dyn std::fmt::Display| println!("{READY}{name}={value}");
     ready("TURBO_API", &format_args!("http://127.0.0.1:{port}"));
     ready("TURBO_TOKEN", &turbo_token);
     ready("TURBO_TEAM", &TEAM);
     ready("TURBO_CACHE", &cache);
-    ready("TURBO_REMOTE_CACHE_TIMEOUT", &limits.download(0));
-    ready("TURBO_REMOTE_CACHE_UPLOAD_TIMEOUT", &limits.upload(0));
+    ready("TURBO_REMOTE_CACHE_TIMEOUT", &download);
+    ready("TURBO_REMOTE_CACHE_UPLOAD_TIMEOUT", &upload);
     ready("TT_CACHE_DNCACHE_REMOTE", &format_args!("http://127.0.0.1:{port}/dotnet"));
     ready("TT_CACHE_DNCACHE_TOKEN_FILE", &dotnet_token_file.display());
     ready("TT_CACHE_SCCACHE_REMOTE", &format_args!("http://127.0.0.1:{port}/sccache"));
@@ -117,6 +123,11 @@ async fn prepare(env: &Env) -> Result<Ready, String> {
         ready("TT_CACHE_DNCACHE_WRITER", &1);
     }
     Ok(Ready { listener, shared, _spool: spool })
+}
+
+fn patience(env: &Env) -> Patience {
+    let most = Duration::from_secs(env.number("TT_CACHE_REMOTE_MAX_TIMEOUT", 600));
+    Patience { bytes_per_second: env.number("TT_CACHE_REMOTE_MIN_BPS", 4 << 20), most, ..Patience::default() }
 }
 
 impl Ready {
@@ -199,6 +210,7 @@ impl Log {
     fn write(&self, event: &Event) {
         let line = match event {
             Event::Failed { name, error } => format!("{name}: {error}"),
+            Event::TooSlow { name } => format!("{name}: too slow; the task runs instead"),
             Event::Corrupt { name } => format!("{name}: damaged in the storage or cut on the way; the task runs instead"),
             Event::StorageDown => "the storage is down: this run goes on with the local cache only".to_owned(),
         };
