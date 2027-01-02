@@ -23,11 +23,9 @@ mod store;
 mod summary;
 
 use std::{
-    fs,
     os::unix::process::CommandExt,
     path::{Path, PathBuf},
     process::{Command, ExitCode},
-    time::Duration,
 };
 
 use tt_cache_generate::Generator;
@@ -147,8 +145,7 @@ async fn main() -> ExitCode {
             // the tests ask what a run would decide, without one
             return with_checkout(async |_, folder| {
                 let decisions = Decisions::of(folder.checkout(), Vars::inherited());
-                decisions.find_uncached()?;
-                Ok(if decisions.may_write()? { 0 } else { NOT_A_WRITER })
+                Ok(if decisions.decide()? { 0 } else { NOT_A_WRITER })
             })
             .await;
         }
@@ -177,13 +174,6 @@ async fn main() -> ExitCode {
         ["service", "stop"] => println!("tt-cache service: {}", service::stop(&Env::read())),
         ["service", "env"] if service::storage_is_down(&Env::read()) => println!("export TURBO_CACHE=local:rw"),
         ["service", "env"] => {}
-        ["service", "sizes", file] => {
-            let (env, Ok(list)) = (Env::read(), fs::read_to_string(file)) else { return ExitCode::SUCCESS };
-            let hashes: Vec<_> = list.lines().map(str::to_owned).collect();
-            let sizes = service::sizes(&env, &hashes, Duration::from_secs(env.number("TT_CACHE_SIZE_BUDGET", 5))).await;
-            eprintln!("tt-cache service: {}", sizes.said);
-            shell::print(&sizes.changes);
-        }
         ["store", action, ..] if store::run(action, &args[2..]).await => {}
         ["dotnet", "guard", tracked, top, writes] => return compile_cache::check(tracked.as_ref(), top.as_ref(), writes.as_ref()),
         ["dotnet", "prepare" | "save-local" | "counts" | "bundle-task" | "build-library" | "check-library", ..] => {

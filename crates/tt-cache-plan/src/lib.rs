@@ -92,6 +92,11 @@ impl Decisions {
         spare::is_possible(self)
     }
 
+    /// Why a run needs the install whatever the cache has, when that is known without a plan.
+    pub fn always_installs(&self) -> Option<String> {
+        spare::why_always(self, "")
+    }
+
     /// Which hashes the cache must have to install nothing. `Err` says why the install is needed anyway. `plan` is the report of Turborepo's dry run.
     pub fn hashes_that_spare_install(&self, plan: &Path) -> Result<Vec<String>, String> {
         spare::hashes(self, plan)
@@ -116,8 +121,18 @@ impl Decisions {
     }
 
     /// Whether this run may write: not when the checkout has files that Git does not know.
-    pub fn may_write(&self) -> Result<bool, String> {
-        clean::check(self)
+    #[cfg(test)]
+    fn may_write(&self) -> Result<bool, String> {
+        clean::check(self, clean::list(self))
+    }
+
+    /// [`Self::find_uncached`] and then [`Self::may_write`], with the slow part of both at the same time.
+    pub fn decide(&self) -> Result<bool, String> {
+        let list = std::thread::scope(|scope| {
+            let list = scope.spawn(|| clean::list(self));
+            self.find_uncached().map(|()| list.join().unwrap_or_default())
+        })?;
+        clean::check(self, list)
     }
 
     /// Whether a task made outputs that may not be stored, and nobody knew that before.

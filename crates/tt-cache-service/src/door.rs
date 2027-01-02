@@ -12,8 +12,9 @@ use axum::{
     middleware::Next,
     response::{IntoResponse, Response},
 };
+use tokio::time::Instant;
 use tt_cache_model::{ObjectName, Secret};
-use tt_cache_storage::StorageError;
+use tt_cache_storage::{Found, StorageError};
 
 use crate::{
     Shared,
@@ -29,13 +30,15 @@ pub(crate) async fn authorized(State(token): State<Secret>, request: Request, ne
 
 pub(crate) async fn download(shared: Arc<Shared>, name: ObjectName) -> Response {
     match shared.get(&name).await {
-        Ok(Some(found)) => {
-            let size = found.stored.size;
-            object(size, Body::from_stream(checked(shared, name, found)))
-        }
+        Ok(Some(found)) => passed_on(shared, name, found, None),
         Ok(None) => missing(),
         Err(_) => failed(),
     }
+}
+
+/// `limited` has the time when the request came, for a download with a time limit.
+pub(crate) fn passed_on(shared: Arc<Shared>, name: ObjectName, found: Found, limited: Option<Instant>) -> Response {
+    object(found.stored.size, Body::from_stream(checked(shared, name, found, limited)))
 }
 
 /// OK only when the storage has all of it.

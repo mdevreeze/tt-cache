@@ -11,6 +11,7 @@ use axum::{
     response::{IntoResponse, Response},
     routing::{get, post},
 };
+use tokio::time::Instant;
 use tt_cache_model::{ObjectName, TurboHash};
 
 use crate::{
@@ -30,18 +31,31 @@ pub(crate) fn door(shared: Arc<Shared>) -> Router {
 }
 
 async fn download(State(shared): State<Arc<Shared>>, Path(hash): Path<String>) -> Response {
-    match TurboHash::parse(&hash) {
-        Ok(hash) => door::download(shared, ObjectName::turbo(&hash)).await,
-        Err(_) => missing(),
+    let (Ok(hash), started) = (TurboHash::parse(&hash), Instant::now()) else { return missing() };
+    let name = ObjectName::turbo(&hash);
+    match shared.settings.patience.for_answer(shared.get(&name)).await {
+        Some(Ok(Some(found))) => door::passed_on(shared, name, found, Some(started)),
+        Some(Ok(None)) => missing(),
+        Some(Err(_)) => failed(),
+        // Turborepo handles a miss quickly and an error slowly
+        None => {
+            shared.gave_up(&name);
+            missing()
+        }
     }
 }
 
 async fn exists(State(shared): State<Arc<Shared>>, Path(hash): Path<String>) -> Response {
     let Ok(hash) = TurboHash::parse(&hash) else { return StatusCode::NOT_FOUND.into_response() };
-    match shared.exists(&ObjectName::turbo(&hash)).await {
-        Ok(Some(size)) => object(size, Body::empty()),
-        Ok(None) => StatusCode::NOT_FOUND.into_response(),
-        Err(_) => failed(),
+    let name = ObjectName::turbo(&hash);
+    match shared.settings.patience.for_answer(shared.exists(&name)).await {
+        Some(Ok(Some(size))) => object(size, Body::empty()),
+        Some(Ok(None)) => StatusCode::NOT_FOUND.into_response(),
+        Some(Err(_)) => failed(),
+        None => {
+            shared.gave_up(&name);
+            StatusCode::NOT_FOUND.into_response()
+        }
     }
 }
 

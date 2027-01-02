@@ -41,6 +41,9 @@ pub struct Code {
 
 /// What takes files of the project without a name for them, in one language.
 struct Patterns {
+    /// Code without one of these words does not match `any_file`. Looking for plain text first is many times as fast, above all in a file with other
+    /// letters than those of English.
+    words: &'static [&'static str],
     /// The whole folder of the project.
     any_file: Regex,
     /// The readme, as the package has it in its metadata.
@@ -52,20 +55,20 @@ impl Patterns {
         static RUST: LazyLock<Patterns> = LazyLock::new(|| {
             let takes = r"(?:\bfolder\s*=|\binclude_dir!\s*\(|\bread_dir\s*\(|\bwalk\w*::new\s*\()";
             let whole = r#"(?:"(?:\./?|\$cargo_manifest_dir/?)"|env!\s*\(\s*"cargo_manifest_dir"\s*\)\s*\))"#;
-            Patterns::new(&format!(r"{takes}\s*&?{whole}"), "cargo_pkg_readme")
+            Patterns::new(&["folder", "include_dir!", "read_dir", "walk"], &format!(r"{takes}\s*&?{whole}"), "cargo_pkg_readme")
         });
         static PYTHON: LazyLock<Patterns> = LazyLock::new(|| {
             let os = r#"\bos\.(?:walk|listdir|scandir)\(\s*(?:["']\./?["']|os\.getcwd\(\))?\s*\)"#;
             let here = r#"\bpath(?:\(\s*(?:["']\.?["'])?\s*\)|\.cwd\(\))\.(?:rglob|glob|iterdir|walk)\("#;
             let file = r"\b__file__\b.*\b(?:rglob|glob|iterdir|walk|listdir|scandir)\(";
-            Patterns::new(&[os, here, file].join("|"), r#"\bmetadata\(\s*["'_a-z]"#)
+            Patterns::new(&["os.", "path", "__file__"], &[os, here, file].join("|"), r#"\bmetadata\(\s*["'_a-z]"#)
         });
         static JAVASCRIPT: LazyLock<Patterns> = LazyLock::new(|| {
             let list = r#"\breaddir(?:sync)?\(\s*(?:["'`]\./?["'`]|process\.cwd\(\)|__dirname\b|import\.meta\.dirname\b)\s*[,)]"#;
-            Patterns::new(&format!(r#"{list}|["'`](?:\./)?\*\*/\*(?:\.\*)?["'`]"#), NEVER)
+            Patterns::new(&["readdir", "**/"], &format!(r#"{list}|["'`](?:\./)?\*\*/\*(?:\.\*)?["'`]"#), NEVER)
         });
         static DOTNET: LazyLock<Patterns> =
-            LazyLock::new(|| Patterns::new(r#"\binclude\s*=\s*"(?:\$\(msbuild\w+\)[\\/]?)?\*\*?(?:[\\/]\*)?(?:\.\*)?[;"]"#, NEVER));
+            LazyLock::new(|| Patterns::new(&["include"], r#"\binclude\s*=\s*"(?:\$\(msbuild\w+\)[\\/]?)?\*\*?(?:[\\/]\*)?(?:\.\*)?[;"]"#, NEVER));
         match lang {
             "rust" => &RUST,
             "py" => &PYTHON,
@@ -74,9 +77,13 @@ impl Patterns {
         }
     }
 
-    fn new(any_file: &str, any_readme: &str) -> Self {
+    fn new(words: &'static [&'static str], any_file: &str, any_readme: &str) -> Self {
         let regex = |text| Regex::new(text).expect("a constant");
-        Self { any_file: regex(any_file), any_readme: regex(any_readme) }
+        Self { words, any_file: regex(any_file), any_readme: regex(any_readme) }
+    }
+
+    fn takes_any_file(&self, text: &str) -> bool {
+        self.words.iter().any(|word| text.contains(word)) && self.any_file.is_match(text)
     }
 }
 
@@ -106,9 +113,17 @@ impl Code {
         has_site: bool,
     ) -> Self {
         let patterns = Patterns::of(lang);
-        let takes_everything = has_site || texts.values().any(|text| patterns.any_file.is_match(text));
-        let takes_readme = texts.values().any(|text| patterns.any_readme.is_match(text));
-        let takes_endings = ENDS.into_iter().filter(|end| texts.values().any(|text| has_ending(text, end))).collect();
+        // most of the time goes here, and one project can have most of the code
+        let all: Vec<_> = texts.values().collect();
+        let look = |text: &&String| {
+            let endings = ENDS.map(|end| has_ending(text, end));
+            Ok::<_, std::convert::Infallible>((patterns.takes_any_file(text), patterns.any_readme.is_match(text), endings))
+        };
+        let Ok(found) = parallel::each(&all, look);
+        let takes_everything = has_site || found.iter().any(|(any_file, ..)| *any_file);
+        let takes_readme = found.iter().any(|(_, any_readme, _)| *any_readme);
+        let takes_endings =
+            ENDS.into_iter().enumerate().filter(|(at, _)| found.iter().any(|(.., endings)| endings[*at])).map(|(_, end)| end).collect();
         Self { lang: lang.to_owned(), texts, links, manifests, takes_everything, takes_readme, takes_endings }
     }
 
@@ -249,7 +264,9 @@ fn package(text: &str) -> Option<String> {
 fn has_ending(text: &str, end: &str) -> bool {
     static MARKDOWN: LazyLock<Regex> = LazyLock::new(|| ending("md"));
     static RESTRUCTURED: LazyLock<Regex> = LazyLock::new(|| ending("rst"));
-    if end == "md" { &MARKDOWN } else { &RESTRUCTURED }.is_match(text)
+    // plain text first, as in `Patterns`
+    let can_match = text.match_indices(end).any(|(at, _)| text[..at].ends_with(['.', '"', '\'', '`']));
+    can_match && if end == "md" { &MARKDOWN } else { &RESTRUCTURED }.is_match(text)
 }
 
 fn ending(end: &str) -> Regex {

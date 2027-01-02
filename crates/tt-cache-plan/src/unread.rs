@@ -11,7 +11,7 @@ use std::{
     fs,
 };
 
-use tt_cache_stage::{Glob, hash, policy::Policy};
+use tt_cache_stage::{Glob, hash, parallel, policy::Policy};
 
 use crate::{
     Decisions,
@@ -58,32 +58,40 @@ pub fn state(lang: &str, task: &str) -> &'static str {
 /// Writes the state of every project.
 pub fn find(decisions: &Decisions, manifest: &Manifest) -> Result<(), String> {
     let folder = decisions.folder.path().join("state");
-    let (mut names, mut codes) = (BTreeSet::new(), BTreeMap::new());
     let has_inputs = manifest.projects.values().any(|project| !project.inputs.is_empty());
     let known = if has_inputs { decisions.known_files() } else { BTreeSet::new() };
-    for (name, project) in &manifest.projects {
-        let (candidates, declared) = (candidates(decisions, project), declared(decisions, &known, project));
-        let mut write = |task: &str, code: &[&Code]| {
+    let projects: Vec<_> = manifest.projects.iter().collect();
+    let candidates = parallel::each(&projects, |(_, project)| Ok::<_, String>(candidates(decisions, project)))?;
+
+    // what a project uses runs in its tasks too
+    let parts = |name: &String, project: &Project| -> Vec<String> {
+        [name].into_iter().chain(&project.closure).filter(|name| manifest.projects.contains_key(*name)).cloned().collect()
+    };
+    let with_candidates = projects.iter().zip(&candidates).filter(|(_, candidates)| !candidates.is_empty());
+    let needed: BTreeSet<_> = with_candidates.flat_map(|((name, project), _)| parts(name, project)).collect();
+    let needed: Vec<_> = needed.into_iter().collect();
+    let codes = parallel::each(&needed, |name| Ok::<_, String>((name.clone(), Code::of(decisions.root(), &manifest.projects[name]))))?;
+    let codes: BTreeMap<_, _> = codes.into_iter().collect();
+
+    let projects: Vec<_> = projects.into_iter().zip(candidates).collect();
+    let names = parallel::each(&projects, |((name, project), candidates)| {
+        let declared = declared(decisions, &known, project);
+        let write = |task: &str, code: &[&Code]| {
             let file = state(&project.lang, task).replace('*', name);
-            names.insert(file.trim_start_matches("named/").to_owned());
-            let mut files = named(decisions, &candidates, code);
+            let mut files = named(decisions, candidates, code);
             files.extend(declared.clone());
-            write_json(folder.join(file), &files)
+            write_json(folder.join(&file), &files)?;
+            Ok::<_, String>(file.trim_start_matches("named/").to_owned())
         };
-        // what a project uses runs in its tasks too
-        let all = [name].into_iter().chain(&project.closure).filter(|_| !candidates.is_empty());
-        let all: Vec<_> = all.filter_map(|name| Some((name, manifest.projects.get(name)?))).collect();
-        for (name, project) in &all {
-            codes.entry((*name).clone()).or_insert_with(|| Code::of(decisions.root(), project));
-        }
-        let code: Vec<_> = all.iter().map(|(name, _)| &codes[*name]).collect();
-        write("test", &code)?;
+        let code: Vec<_> = if candidates.is_empty() { Vec::new() } else { parts(name, project).iter().map(|name| &codes[name]).collect() };
+        let mut names = vec![write("test", &code)?];
         if project.lang == "rust" {
             let code: Vec<_> = code.into_iter().map(Code::of_build).collect();
-            write("build", &code.iter().collect::<Vec<_>>())?;
+            names.push(write("build", &code.iter().collect::<Vec<_>>())?);
         }
-    }
-    keep_only(&folder.join("named"), &names)
+        Ok::<_, String>(names)
+    })?;
+    keep_only(&folder.join("named"), &names.into_iter().flatten().collect())
 }
 
 /// The files that the generator left out and that the code can read, with their checksums.

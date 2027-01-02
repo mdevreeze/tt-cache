@@ -152,11 +152,10 @@ $service service stop
   (`$RUNNER_TEMP/tt-cache`, else `$TMPDIR/tt-cache-$UID`; expires after 600 s); all later cache calls in the job skip the remote at once
   (measured: first failing call 5.1 s, second **0.02 s**; a stalled download aborted after 4 s with `TT_CACHE_SPEED_TIME=4`).
 - The cache service: connect timeout 5 s, 10 s without a byte ends a transfer, and one probe (at most 5 s, `TT_CACHE_PROBE_TIME`) before it starts.
-- turbo has no breaker of its own, and ONE request timeout per run that covers a whole download. tt-cache sizes it: `tt-cache run` asks the
-  service for the sizes of the planned artifacts (`service sizes`, one deadline for all) and sets 3 s + largest planned hit / 4 MiB/s (cap 600; only lookups or small
-  hits => 3 s); uploads (writer only) 15 s + max(largest hit, 1 GiB hint) / 4 MiB/s. Fixed overrides: `TT_CACHE_REMOTE_CACHE_TIMEOUT`,
-  `TT_CACHE_REMOTE_CACHE_UPLOAD_TIMEOUT`. Slower transfers fail and the task builds (fail-soft). Lower than ~2 s turns
-  hits of large artifacts into misses (40 MB artifact: 1 s => miss, 2 s => hit in 2.1 s on this link).
+- turbo has no breaker of its own, and ONE request timeout per run that covers a whole download. So that one is long (605 s), and the service gives up earlier,
+  because it knows the sizes: 3 s for an answer, and for a download 3 s + the largest artifact so far / 4 MiB/s (`TT_CACHE_REMOTE_MIN_BPS`; at most 600 s,
+  `TT_CACHE_REMOTE_MAX_TIMEOUT`). Then the task builds (fail-soft). Uploads (writer only) have 15 s + the largest upload that is accepted / 4 MiB/s. Fixed limits
+  for turbo: `TT_CACHE_REMOTE_CACHE_TIMEOUT`, `TT_CACHE_REMOTE_CACHE_UPLOAD_TIMEOUT`.
 - After two failures in a row, of requests or of the probe it sends every 3 s (`TT_CACHE_WATCHDOG_INTERVAL`; `TT_CACHE_TURBO_WATCHDOG=0` turns the
   probe off), the service opens the breaker and stops asking the storage. It keeps running and answers every lookup with a miss at once, so turbo
   builds and goes on with its local cache. Later starts in the job start nothing.

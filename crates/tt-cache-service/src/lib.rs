@@ -6,6 +6,7 @@
 mod checked;
 mod door;
 mod dotnet;
+mod patience;
 mod sccache;
 mod shared;
 mod spool;
@@ -15,6 +16,7 @@ use std::{future::Future, io, sync::Arc};
 
 use tokio::net::TcpListener;
 
+pub use patience::Patience;
 pub use shared::{Counts, Event, Settings, Shared};
 
 /// Serves every door on `listener` until `stop` completes. Requests that are under way are finished first.

@@ -9,7 +9,7 @@ use reqwest::{Client, Method, StatusCode};
 use tempfile::TempDir;
 use tokio::{net::TcpListener, sync::oneshot, task::JoinHandle};
 use tt_cache_model::{Digest, ObjectName, Secret, TurboHash, WritesFrom};
-use tt_cache_service::{Counts, Event, Settings, Shared, serve};
+use tt_cache_service::{Counts, Event, Patience, Settings, Shared, serve};
 use tt_cache_storage::{CiRun, Credential, Limits, Sas, Storage, Stored, Target, Writer};
 
 const TOKEN: &str = "run-token";
@@ -33,7 +33,15 @@ impl Service {
     async fn start(storage: Storage, writer: Option<Writer>) -> Self {
         let (events, spool) = (Arc::new(Mutex::new(Vec::new())), TempDir::new().unwrap());
         let (turbo_token, dotnet_token, sccache_token) = (Secret::new(TOKEN), Secret::new("dotnet"), Secret::new("sccache"));
-        let settings = Settings { turbo_token, dotnet_token, sccache_token, writer, spool_dir: spool.path().to_owned(), max_upload: 1 << 20 };
+        let settings = Settings {
+            turbo_token,
+            dotnet_token,
+            sccache_token,
+            writer,
+            spool_dir: spool.path().to_owned(),
+            max_upload: 1 << 20,
+            patience: Patience::default(),
+        };
         let log = events.clone();
         let shared = Arc::new(Shared::new(settings, storage, move |event| log.lock().unwrap().push(event)));
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();

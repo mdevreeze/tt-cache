@@ -16,6 +16,20 @@ An install of some packages, which a run in CI does, waits for it first. Every n
 - **A machine that has a note about the lockfile keeps its own**, and a developer's run does not use the shared one.
 - **A cache folder that is set elsewhere** than `XDG_CACHE_HOME`, with pnpm's `cacheDir`, gets no note. Then pnpm checks everything, as before.
 
+## 2027-01-02 · Checksums in parallel, and one start of Turborepo less
+
+Michael asked for the cause of the slowest checksum, Tiptap's with 2.5 to 2.9 s on the VPS, and to do the checksums in parallel. On the machine where this was measured, Tiptap took 1.5 to 1.9 s,
+and now 0.6 to 0.8 s.
+
+- **The search for names of documentation in the code runs side by side** for the projects and for the files of one project. It took 0.4 s in Tiptap, one project after the other. It also
+  looks for plain text before it uses a regular expression, which is slow in files with many letters that are not English.
+- **The list of files that Git does not track is made at the same time.**
+- **No decision before an install that is needed anyway.** Tiptap has an install script, `prepare`, so every run installs, and the decision counts only after that.
+- **Turborepo no longer makes a plan to find the largest artifact.** Its one time limit for all downloads followed from that. Now that limit is long, and the cache service, which knows
+  the size of what it passes on, gives up on slow downloads: after 3 s without an answer, or 3 s and the time that the largest artifact so far takes at 4 MiB/s. This saves every
+  run without a plan one start of Turborepo, in all languages. `tt-cache service sizes`, `TT_CACHE_SIZE_BUDGET` and `TT_CACHE_REMOTE_UPLOAD_SIZE_HINT` are gone.
+- **What is left** in Tiptap is two starts of Turborepo: one to see which packages the install needs, and one to run the tasks.
+
 ## 2027-01-01 · Faster checksums, from JavaScript on
 
 Michael asked for it, because every run pays that time. TanStack Query was the slowest. In a test workspace of that size, with 156 projects, the checksums took 2.4 s, and now 1.0 s. A

@@ -1,11 +1,10 @@
 //! The cache service as a process of its own, which outlives the command that starts it.
 //!
-//! `start` has the settings for the tools. [`storage_is_down`] says, before each Turborepo run, whether the storage went down since. `sizes`
-//! fits Turborepo's time limits to what this run will download. `stop` ends the service.
+//! `start` has the settings for the tools. [`storage_is_down`] says, before each Turborepo run, whether the storage went down since.
+//! `stop` ends the service.
 
 mod process;
 mod serve;
-mod sizes;
 
 use std::{
     io::Write,
@@ -15,7 +14,6 @@ use std::{
 };
 
 pub use serve::serve;
-pub use sizes::sizes;
 use tt_cache_run::Change;
 
 use crate::{env::Env, job::Job};
