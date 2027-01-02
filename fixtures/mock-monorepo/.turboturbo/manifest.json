@@ -1,4 +1,16 @@
 {
+  "examined": {
+    "dotnet/App/App.csproj": {
+      "answers": "{\"frameworks\":[{\"evaluation\":{\"Items\":{\"ProjectReference\":[{\"FullPath\":\"{checkout}/dotnet/Lib/Lib.csproj\"}]},\"Properties\":{\"AssemblyName\":\"App\",\"IntermediateOutputPath\":\"obj/Release/net9.0/\",\"MSBuildProjectName\":\"App\",\"OutDir\":\"bin/Release/net9.0/\",\"RestorePackagesWithLockFile\":\"true\",\"TargetFramework\":\"net9.0\"}},\"imports\":[\"{checkout}/dotnet/App/App.csproj\",\"{checkout}/dotnet/Directory.Build.props\"],\"is_redirected\":true,\"name\":null}],\"values\":null}",
+      "key": "66a077f9b4536a33",
+      "watched": {}
+    },
+    "dotnet/Lib/Lib.csproj": {
+      "answers": "{\"frameworks\":[{\"evaluation\":{\"Items\":{},\"Properties\":{\"AssemblyName\":\"Lib\",\"IntermediateOutputPath\":\"obj/Release/net9.0/\",\"MSBuildProjectName\":\"Lib\",\"OutDir\":\"bin/Release/net9.0/\",\"RestorePackagesWithLockFile\":\"true\",\"TargetFramework\":\"net9.0\"}},\"imports\":[\"{checkout}/dotnet/Directory.Build.props\",\"{checkout}/dotnet/Lib/Lib.csproj\"],\"is_redirected\":true,\"name\":null}],\"values\":null}",
+      "key": "8eaf5e2e95b0716b",
+      "watched": {}
+    }
+  },
   "graph": {
     "apps/web/package.json": "b9193d7b20672799",
     "apps/web/tsconfig.json": "d81cab42c44416cf",
@@ -348,6 +360,6 @@
       ]
     }
   },
-  "ttVersion": "d499b40e997c4438",
+  "ttVersion": "4e8031031b386ea5",
   "turbo": "2.11.13"
 }

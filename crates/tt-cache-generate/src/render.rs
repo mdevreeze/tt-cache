@@ -160,7 +160,9 @@ fn modes(project: &Project) -> Value {
 }
 
 fn restores(project: &Project) -> Value {
-    let restore = |one: &Restore| if one.globs.is_empty() { json!([one.slug, one.task]) } else { json!([one.slug, one.task, one.globs]) };
+    let restore = |one: &Restore| {
+        if one.globs.is_empty() { json!([one.slug, one.task]) } else { json!([one.slug, one.task, one.globs]) }
+    };
     of_tasks(project, |task| task.restores.iter().map(restore).collect())
 }
 
@@ -220,6 +222,7 @@ fn manifest(repository: &Repository, projects: &[Project], packages: &Packages, 
         "langs": projects.iter().map(|project| project.lang.id()).collect::<BTreeSet<_>>(),
         "watched": watched,
         "graph": changes::sources(repository, &watched),
+        "examined": findings.examined,
         "notes": once(&findings.notes),
         "suggestions": once(&findings.suggestions),
         "warnings": once(&findings.warnings),

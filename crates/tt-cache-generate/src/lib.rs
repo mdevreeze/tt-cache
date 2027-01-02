@@ -29,6 +29,8 @@ use repository::{Findings, Repository};
 const MANIFEST: &str = "manifest.json";
 /// The states of the sources for which somebody found the generated files right.
 const VERIFIED: &str = "graph-verified.json";
+/// What MSBuild said when the generated files stayed as they were. The manifest has the older answers.
+const EXAMINED: &str = "graph-examined.json";
 
 /// Another version can read the same sources in another way, so its files do not count.
 fn version() -> String {
@@ -103,17 +105,34 @@ impl Generator<'_> {
         Ok(())
     }
 
+    /// Asks the tools about everything, whatever earlier runs found out.
     async fn files(&self) -> Result<Files, String> {
-        self.generate().await.map_err(|why| format!("refusing to generate:\n  {why}"))
+        self.generate(dotnet::Known::default()).await.map_err(|why| format!("refusing to generate:\n  {why}"))
     }
 
     /// Returns how many files changed, and what was there before.
     fn replace(&self, files: &Files) -> Result<(usize, Generated), String> {
         let old = Generated::read(self.folder, files);
         old.mention_others();
-        let written = old.replace(self.folder, files)?;
-        tt_cache_plan::files::remove(&self.folder.state().join(VERIFIED))?;
+        let mut kept = files.clone();
+        let manifest = old.same_manifest(files).map(str::to_owned);
+        kept.extend(manifest.map(|manifest| (MANIFEST.to_owned(), manifest)));
+        let written = old.replace(self.folder, &kept)?;
+        for name in [VERIFIED, EXAMINED] {
+            tt_cache_plan::files::remove(&self.folder.state().join(name))?;
+        }
+        if kept[MANIFEST] != files[MANIFEST] {
+            self.keep_answers(files)?;
+        }
         Ok((written, old))
+    }
+
+    /// For the next run on this machine.
+    fn keep_answers(&self, files: &Files) -> Result<(), String> {
+        tt_cache_plan::files::write_json(
+            self.folder.state().join(EXAMINED),
+            &json!({ "ttVersion": version(), "examined": manifest(files)["examined"] }),
+        )
     }
 
     /// Whether the files are what [`Self::write`] would make. It says what differs.
@@ -163,7 +182,9 @@ impl Generator<'_> {
             return Ok(());
         }
         eprintln!("tt-cache: graph inputs changed since `tt-cache gen` ({}); re-deriving to compare ...", changed(&manifest["graph"], &sources));
-        let files = self.generate().await.map_err(|why| format!("refusing to generate:\n  {why}"))?;
+        let examined = self.folder.state().join(EXAMINED);
+        let known = dotnet::Known::read([read_json(&examined), json!({ "ttVersion": by, "examined": manifest["examined"] })], &version);
+        let files = self.generate(known).await.map_err(|why| format!("refusing to generate:\n  {why}"))?;
         let old = Generated::read(self.folder, &files);
         old.mention_others();
         let differences = old.differences(&files);
@@ -171,14 +192,16 @@ impl Generator<'_> {
             let why = format!("generated files are STALE for the current sources:\n{}", differences.join("\n"));
             return Err(Problem { why, files: Some(files) });
         }
+        self.keep_answers(&files)?;
         seen.push(checksum);
         tt_cache_plan::files::write_json(verified, &&seen[seen.len().saturating_sub(20)..])?;
         eprintln!("tt-cache: graph re-verified: generated files still match the sources");
         Ok(())
     }
 
-    async fn generate(&self) -> Result<Files, String> {
-        let repository = Repository::open(self.home, self.folder.checkout(), self.vars)?;
+    async fn generate(&self, examined: dotnet::Known) -> Result<Files, String> {
+        let mut repository = Repository::open(self.home, self.folder.checkout(), self.vars)?;
+        repository.examined = examined;
         let mut findings = Findings::default();
         let files = generate(&repository, &mut findings).await?;
         if !findings.errors.is_empty() {

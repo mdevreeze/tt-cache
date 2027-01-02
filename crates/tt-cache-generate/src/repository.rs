@@ -1,5 +1,5 @@
 use std::{
-    collections::BTreeSet,
+    collections::{BTreeMap, BTreeSet},
     ffi::OsStr,
     fs,
     path::{Path, PathBuf},
@@ -12,7 +12,10 @@ use tokio::time::timeout;
 use tt_cache_plan::{Decisions, JavaScript, files};
 use tt_cache_run::Vars;
 
-use crate::settings::Settings;
+use crate::{
+    dotnet::{Entry, Known},
+    settings::Settings,
+};
 
 /// Most questions to a tool take a second. One that takes this long never ends.
 const LIMIT: Duration = Duration::from_secs(120);
@@ -33,6 +36,8 @@ pub struct Repository {
     known: OnceLock<BTreeSet<String>>,
     /// All files in folders that can hold sources, except those that `exclude` names. In order.
     pub sources: Vec<String>,
+    /// What MSBuild said in earlier runs. Empty when everything has to be found out again.
+    pub examined: Known,
 }
 
 /// What the generator has to say, next to the files.
@@ -45,6 +50,8 @@ pub struct Findings {
     pub notes: Vec<String>,
     /// Guesses that nothing was made from.
     pub suggestions: Vec<String>,
+    /// What MSBuild said, by project file, for later runs.
+    pub examined: BTreeMap<String, Entry>,
 }
 
 impl Repository {
@@ -63,7 +70,7 @@ impl Repository {
         let configuration = vars.get("TT_CACHE_DOTNET_CONFIGURATION").unwrap_or("Release").to_owned();
         let javascript = JavaScript::find(&root);
         let (home, tracked, known) = (home.to_owned(), OnceLock::new(), OnceLock::new());
-        Ok(Self { home, javascript, vars: vars.clone(), root, settings, configuration, git, tracked, known, sources })
+        Ok(Self { home, javascript, vars: vars.clone(), root, settings, configuration, git, tracked, known, sources, examined: Known::default() })
     }
 
     /// The files in Git.
