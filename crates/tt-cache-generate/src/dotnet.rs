@@ -1,4 +1,5 @@
 mod evaluate;
+mod examined;
 mod includes;
 mod msbuild;
 mod solution;
@@ -20,6 +21,8 @@ use crate::{
     repository::{Findings, Repository, split},
 };
 use evaluate::{Evaluated, evaluate};
+use examined::Examined;
+pub use examined::{Entry, Known};
 use msbuild::Msbuild;
 pub use solution::build_as_one;
 use solution_file::Members;
@@ -95,7 +98,8 @@ pub async fn find(repository: &Repository, findings: &mut Findings) -> Result<Ve
 
     let keys: BTreeMap<_, _> = found.projects.iter().map(|one| (one.project.ident.clone(), one.project.key())).collect();
     let mut projects = Vec::new();
-    for Evaluated { mut project, references, .. } in std::mem::take(&mut found.projects) {
+    for Evaluated { mut project, references, entry, .. } in std::mem::take(&mut found.projects) {
+        findings.examined.extend(entry.map(|entry| (project.ident.clone(), entry)));
         let dotnet = project.dotnet.get_or_insert_default();
         if let Some(failed) = references.iter().find(|file| found.failed.contains(*file)) {
             dotnet.uncached.get_or_insert_with(|| format!("references {failed}, whose MSBuild evaluation failed: its sources are in no key"));
@@ -109,17 +113,25 @@ pub async fn find(repository: &Repository, findings: &mut Findings) -> Result<Ve
 
 /// Leaves out the projects that no installed SDK can evaluate, because of a `global.json`. A graph without the .NET projects must not look complete, so that is
 /// an error when the pin is for the whole checkout or when nothing is left. A pin deeper down, as in test data, is a warning.
-async fn with_sdk(repository: &Repository, files: Vec<String>, findings: &mut Findings) -> Vec<String> {
+///
+/// Returns the others, each with the version of its SDK. That is empty when `dotnet` does not say.
+async fn with_sdk(repository: &Repository, files: Vec<String>, findings: &mut Findings) -> BTreeMap<String, String> {
     let mut groups: BTreeMap<Option<PathBuf>, Vec<String>> = BTreeMap::new();
     for file in &files {
         let pin = repository.path(file).ancestors().skip(1).map(|folder| folder.join("global.json")).find(|pin| pin.is_file());
         groups.entry(pin).or_default().push(file.clone());
     }
+    let mut found: BTreeMap<_, _> = files.iter().map(|file| (file.clone(), String::new())).collect();
     let mut missing = Vec::new();
     for (pin, group) in groups {
         let folder = repository.path(split(&group[0]).0);
-        let Ok(output) = repository.start(&folder, "dotnet", ["--version"], &[]).await else { continue };
-        if !output.status.success() {
+        let Ok(output) = repository.start(&folder, "dotnet", ["--version"], &[]).await else {
+            continue;
+        };
+        if output.status.success() {
+            let version = String::from_utf8_lossy(&output.stdout).trim().to_owned();
+            found.extend(group.into_iter().map(|file| (file, version.clone())));
+        } else {
             let text = String::from_utf8_lossy(&[output.stdout, output.stderr].concat()).into_owned();
             missing.push((pin, group, WANTED_SDK.captures(&text).map(|found| found[1].to_owned())));
         }
@@ -134,7 +146,8 @@ async fn with_sdk(repository: &Repository, files: Vec<String>, findings: &mut Fi
         let message = format!("{what}: {} .NET project(s) cannot be evaluated (install it, see `dotnet --list-sdks`)", group.len());
         (if is_for_all || lost.len() == files.len() { &mut findings.errors } else { &mut findings.warnings }).push(message);
     }
-    files.into_iter().filter(|file| !lost.contains(file)).collect()
+    found.retain(|file, _| !lost.contains(file));
+    found
 }
 
 #[derive(Default)]
@@ -144,7 +157,7 @@ struct Found {
 }
 
 /// A project in a template for `dotnet new` has placeholders, so it is left out: unless the solution or a project that is built needs it.
-async fn evaluate_all(repository: &Repository, files: Vec<String>, findings: &mut Findings) -> Result<Found, String> {
+async fn evaluate_all(repository: &Repository, files: BTreeMap<String, String>, findings: &mut Findings) -> Result<Found, String> {
     let mut in_solution = BTreeSet::new();
     if let Some(settings) = &repository.settings.dotnet
         && repository.has(&settings.solution)
@@ -154,17 +167,18 @@ async fn evaluate_all(repository: &Repository, files: Vec<String>, findings: &mu
     }
     let template = |file: &String| repository.upwards(split(file).0, &[TEMPLATE]).into_iter().next();
     let (mut templates, mut todo) = (BTreeMap::new(), Vec::new());
-    for file in files {
+    for file in files.keys().cloned() {
         match template(&file).filter(|_| !in_solution.contains(&file)) {
             Some(template) => drop(templates.insert(file, template)),
             None => todo.push(file),
         }
     }
-    let msbuild = Msbuild::new(repository)?;
+    let (msbuild, examined) = (Msbuild::new(repository)?, Examined::new(repository));
     let at_once = std::thread::available_parallelism().map_or(1, usize::from).min(12);
     let mut found = Found::default();
     while !todo.is_empty() {
-        let evaluations = stream::iter(&todo).map(|file| evaluate(repository, &msbuild, file)).buffered(at_once).collect::<Vec<_>>().await;
+        let evaluations =
+            stream::iter(&todo).map(|file| evaluate(repository, &msbuild, &examined, file, &files[file])).buffered(at_once).collect::<Vec<_>>().await;
         for (file, evaluation) in todo.iter().zip(evaluations) {
             match evaluation {
                 Ok(one) => found.projects.push(one),
@@ -184,6 +198,11 @@ async fn evaluate_all(repository: &Repository, files: Vec<String>, findings: &mu
             ));
         }
     }
+    let known = found.projects.iter().filter(|one| one.is_known).count();
+    if known > 0 {
+        let all = found.projects.len() + found.failed.len();
+        eprintln!("tt-cache: {} of {all} .NET project(s) examined again, nothing changed for the others", all - known);
+    }
     for (file, template) in templates {
         findings.notes.push(format!(
             "left out: {file} is the source of a `dotnet new` template ({template}): its placeholders only become a project when the template is \
@@ -194,11 +213,15 @@ async fn evaluate_all(repository: &Repository, files: Vec<String>, findings: &mu
 }
 
 fn add_tasks(repository: &Repository, project: &mut Project, findings: &mut Findings) {
-    let Some(dotnet) = &project.dotnet else { return };
+    let Some(dotnet) = &project.dotnet else {
+        return;
+    };
     let (configuration, file) = (&*repository.configuration, dotnet.file_name());
     let commands = Commands { file, locked: dotnet.locked(), configuration };
     let bin = join(&project.dir, "bin");
-    let safe = |letter: char| if letter.is_ascii_alphanumeric() || matches!(letter, '.' | '-') { letter } else { '-' };
+    let safe = |letter: char| {
+        if letter.is_ascii_alphanumeric() || matches!(letter, '.' | '-') { letter } else { '-' }
+    };
     let shared = format!("dotnet-{}", configuration.chars().map(safe).collect::<String>());
     let task = |verb: &str, outputs: Vec<String>| {
         let in_place = commands.in_place(verb);

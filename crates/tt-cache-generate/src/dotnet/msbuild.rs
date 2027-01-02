@@ -5,7 +5,7 @@ use std::{
 };
 
 use regex::Regex;
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 
 use crate::repository::Repository;
 
@@ -22,14 +22,14 @@ pub struct Msbuild<'a> {
 }
 
 /// What a project file says, for one target framework.
-#[derive(Default, Deserialize)]
+#[derive(Clone, Debug, Default, Deserialize, Serialize)]
 #[serde(default, rename_all = "PascalCase")]
 pub struct Evaluation {
     properties: BTreeMap<String, String>,
     items: BTreeMap<String, Vec<Item>>,
 }
 
-#[derive(Deserialize)]
+#[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(rename_all = "PascalCase")]
 struct Item {
     full_path: Option<PathBuf>,
@@ -51,6 +51,31 @@ impl Evaluation {
 
     pub fn paths(&self, item: &str) -> impl Iterator<Item = &Path> {
         self.items.get(item).into_iter().flatten().filter_map(|item| item.full_path.as_deref())
+    }
+
+    /// Leaves out the other items of this kind.
+    pub fn keep(&mut self, item: &str, mut is_kept: impl FnMut(&Path) -> bool) {
+        if let Some(items) = self.items.get_mut(item) {
+            items.retain(|item| item.full_path.as_deref().is_some_and(&mut is_kept));
+        }
+    }
+
+    /// A property that nobody reads any more.
+    pub fn forget(&mut self, property: &str) {
+        self.properties.remove(property);
+    }
+
+    /// MSBuild writes `obj\Release` while there is no folder `obj`, and `obj/Release` after that.
+    pub fn normalize(&mut self, property: &str) {
+        if let Some(value) = self.properties.get_mut(property) {
+            *value = value.replace('\\', "/");
+        }
+    }
+
+    /// What is not there counts as empty anyway.
+    pub fn forget_empty(&mut self) {
+        self.properties.retain(|_, value| !value.is_empty());
+        self.items.retain(|_, items| !items.is_empty());
     }
 
     pub fn into_properties(self) -> BTreeMap<String, String> {

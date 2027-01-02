@@ -282,7 +282,7 @@ impl Resolver<'_> {
 }
 
 /// Each name once.
-fn properties_in(text: &str) -> Vec<String> {
+pub fn properties_in(text: &str) -> Vec<String> {
     let mut names: Vec<String> = Vec::new();
     for found in PROPERTY.captures_iter(text) {
         let name = found[1].to_lowercase();
@@ -298,7 +298,9 @@ fn with_values(texts: &[String], property: &str, values: &[String]) -> Vec<Strin
     let mut all: Vec<String> = Vec::new();
     for text in texts {
         for value in values {
-            let replace = |found: &Captures| if found[1].eq_ignore_ascii_case(property) { value.clone() } else { found[0].to_owned() };
+            let replace = |found: &Captures| {
+                if found[1].eq_ignore_ascii_case(property) { value.clone() } else { found[0].to_owned() }
+            };
             let text = PROPERTY.replace_all(text, replace).into_owned();
             if !all.contains(&text) {
                 all.push(text);

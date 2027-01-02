@@ -486,6 +486,58 @@ class B1_CustomImportGlobs(unittest.TestCase):
 
 
 @unittest.skipUnless(shutil.which("dotnet"), "no dotnet")
+class B1_ExaminedProjects(unittest.TestCase):
+    """MSBuild is asked again about the projects that a change can reach, and the result is that of a `gen` from scratch"""
+
+    def setUp(self):
+        proj = ('<Project Sdk="Microsoft.NET.Sdk"><PropertyGroup><TargetFramework>net9.0</TargetFramework></PropertyGroup>'
+                '<ItemGroup>%s</ItemGroup></Project>')
+        self.r = temp_repo(self, {
+            "Directory.Build.props": '<Project><Import Project="build/common.props" /></Project>',
+            "build/common.props": "<Project><PropertyGroup><LangVersion>latest</LangVersion></PropertyGroup></Project>",
+            "build/app.props": "<Project/>", "build/other.props": "<Project/>", "Shared/s.cs": "class S{}", "More/m.cs": "class M{}",
+            "Lib/Lib.csproj": proj % '<Compile Include="../Shared/**/*.cs" />', "Lib/C.cs": "class C{}",
+            "App/App.csproj": (proj % '<ProjectReference Include="../Lib/Lib.csproj" />').replace("</Project>", '<Import Project="../build/app.props" /></Project>'),
+            "App/D.cs": "class D{}", "Tool/Tool.csproj": proj % "", "Tool/E.cs": "class E{}"})
+        gen_into(self, self.r)
+
+    def same_as_from_scratch(self):
+        """a run takes what it knows, and leaves the same files as a `gen`, which asks about everything"""
+        res = run(str(PROGRAM), "run", "no-such-task", cwd=self.r, env=dict(no_ci(), TT_CACHE_HOME=str(REPO), TT_CACHE_OFF="1"))
+        found = re.search(r"(\d+) of (\d+) .NET project", res.stderr)
+        check = gen_cli(self.r, "--check")
+        self.assertEqual(check.returncode, 0, res.stderr + check.stderr)
+        return int(found[1]) if found else 3 if "graph inputs changed" in res.stderr else 0
+
+    def change(self, rel, old, new):
+        text = (self.r / rel).read_text()
+        self.assertIn(old, text)
+        (self.r / rel).write_text(text.replace(old, new))
+
+    def test_only_what_a_change_can_reach(self):
+        group = "<PropertyGroup><AssemblyName>Other</AssemblyName></PropertyGroup></Project>"
+        for what, step, examined in [
+            ("nothing", lambda: None, 0),
+            ("a source", lambda: write_tree(self.r, {"Tool/E.cs": "class F{}"}), 0),
+            ("a project", lambda: self.change("Tool/Tool.csproj", "</Project>", group), 1),
+            ("a project that another one references", lambda: self.change("Lib/Lib.csproj", "../Shared/**/*.cs", "../More/**/*.cs"), 1),
+            ("a new source in a folder of one project", lambda: write_tree(self.r, {"More/new.cs": "class N{}"}), 1),
+            ("a file that one project imports", lambda: self.change("build/app.props", "<Project/>", "<Project>" + group), 1),
+            ("a file that no project imports", lambda: self.change("build/other.props", "<Project/>", "<Project></Project>"), 0),
+            ("a file that Directory.Build.props imports", lambda: self.change("build/common.props", "latest", "preview"), 3),
+            ("Directory.Build.props", lambda: self.change("Directory.Build.props", "<Project>", "<Project><!-- -->"), 3),
+            ("a new props file", lambda: write_tree(self.r, {"App/Directory.Build.props": "<Project/>"}), 3),
+            ("a reference", lambda: self.change("App/App.csproj", "../Lib/Lib.csproj", "../Tool/Tool.csproj"), 1),
+        ]:
+            with self.subTest(what):
+                step()
+                self.assertEqual(self.same_as_from_scratch(), examined)
+        manifest = json.loads((self.r / ".turboturbo/manifest.json").read_text())
+        self.assertEqual(manifest["projects"]["dotnet-app"]["deps"], ["dotnet-tool"])
+        self.assertNotIn(str(self.r), json.dumps(manifest["examined"]), "another checkout can use them")
+
+
+@unittest.skipUnless(shutil.which("dotnet"), "no dotnet")
 class B2_PolicyAtRunTime(unittest.TestCase):
     def test_files_added_after_gen_taint_consumers_without_changing_generated_files(self):
         proj = '<Project Sdk="Microsoft.NET.Sdk"><PropertyGroup><TargetFramework>net9.0</TargetFramework></PropertyGroup>%s</Project>'

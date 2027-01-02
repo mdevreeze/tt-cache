@@ -121,10 +121,12 @@ fn is_old(path: &str, data: &[u8], filters: &Value) -> bool {
     WRAPPER.is_match(path) && serde_json::from_slice(data).is_ok_and(|json: Value| is_ours(&json))
 }
 
-/// The checksums of the sources only make the next check fast. They can change while the graph stays the same.
+/// The checksums of the sources and the answers of MSBuild only make the next check fast. They can change while the graph stays the same.
 fn without_sources(manifest: &str) -> Option<String> {
     let mut manifest: Value = serde_json::from_str(manifest).ok()?;
-    manifest.as_object_mut()?.remove("graph");
+    let fields = manifest.as_object_mut()?;
+    fields.remove("graph");
+    fields.remove("examined");
     Some(pretty(&manifest))
 }
 

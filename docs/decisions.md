@@ -2,6 +2,22 @@
 
 One entry per decision, newest first. Each entry says what was decided, why, and what it changes. Superseded entries stay, marked as such.
 
+## 2027-01-02 · Only the .NET projects that changed are examined again
+
+Michael asked whether builds need to run more in parallel. They do not: compilers and Turborepo already use most of the CPUs. But a changed project file made `tt-cache run` ask MSBuild
+about every project again before the build. That already ran in parallel, and twice as many at a time saved less than a tenth. Now the manifest keeps MSBuild's answers. With one changed project on 4 CPUs,
+Jellyfin takes 1.3 s and not 11.5 s, and Serilog with 73 projects 4.7 s and not 54 s.
+
+- **An answer counts only when nothing it depends on changed**: the project file, every file of the checkout that it imports, the SDK, and the files in folders where a new one becomes a
+  source. So a change in `Directory.Build.props` examines every project below it.
+- **A new or removed project or MSBuild file examines all projects**, and so does a change in `global.json` or a `.rsp` file. Any project can import such a file or name it with a pattern.
+- **Nothing is kept in doubt**: when a project reads other files or the environment with a property function, uses a variable that is set, or imports something outside the checkout and the SDK.
+- **Only MSBuild's answers are kept.** What follows from them, such as dependencies, lockfiles and what is uncached, is found out again each time. So a project that needs a changed one
+  gets the right graph.
+- **`tt-cache gen` and `gen --check` still ask about everything.** They do not trust what is stored.
+- **In the manifest, not in a file of this machine**, so that a fresh checkout in CI has the answers too. It gets larger: for Serilog 234 kB and not 72 kB. They have no path of the
+  machine in them.
+
 ## 2027-01-01 · Faster checksums, from JavaScript on
 
 Michael asked for it, because every run pays that time. TanStack Query was the slowest. In a test workspace of that size, with 156 projects, the checksums took 2.4 s, and now 1.0 s. A

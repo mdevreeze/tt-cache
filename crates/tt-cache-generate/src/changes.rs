@@ -102,12 +102,14 @@ pub fn sources(repository: &Repository, watched: &Watched) -> BTreeMap<String, S
     found
 }
 
+/// Whether a tool made it, by the names of its folders.
+pub fn is_made(path: &str) -> bool {
+    let made = ["node_modules", ".git", "obj", "bin", ".turboturbo", ".turbo", ".venv", "target", "__pycache__"];
+    split(path).0.split('/').any(|name| made.contains(&name))
+}
+
 /// A new file in such a folder becomes a source, and changes no project file.
-fn names_in(repository: &Repository, folder: &str, ends: &BTreeSet<String>) -> String {
-    let is_made = |path: &str| {
-        let made = ["node_modules", ".git", "obj", "bin", ".turboturbo", ".turbo", ".venv", "target", "__pycache__"];
-        split(path).0.split('/').any(|name| made.contains(&name))
-    };
+pub fn names_in(repository: &Repository, folder: &str, ends: &BTreeSet<String>) -> String {
     let counts = |path: &&String| is_below(path, folder) && (ends.contains("*") || ends.contains(&ending(path))) && !is_made(path);
     let there = repository.known().iter().filter(counts).filter(|path| repository.path(path).symlink_metadata().is_ok());
     short_hash(&there.map(String::as_str).collect::<Vec<_>>().join("\n"), 16)
