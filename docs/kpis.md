@@ -5,15 +5,15 @@ What tt-cache is steered by. **Projects that build faster** is the main one, bec
 | KPI | Now | Target | Measured by |
 | --- | --- | --- | --- |
 | Wrong cache results: known cases where an old result is restored | known gaps, see the [contract](reference.md#contract) | 0 | by hand, for now |
-| **Projects that build faster** on real commits | 16 of 20 | 18 of 20 | benchmark |
-| Average build time saved on real commits | 20%, 28 s per build | at least 30% | benchmark |
-| Slowest project, compared with a normal build | 114% (Click) | at most 105% | benchmark |
-| Checksum time | fresh checkout: 2 of 20 projects reach the target, median 0.9 s, slowest 5.3 s (TanStack Query). Repeat run: 4 of 20, median 0.7 s, slowest 7.0 s | under 0.5 s, and at most 2% of a normal build | benchmark, and the summary of every run |
+| **Projects that build faster** on real commits | 17 of 20 | 18 of 20 | benchmark |
+| Average build time saved on real commits | 21%, 30 s per build | at least 30% | benchmark |
+| Slowest project, compared with a normal build | 109% (Vue Router and Werkzeug) | at most 105% | benchmark |
+| Checksum time | fresh checkout: 3 of 20 projects reach the target, median 0.7 s, slowest 2.5 s (Tiptap). Repeat run: 6 of 20, median 0.7 s, slowest 2.9 s (Tiptap) | under 0.5 s, and at most 2% of a normal build | benchmark, and the summary of every run |
 | Cache hit rate in our own CI | not tracked | set after two weeks of data | nothing yet |
 | Time saved with a real R2 or S3 bucket | not measured | at least 80% of what the cache on the same server saves | `bench.py run --storage env` |
 | Setup time: from nothing to a first cache hit in a new repository | not measured | under 10 minutes | nothing yet |
 
-The numbers are from the full run of January 1, 2027 on the VPS, with revision `990082e`. Every report of the [benchmark](../bench/README.md) starts with the KPIs that it measures,
+The numbers are from the full run of January 1 and 2, 2027 on the VPS, with revision `30e512c`. Every report of the [benchmark](../bench/README.md) starts with the KPIs that it measures,
 next to their targets. Update this table after a full run. One round has chance in it: a difference of up to about 10% for one project says little.
 
 ## How they are calculated

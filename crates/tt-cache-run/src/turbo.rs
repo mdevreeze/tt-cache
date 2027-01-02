@@ -10,7 +10,7 @@ use tokio::process::Command;
 
 use crate::{
     Vars,
-    folder::{Folder, json},
+    folder::Folder,
     process::{exit_code, within},
 };
 
@@ -99,12 +99,6 @@ impl Turbo<'_> {
     pub fn has_plan(&self) -> bool {
         self.plan_file().is_file()
     }
-
-    /// The names of the artifacts that the planned tasks have in the cache.
-    pub fn planned_hashes(&self) -> Vec<String> {
-        let plan = json(&self.plan_file());
-        plan["tasks"].as_array().into_iter().flatten().filter_map(|task| Some(task["hash"].as_str()?.to_owned())).collect()
-    }
 }
 
 #[cfg(test)]
@@ -159,7 +153,7 @@ mod tests {
     async fn a_plan() {
         let (_dir, folder) = with_turbo(r#"echo '{"tasks": [{"hash": "a1"}, {"hash": "b2"}, {}]}'"#);
         assert!(turbo(&folder).plan(&Vars::inherited(), Duration::from_secs(10)).await);
-        assert_eq!(turbo(&folder).planned_hashes(), ["a1", "b2"]);
+        assert!(turbo(&folder).has_plan());
     }
 
     #[tokio::test]

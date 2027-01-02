@@ -3,6 +3,7 @@ use std::sync::Arc;
 use bytes::Bytes;
 use futures_util::{Stream, StreamExt, stream};
 use sha2::{Digest as _, Sha256};
+use tokio::time::Instant;
 use tt_cache_model::{Digest, ObjectName};
 use tt_cache_storage::Found;
 
@@ -26,15 +27,31 @@ struct State {
     seen: u64,
     hash: Sha256,
     done: bool,
+    /// When it started, for a download with a time limit.
+    limited: Option<Instant>,
 }
 
 /// Passes an object on while it arrives, one part behind: the last part leaves only when size and checksum are right. So a tool never has a
 /// whole object that is not the stored one, and nothing waits for the full download.
-pub(crate) fn checked(shared: Arc<Shared>, name: ObjectName, found: Found) -> impl Stream<Item = Result<Bytes, Cut>> + Send {
-    let state = State { found, held: None, seen: 0, hash: Sha256::new(), done: false };
+pub(crate) fn checked(
+    shared: Arc<Shared>,
+    name: ObjectName,
+    found: Found,
+    limited: Option<Instant>,
+) -> impl Stream<Item = Result<Bytes, Cut>> + Send {
+    let state = State { found, held: None, seen: 0, hash: Sha256::new(), done: false, limited };
     stream::unfold((state, shared, name), |(mut state, shared, name)| async move {
         while !state.done {
-            match state.found.body.next().await {
+            let next = match state.limited {
+                Some(started) => shared.deadline(state.found.stored.size, started).wait(state.found.body.next()).await,
+                None => Some(state.found.body.next().await),
+            };
+            let Some(next) = next else {
+                state.done = true;
+                shared.gave_up(&name);
+                return Some((Err(Cut), (state, shared, name)));
+            };
+            match next {
                 Some(Ok(part)) if part.is_empty() => {}
                 Some(Ok(part)) => {
                     state.seen += part.len() as u64;

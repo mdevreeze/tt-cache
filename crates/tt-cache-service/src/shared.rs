@@ -4,10 +4,14 @@ use std::{
     time::Duration,
 };
 
+use tokio::time::Instant;
 use tt_cache_model::{ObjectName, Secret};
 use tt_cache_storage::{Found, Storage, StorageError, Writer};
 
-use crate::spool::Spooled;
+use crate::{
+    patience::{Deadline, Patience},
+    spool::Spooled,
+};
 
 /// After this many failures in a row the storage counts as down for the rest of the run.
 const FAILURES_UNTIL_DOWN: u32 = 2;
@@ -23,6 +27,8 @@ pub struct Settings {
     pub spool_dir: PathBuf,
     /// The largest upload that is accepted.
     pub max_upload: u64,
+    /// Of Turborepo. The other tools have time limits of their own.
+    pub patience: Patience,
 }
 
 /// Something worth a line in the log. Never holds a credential.
@@ -34,6 +40,10 @@ pub enum Event {
     },
     /// The bytes were not the ones that were stored: the tool got a cut answer and does the work itself.
     Corrupt {
+        name: String,
+    },
+    /// The tool does the work itself.
+    TooSlow {
         name: String,
     },
     /// No more requests go to the storage in this run.
@@ -49,6 +59,8 @@ pub struct Shared {
     report: Report,
     failures: AtomicU32,
     counts: [AtomicU64; 4],
+    /// Of the artifacts that Turborepo downloads.
+    largest: AtomicU64,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -61,7 +73,7 @@ pub struct Counts {
 
 impl Shared {
     pub fn new(settings: Settings, storage: Storage, report: impl Fn(Event) + Send + Sync + 'static) -> Self {
-        Self { settings, storage, report: Box::new(report), failures: AtomicU32::new(0), counts: Default::default() }
+        Self { settings, storage, report: Box::new(report), failures: AtomicU32::new(0), counts: Default::default(), largest: AtomicU64::new(0) }
     }
 
     pub fn counts(&self) -> Counts {
@@ -107,6 +119,18 @@ impl Shared {
         self.noted(name, self.storage.put(writer, name, upload.path(), upload.stored()).await)?;
         self.counts[2].fetch_add(1, Relaxed);
         Ok(())
+    }
+
+    /// The time limit for a download of Turborepo that starts now.
+    pub(crate) fn deadline(&self, size: u64, started: Instant) -> Deadline<'_> {
+        self.largest.fetch_max(size, Relaxed);
+        Deadline { patience: &self.settings.patience, largest: &self.largest, started }
+    }
+
+    /// Too slow for Turborepo. That alone does not make the storage count as down: the probes do.
+    pub(crate) fn gave_up(&self, name: &ObjectName) {
+        self.counts[3].fetch_add(1, Relaxed);
+        (self.report)(Event::TooSlow { name: name.to_string() });
     }
 
     pub(crate) fn corrupt(&self, name: &ObjectName) {

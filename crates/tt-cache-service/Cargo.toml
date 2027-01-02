@@ -21,4 +21,4 @@ tt-cache-storage = { path = "../tt-cache-storage" }
 
 [dev-dependencies]
 reqwest = { version = "0.13.5", default-features = false }
-tokio = { version = "1.55", features = ["macros", "rt-multi-thread"] }
+tokio = { version = "1.55", features = ["macros", "rt-multi-thread", "test-util"] }

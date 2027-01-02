@@ -336,7 +336,6 @@ code=$(rq "$miss"); check "  absent = 404 (http $code)" test "$code" = 404
 code=$(rq ../index/x --path-as-is); check "  only artifact names are looked up (http $code)" test "$code" = 404
 code=$(tok=wrong; rq "$h"); check "  a wrong token is refused (http $code)" test "$code" = 401
 : > "$MOCK_LOG"; code=$(rq "$miss" -X PUT --data-binary x); check "  an upload is refused, nothing reaches the storage (http $code)" test "$code $(puts)" = "403 0"
-check "  time limits follow the planned artifacts" grep -q '^export TURBO_REMOTE_CACHE_TIMEOUT=3$' <<<"$(echo "$h" > "$T/hashes"; svc sizes "$T/hashes" 2>/dev/null)"
 svc stop >/dev/null; check "  stop ends it" sgone "$pid"
 check "  and leaves no file behind" test -z "$(ls -A "$TT_CACHE_JOB_DIR")"
 # who gets which credential
@@ -546,29 +545,25 @@ aws_login ""; rc=$?; check "S3 login: no profile, no file" test "$rc" != 0 -a ! 
 }
 
 run_timeouts() {
-echo "== timeouts (Turborepo's time limits follow the planned artifacts)"
+echo "== timeouts (the service gives up on slow downloads, Turborepo has one long limit)"
 export TT_CACHE_WRITE=0; unset "$KEY" TT_CACHE_STORE_DIR   # a reader, whatever earlier scopes exported
-local big small miss hf out el s0 v
+local big small out el s0 v code
 [ -x "$SERVICE" ] || { bad "service: build it first (cargo build --release --locked --manifest-path crates/Cargo.toml)"; return; }
 newjob 40; ctl reset=1; : > "$MOCK_LOG"
-big=$(printf 'a%.0s' {1..64}); small=$(printf 'b%.0s' {1..64}); miss=$(printf 'c%.0s' {1..64})
+big=$(printf 'a%.0s' {1..64}); small=$(printf 'b%.0s' {1..64})
 head -c 9000000 /dev/zero > "$T/big"; plant "turbo/$big" "$T/big"; printf x > "$T/small"; plant "turbo/$small" "$T/small"
-out=$(env "$KEY=$RO" TT_CACHE_TURBO_WATCHDOG=0 "$SERVICE" service start 2>/dev/null); evx "$out"
-check "lookups => 3 s until the planned artifacts are known" test "$TURBO_REMOTE_CACHE_TIMEOUT" = 3
-sizes() { "$SERVICE" service sizes "${1:-$hf}" 2>&1; }
-hf=$T/hashes; printf '%s\n%s\n%s\nnot-a-hash;rm\n' "$small" "$miss" "$big" > "$hf"
-out=$(TT_CACHE_REMOTE_MIN_BPS=1000000 sizes)
-check "largest planned hit (9 MB @1 MB/s) => 3 + 9 s download" grep -q 'TURBO_REMOTE_CACHE_TIMEOUT=12$' <<<"$out"
-check "  upload bounded by the 1 GiB hint, capped at 600" grep -q 'TURBO_REMOTE_CACHE_UPLOAD_TIMEOUT=600$' <<<"$out"
-check "  3 planned, 2 hits" grep -q '3 planned, 2 remote hits' <<<"$out"
-check "  nothing was downloaded for it" bash -c '! grep -q "^GET.*turbo/" "$1"' _ "$MOCK_LOG"
-check "TT_CACHE_REMOTE_MAX_TIMEOUT caps" grep -q 'TURBO_REMOTE_CACHE_TIMEOUT=60$' <<<"$(TT_CACHE_REMOTE_MIN_BPS=1000 TT_CACHE_REMOTE_MAX_TIMEOUT=60 sizes)"
-check "an explicit TT_CACHE_REMOTE_CACHE_TIMEOUT wins" grep -q 'TURBO_REMOTE_CACHE_TIMEOUT=77$' <<<"$(TT_CACHE_REMOTE_CACHE_TIMEOUT=77 sizes)"
-printf '%s\n' "$small" "$miss" > "$hf"; check "only small hits and misses => 3 s" grep -q 'TURBO_REMOTE_CACHE_TIMEOUT=3$' <<<"$(sizes)"
-ctl slow_head=4; for i in $(seq 1 33); do printf '%064x\n' "$i"; done > "$hf"; s0=$(ms)
-out=$(TT_CACHE_SIZE_BUDGET=1 sizes); el=$(( $(ms) - s0 ))
-check "33 stalled lookups, 1 s budget => one deadline (${el} ms <= 1800), defaults kept" bash -c 'test "$2" -le 1800 && ! grep -q "^export" <<<"$1" && grep -q "deadline reached" <<<"$1"' _ "$out" "$el"
-ctl slow_head=0; check "no hash file => nothing, rc 0" bash -c 'out=$("$1" service sizes /nonexistent 2>/dev/null); test $? = 0 -a -z "$out"' _ "$SERVICE"
+start() { out=$(env "$KEY=$RO" TT_CACHE_TURBO_WATCHDOG=0 "$@" "$SERVICE" service start 2>/dev/null); evx "$out"; }
+# <hash> [curl option...]: sets code ("http exit-code") and el
+ask() { local a=$1; shift; s0=$(ms); code=$(curl -s -o /dev/null -w '%{http_code}' -H "Authorization: Bearer $TURBO_TOKEN" "$@" "$TURBO_API/v8/artifacts/$a"); code="$code $?"; el=$(( $(ms) - s0 )); }
+start TT_CACHE_REMOTE_CACHE_TIMEOUT=77 TT_CACHE_REMOTE_CACHE_UPLOAD_TIMEOUT=78; check "explicit limits of Turborepo win" test "$TURBO_REMOTE_CACHE_TIMEOUT $TURBO_REMOTE_CACHE_UPLOAD_TIMEOUT" = "77 78"; "$SERVICE" service stop >/dev/null
+start; check "the limits of Turborepo fit the largest artifact" test "$TURBO_REMOTE_CACHE_TIMEOUT $TURBO_REMOTE_CACHE_UPLOAD_TIMEOUT" = "605 527"
+ask "$big"; check "a download in time arrives ($code)" test "$code" = "200 0"
+ctl slow_head=6; ask "$big" -I; check "a lookup without an answer is a miss after 3 s ($code, $el ms)" test "$code" = "404 0" -a "$el" -ge 2800 -a "$el" -le 4500; ctl slow_head=0
+ctl slow=6; ask "$big"; check "a download without an answer too ($code, $el ms)" test "$code" = "404 0" -a "$el" -ge 2800 -a "$el" -le 4500; ctl slow=0
+"$SERVICE" service stop >/dev/null
+start TT_CACHE_REMOTE_MIN_BPS=3000000; ctl stall_body=4; ask "$big"; check "a large one may take longer: 9 MB at 3 MB/s ($code, $el ms)" test "$code" = "200 0" -a "$el" -ge 3800
+"$SERVICE" service stop >/dev/null
+start TT_CACHE_REMOTE_MAX_TIMEOUT=3; ask "$big"; check "TT_CACHE_REMOTE_MAX_TIMEOUT caps, and the download is cut ($code, $el ms)" test "${code% *}" = 200 -a "${code#* }" != 0 -a "$el" -le 4000; ctl stall_body=0
 "$SERVICE" service stop >/dev/null; for v in API TOKEN TEAM CACHE REMOTE_CACHE_TIMEOUT REMOTE_CACHE_UPLOAD_TIMEOUT; do unset "TURBO_$v"; done; unset TT_CACHE_TURBO_NAME
 clearjob
 }
@@ -707,6 +702,7 @@ out=$(install ci); check "the folder of CI: also the tool that has its path in i
 # 4. a computer without a library
 newjob m4; mv "$lib" "$lib.gone"; : > "$M/cargo.log"
 out=$(install bare); check "a missing library: mise builds the tool" bash -c 'grep -q "linked@1.0.0: this computer misses a library" <<<"$1"' _ "$out"; check "  and nothing is left of the cached one" test "$(compiled linked)" = 1; mv "$lib.gone" "$lib"
+[ "$(compiled linked)" = 1 ] || { cat "$M/cargo.log"; echo "$out" | tail -30; }   # failed once on macOS, and nothing said why
 # 5. storage that is down, wrong bytes, and a mise that fails
 newjob m5; : > "$M/cargo.log"; out=$(at http://127.0.0.1:9 install down); check "no storage: mise installs everything" test $? = 0 -a "$(compiled .)" = 4
 newjob m6; v=$(curl -s "http://127.0.0.1:$PORT/__stat" | tr -d '[]" ' | tr , '\n' | grep '^mise/'); echo junk > "$M/junk"; for v in $v; do plant "$v" "$M/junk" -H "$([ "$BACKEND" = s3 ] && echo x-amz || echo x-ms)-meta-sha256: $(printf '0%.0s' $(seq 64))"; done
@@ -749,7 +745,6 @@ check "  the service and the sccache server are gone" nothing_left
 checkout reader; job reader run2
 check "a reader in another folder: a hit from the shared cache" bash -c 'test "$2" = 0 && grep -Eq "HIT  rust-a#build +remote" <<<"$1"' _ "$out" "$rc"
 check "  the program runs" test "$("$w/reader/.turboturbo/pkgs/rust-a/out/build/files/target/debug/a.tt-blob")" = "one 1"
-check "  time limits from the planned artifacts" grep -Eq 'remote request timeout [0-9]+s, upload [0-9]+s \(sized in' <<<"$out"
 check "  nothing written" test "$(puts)" = 0
 git -C "$w/ci" reset -q --hard; echo 'fn main() { println!("two"); }' > "$w/ci/a/src/main.rs"; commit "$w/ci"; echo x > "$w/ci/a/note.local"
 job ci run3 TT_CACHE_WRITE=1 "$KEY=$RW"

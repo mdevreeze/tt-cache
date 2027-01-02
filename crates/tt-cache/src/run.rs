@@ -167,7 +167,6 @@ impl Run<'_> {
         self.start_caches().await;
         self.fingerprints_are_ready().await?;
         self.recall_refusals().await?;
-        self.fit_time_limits().await;
         let code = self.build().await?;
         Ok(self.finish(code).await)
     }
@@ -309,6 +308,11 @@ impl Run<'_> {
     /// Whether the shared cache has all tasks of the run. This only looks which entries there are, and what is decided here is decided again later.
     async fn has_every_task(&mut self) -> Result<bool, Failed> {
         let env = self.env();
+        // without the decisions: they are made after the install, and count only then
+        if let Some(why) = Decisions::of(self.folder.checkout(), self.vars.clone()).always_installs() {
+            eprintln!("tt-cache: the JavaScript packages are needed: {why}");
+            return Ok(false);
+        }
         let storage = if self.local_only { None } else { Job::open(&env).and_then(|job| remote::open(&env, &job).ok()) };
         let Some((storage, _)) = storage else { return Ok(false) };
         // next to the fingerprints: both take a while, and the install waits for them
@@ -316,7 +320,7 @@ impl Run<'_> {
         let mut vars = self.vars.clone();
         vars.set("TT_CACHE_WRITE", "0");
         let decisions = Decisions::of(self.folder.checkout(), vars).quietly();
-        let decided = tokio::task::spawn_blocking(move || decisions.find_uncached().and_then(|()| decisions.may_write()).map(|_| decisions.unsaid()));
+        let decided = tokio::task::spawn_blocking(move || decisions.decide().map(|_| decisions.unsaid()));
         self.fingerprints_are_ready().await?;
         let Ok(Ok(messages)) = decided.await else { return Ok(false) };
         if !self.turbo.plan(&self.vars, SPARE_LIMIT).await {
@@ -402,7 +406,7 @@ impl Run<'_> {
             messages.iter().for_each(|message| eprintln!("{message}"));
             return Ok(());
         }
-        let may_write = self.plan(|decisions| decisions.find_uncached().and_then(|()| decisions.may_write())).await;
+        let may_write = self.plan(Decisions::decide).await;
         if !may_write.map_err(|why| Failed(2, why))? {
             self.vars.set("TT_CACHE_WRITE", "0");
         }
@@ -466,7 +470,7 @@ impl Run<'_> {
 
     /// A task whose outputs were refused before, with the same inputs, runs uncached from the start. That saves a second pass.
     async fn recall_refusals(&self) -> Result<(), Failed> {
-        self.folder.mark("tt-cache: dry runs (refusals, remote sizes)");
+        self.folder.mark("tt-cache: dry run (refusals)");
         let known = fs::read_to_string(self.folder.state().join("refusals.json")).unwrap_or_default();
         if matches!(known.trim(), "" | "{}") {
             return Ok(());
@@ -477,27 +481,6 @@ impl Run<'_> {
         }
         let plan = self.turbo.plan_file();
         self.plan(move |decisions| decisions.recall_refusals(&plan)).await.map_err(refusal_check_failed)
-    }
-
-    /// Turborepo has one time limit for all its downloads. It follows from the largest one that this run needs.
-    async fn fit_time_limits(&mut self) {
-        if !matches!(self.service, Service::On) || self.vars.get("TURBO_CACHE") == Some("local:rw") {
-            return;
-        }
-        let (start, env) = (Instant::now(), self.env());
-        let limit = Duration::from_secs(Some(env.number("TT_CACHE_SIZE_BUDGET", 8)).filter(|seconds| *seconds > 0).unwrap_or(8));
-        if self.turbo.has_plan() || self.turbo.plan(&self.vars, limit).await {
-            let sizes = service::sizes(&env, &self.turbo.planned_hashes(), limit.saturating_sub(start.elapsed())).await;
-            append(&self.service_log(), &format!("tt-cache service: {}\n", sizes.said));
-            self.vars.apply(sizes.changes);
-        }
-        let limit_of = |name| self.vars.get(name).unwrap_or("?");
-        eprintln!(
-            "tt-cache: remote request timeout {}s, upload {}s (sized in {:.1}s)",
-            limit_of("TURBO_REMOTE_CACHE_TIMEOUT"),
-            limit_of("TURBO_REMOTE_CACHE_UPLOAD_TIMEOUT"),
-            start.elapsed().as_secs_f64()
-        );
     }
 
     async fn build(&mut self) -> Result<u8, Failed> {
@@ -688,10 +671,6 @@ fn show(log: &Path) {
     if let Ok(mut file) = File::open(log) {
         let _ = io::copy(&mut file, &mut io::stderr());
     }
-}
-
-fn append(log: &Path, text: &str) {
-    let _ = File::options().create(true).append(true).open(log).and_then(|mut file| io::Write::write_all(&mut file, text.as_bytes()));
 }
 
 fn log_to(command: &mut Command, log: &Path) {

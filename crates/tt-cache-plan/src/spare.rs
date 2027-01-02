@@ -55,8 +55,8 @@ pub fn hashes(decisions: &Decisions, plan: &Path) -> Result<Vec<String>, String>
     }
     // What such a script writes in a project is in the key of the project, and nobody knows it before the script has run
     for folder in folders(&manifest, &planned) {
-        if let Some(script) = install_script(decisions, folder) {
-            return Err(format!("{} has the install script `{script}`", join(folder, "package.json")));
+        if let Some(why) = why_always(decisions, folder) {
+            return Err(why);
         }
     }
     Ok(planned.into_iter().map(|task| task.hash).collect())
@@ -76,6 +76,11 @@ fn folders<'a>(manifest: &'a Manifest, planned: &[Planned]) -> BTreeSet<&'a str>
     let projects = manifest.projects.values().filter(|project| packages.contains(project.package.as_str()));
     let needed = |project: &'a Project| project.closure.iter().filter_map(|name| manifest.projects.get(name)).chain([project]);
     projects.flat_map(needed).flat_map(Project::folders).map(String::as_str).chain([""]).collect()
+}
+
+/// The install runs a script of this folder, and nobody knows what that makes.
+pub fn why_always(decisions: &Decisions, folder: &str) -> Option<String> {
+    install_script(decisions, folder).map(|script| format!("{} has the install script `{script}`", join(folder, "package.json")))
 }
 
 pub fn install_script(decisions: &Decisions, folder: &str) -> Option<String> {
