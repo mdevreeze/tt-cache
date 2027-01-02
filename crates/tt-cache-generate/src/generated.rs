@@ -62,6 +62,12 @@ impl Generated {
         missing.chain(ours).chain(self.surprises()).map(|line| format!("  {line}")).collect()
     }
 
+    /// The manifest that is there, when the new one only has other answers of MSBuild. Another SDK gives those, and then a committed file must not change.
+    pub fn same_manifest(&self, new: &Files) -> Option<&str> {
+        let old = std::str::from_utf8(self.ours.get(MANIFEST)?).ok()?;
+        (without(old, &["examined"])? == without(&new[MANIFEST], &["examined"])?).then_some(old)
+    }
+
     /// Files of somebody else that the tools read.
     pub fn surprises(&self) -> impl Iterator<Item = String> {
         let read = self.others.iter().filter(|path| is_read_by_tools(path));
@@ -123,10 +129,13 @@ fn is_old(path: &str, data: &[u8], filters: &Value) -> bool {
 
 /// The checksums of the sources and the answers of MSBuild only make the next check fast. They can change while the graph stays the same.
 fn without_sources(manifest: &str) -> Option<String> {
+    without(manifest, &["graph", "examined"])
+}
+
+fn without(manifest: &str, fields: &[&str]) -> Option<String> {
     let mut manifest: Value = serde_json::from_str(manifest).ok()?;
-    let fields = manifest.as_object_mut()?;
-    fields.remove("graph");
-    fields.remove("examined");
+    let all = manifest.as_object_mut()?;
+    fields.iter().for_each(|field| drop(all.remove(*field)));
     Some(pretty(&manifest))
 }
 
@@ -135,6 +144,19 @@ mod tests {
     use serde_json::json;
 
     use super::*;
+
+    #[test]
+    fn a_manifest_with_other_answers_stays() {
+        let dir = tempfile::tempdir().unwrap();
+        let folder = Folder::of(dir.path());
+        let manifest = |graph: &str, answer: &str| json!({ "graph": graph, "examined": { "a.csproj": answer } }).to_string();
+        let old = manifest("1", "of another SDK");
+        write(&folder.path().join(MANIFEST), &old).unwrap();
+        for (graph, expected) in [("1", Some(&*old)), ("2", None)] {
+            let new = Files::from([(MANIFEST.to_owned(), manifest(graph, "ours"))]);
+            assert_eq!(Generated::read(&folder, &new).same_manifest(&new), expected);
+        }
+    }
 
     #[test]
     fn only_our_files_change() {

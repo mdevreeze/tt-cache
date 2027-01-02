@@ -29,7 +29,7 @@ use repository::{Findings, Repository};
 const MANIFEST: &str = "manifest.json";
 /// The states of the sources for which somebody found the generated files right.
 const VERIFIED: &str = "graph-verified.json";
-/// What MSBuild said in a run that left the generated files as they were. The manifest has the older answers.
+/// What MSBuild said when the generated files stayed as they were. The manifest has the older answers.
 const EXAMINED: &str = "graph-examined.json";
 
 /// Another version can read the same sources in another way, so its files do not count.
@@ -114,11 +114,25 @@ impl Generator<'_> {
     fn replace(&self, files: &Files) -> Result<(usize, Generated), String> {
         let old = Generated::read(self.folder, files);
         old.mention_others();
-        let written = old.replace(self.folder, files)?;
+        let mut kept = files.clone();
+        let manifest = old.same_manifest(files).map(str::to_owned);
+        kept.extend(manifest.map(|manifest| (MANIFEST.to_owned(), manifest)));
+        let written = old.replace(self.folder, &kept)?;
         for name in [VERIFIED, EXAMINED] {
             tt_cache_plan::files::remove(&self.folder.state().join(name))?;
         }
+        if kept[MANIFEST] != files[MANIFEST] {
+            self.keep_answers(files)?;
+        }
         Ok((written, old))
+    }
+
+    /// For the next run on this machine.
+    fn keep_answers(&self, files: &Files) -> Result<(), String> {
+        tt_cache_plan::files::write_json(
+            self.folder.state().join(EXAMINED),
+            &json!({ "ttVersion": version(), "examined": manifest(files)["examined"] }),
+        )
     }
 
     /// Whether the files are what [`Self::write`] would make. It says what differs.
@@ -178,7 +192,7 @@ impl Generator<'_> {
             let why = format!("generated files are STALE for the current sources:\n{}", differences.join("\n"));
             return Err(Problem { why, files: Some(files) });
         }
-        tt_cache_plan::files::write_json(examined, &json!({ "ttVersion": version, "examined": self::manifest(&files)["examined"] }))?;
+        self.keep_answers(&files)?;
         seen.push(checksum);
         tt_cache_plan::files::write_json(verified, &&seen[seen.len().saturating_sub(20)..])?;
         eprintln!("tt-cache: graph re-verified: generated files still match the sources");

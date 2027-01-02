@@ -17,6 +17,8 @@ Jellyfin takes 1.3 s and not 11.5 s, and Serilog with 73 projects 4.7 s and not 
 - **`tt-cache gen` and `gen --check` still ask about everything.** They do not trust what is stored.
 - **In the manifest, not in a file of this machine**, so that a fresh checkout in CI has the answers too. It gets larger: for Serilog 234 kB and not 72 kB. They have no path of the
   machine in them.
+- **Another SDK alone does not change the manifest.** `gen` leaves the file as it is when only the answers differ, and keeps those on this machine. Otherwise two developers with
+  different SDKs would each change a committed file.
 
 ## 2027-01-01 · Faster checksums, from JavaScript on
 
